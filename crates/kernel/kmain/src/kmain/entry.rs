@@ -149,6 +149,9 @@ fn spawn_kthreads() {
         klog::kerror!("fatal: kworker spawn failed");
         sched::halt_forever();
     }
+    // RCU softirq (Linux RCU_SOFTIRQ): the sole callback invoker. Needs
+    // ksoftirqd (backlog hand-off) and the kworkers (`queue_rcu_work`).
+    step("sched::rcu::invoke::init", sched::rcu::invoke::init);
     step("pci_boot::register_deferred_hda", crate::pci_boot::register_deferred_hda);
     #[cfg(target_arch = "aarch64")]
     step("firmware::fdt::cpufreq::start_deferred", firmware::fdt::cpufreq::start_deferred);

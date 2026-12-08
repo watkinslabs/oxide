@@ -1,4 +1,4 @@
-//! Module manifest: model records; change-notification delivery; registry database; key security (root descriptors, hive owner, creator); element-by-element lookup and link reparse; access-checked operations; database persistence and hive transfer; store session; wire framing; service listener; account routing to the machine hive; Default user hive export; system service locations; socket activation; client/advapi adapters.
+//! Module manifest: model records; change-notification delivery; registry database; key security (root descriptors, hive owner, creator); element-by-element lookup and link reparse; access-checked operations; database persistence and hive transfer; store session; wire framing; service listener; service stop commit; account routing to the machine hive; Default user hive export; system service locations; socket activation; client/advapi adapters.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -17,6 +17,7 @@ mod persist;
 mod store;
 mod wire;
 mod service;
+pub mod shutdown;
 mod notifier;
 mod limits;
 mod route;

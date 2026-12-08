@@ -83,6 +83,10 @@ pub enum Slot {
     HdaJack = 11,
     /// Place reserved work on active worker pools after the submitter releases its locks.
     WorkqueueHandoff = 12,
+    /// RCU core processing (Linux `RCU_SOFTIRQ`): grace-period advance and
+    /// throttled callback invocation. Raised by the scheduler tick while RCU
+    /// has work and re-raised while elapsed callbacks remain.
+    Rcu = 13,
 }
 
 const N_SLOTS: usize = 32;
@@ -104,6 +108,7 @@ impl Slot {
             Self::BlockIo => StatClass::Block,
             Self::BridgeStp => StatClass::Timer,
             Self::PerfDeferred | Self::WorkqueueHandoff => StatClass::Sched,
+            Self::Rcu => StatClass::Rcu,
             Self::Tasklet | Self::FbconFlush | Self::VsockRx
             | Self::SndEvent | Self::NetNsReap | Self::UsbInput | Self::HdaJack => StatClass::Tasklet,
         }
@@ -124,6 +129,7 @@ fn stat_class_for_index(idx: usize) -> Option<StatClass> {
         x if x == Slot::UsbInput as usize => Some(Slot::UsbInput.stat_class()),
         x if x == Slot::HdaJack as usize => Some(Slot::HdaJack.stat_class()),
         x if x == Slot::WorkqueueHandoff as usize => Some(Slot::WorkqueueHandoff.stat_class()),
+        x if x == Slot::Rcu as usize => Some(Slot::Rcu.stat_class()),
         _ => None,
     }
 }

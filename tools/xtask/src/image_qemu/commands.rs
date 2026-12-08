@@ -40,6 +40,8 @@ pub(crate) fn cmd_grub(rest: &[String]) -> Result<(), u8> {
     if let Some(ref id) = id { crate::buildns::validate(id)?; }
     let kernel_elf = kernel_elf_path(&repo, &arch, rest)?;
     let iso = build_grub_iso(&repo, id.as_deref(), &arch, &kernel_elf)?;
+    // An image with the Windows layout boots already set up (`31x§2`).
+    crate::windows_setup_image::ensure(&repo, id.as_deref(), &arch, &iso)?;
     // `--build-only`: produce the GRUB ISO + rootfs but skip the qemu launch.
     // The qemu-mcp / accept.py use this to build the boot artifact, then
     // spawn their own qemu against it.

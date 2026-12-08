@@ -131,7 +131,7 @@ pub mod hrtimeout;
 // RCU API (`06§3.5`). Read side = preempt aliases here; write/grace side
 // re-exported from `sync::rcu` so consumers have one `sched`-level surface.
 pub use preempt::{rcu_read_lock, rcu_read_unlock};
-pub use sync::{call_rcu, note_qs as rcu_note_qs, rcu_barrier, rcu_process_callbacks, synchronize_rcu};
+pub use sync::{call_rcu, note_qs as rcu_note_qs, queue_rcu_work, rcu_barrier, synchronize_rcu};
 
 pub use deadline::{DlEntity, DlParams};
 pub use task::current_ioprio;
@@ -331,21 +331,11 @@ pub fn register_timers() {
     // at the bandwidth/balance cadence would be needlessly aggressive.
     const EXPIRE_P: u64 = 1_000_000_000; // 1 s
     timer::register_periodic(EXPIRE_P, mount_expiry_tick);
-    // RCU callback drain (`06§3.5`) — bounded fallback drainer. The PRIMARY
-    // drain is `ksoftirqd` (process context); this tick guarantees forward
-    // progress + leak-safety if ksoftirqd is starved. Cheap when idle.
-    const RCU_P: u64 = 10_000_000; // 10 ms
-    timer::register_periodic(RCU_P, rcu_drain_tick);
-}
-
-/// Timer-tick RCU drain (`06§3.5`). Advances the grace machine + runs any
-/// callbacks whose grace period elapsed. `try_lock`'d internally, so it is
-/// a no-op if a process-context drainer holds the drain state.
-/// # C: O(ready callbacks)
-#[cfg(target_os = "oxide-kernel")]
-fn rcu_drain_tick(now_ns: u64) {
-    sync::rcu_process_callbacks();
-    rcu::stall::check(now_ns);
+    // RCU stall warning (`06§3.5`): samples the grace machine and callback
+    // invocation. Monitoring only — callbacks run in the RCU softirq
+    // (`rcu::invoke`), never in this timer thread.
+    const RCU_STALL_P: u64 = 10_000_000; // 10 ms
+    timer::register_periodic(RCU_STALL_P, rcu::stall::check);
 }
 
 /// Boot anchor / idle loop: `schedule()` (so an IRQ-woken task runs) then
