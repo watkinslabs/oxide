@@ -44,6 +44,10 @@ REPORT = Path(ENV.get("WINETEST_REPORT", ROOT / "scratch/winetest-matrix.md"))
 BUILD_ID = ENV.get("WINETEST_BUILD_ID", "winetest")
 # Optional `module:unit,...` subset of the inventory; empty runs every unit.
 UNITS = ENV.get("WINETEST_UNITS", "")
+# Focused userspace probes (`tools/winetest/probes/<name>.c`, comma list of
+# names): each is built once and runs as unit `probe:<name>` on both sides.
+PROBES = [p for p in ENV.get("WINETEST_PROBES", "").split(",") if p]
+PROBE = "probe"
 # `module:unit,...` whose passing checks also print, locating a crash between
 # two checks; the units' own deadlines still apply.
 REPORT_SUCCESS = ENV.get("WINETEST_REPORT_SUCCESS", "")
@@ -76,7 +80,25 @@ def xtask(*args, env=None):
 
 
 def modules():
-    return [m for m in MODULES.split(",") if m]
+    return [m for m in MODULES.split(",") if m] + ([PROBE] if PROBES else [])
+
+
+def test_exe(m, exe):
+    """Host path of one unit's executable."""
+    return OUT / "probes" / exe if m == PROBE else BUILD / f"dlls/{m}/tests/x86_64-windows/{exe}"
+
+
+def build_probes():
+    """Compile every requested probe; answer its unit rows."""
+    (OUT / "probes").mkdir(parents=True, exist_ok=True)
+    rows = []
+    for name in PROBES:
+        src = ROOT / "tools/winetest/probes" / f"{name}.c"
+        if subprocess.run([MINGW_CC, "-O2", "-o", str(OUT / "probes" / f"{name}.exe"), str(src),
+                           "-lcomctl32", "-lgdi32", "-luser32"]).returncode:
+            die(f"cannot build probe {src}")
+        rows.append(f"{PROBE}\t{name}.exe\t{name}\n")
+    return "".join(rows)
 
 
 def build_wine():
@@ -149,7 +171,7 @@ def baseline(units_tsv):
         for mod, exe, unit in (r for r in rows if r[0] == m):
             t0 = time.monotonic()
             with open(out / "logs" / m / f"{unit}.log", "wb") as f:
-                rc = subprocess.run(["timeout", "-k", "5", str(UNIT_TIMEOUT), wine, str(BUILD / f"dlls/{m}/tests/x86_64-windows/{exe}"), unit],
+                rc = subprocess.run(["timeout", "-k", "5", str(UNIT_TIMEOUT), wine, str(test_exe(m, exe)), unit],
                                     env=env, cwd=prefix, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
             res.append(f"{m}\t{unit}\t{rc}\t{int(time.monotonic() - t0)}\n")
         subprocess.run([str(BUILD / "server/wineserver"), "-k"], env=env)
@@ -197,7 +219,10 @@ def oxide(units_tsv):
     (share / "bin").mkdir(parents=True)
     (share / "out").mkdir()
     for m in modules():
-        shutil.copy(BUILD / f"dlls/{m}/tests/x86_64-windows/{m}_test.exe", share / "bin")
+        if m == PROBE:
+            for name in PROBES: shutil.copy(test_exe(m, f"{name}.exe"), share / "bin")
+        else:
+            shutil.copy(test_exe(m, f"{m}_test.exe"), share / "bin")
     # The unit runner: hands each unit its log as standard output/error (a
     # shell-started PE has no standard handles bound to Unix descriptors).
     if subprocess.run([MINGW_CC, "-O2", "-o", str(share / "bin/wtrun.exe"), str(ROOT / "tools/winetest/wtrun.c")]).returncode:
@@ -349,6 +374,8 @@ def main():
         want = set(UNITS.split(","))
         rows = [r for r in units_tsv.read_text().splitlines() if f"{r.split(chr(9))[0]}:{r.split(chr(9))[-1]}" in want]
         units_tsv.write_text("".join(r + "\n" for r in rows))
+    if PROBES:
+        units_tsv.write_text(units_tsv.read_text() + build_probes())
     with cf.ThreadPoolExecutor(2) as pool:
         b = pool.submit(baseline, units_tsv)
         o = pool.submit(oxide, units_tsv)
