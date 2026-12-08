@@ -4,9 +4,10 @@
  *
  * Starts `<test.exe> <unit>` with standard output and error bound to <log>
  * (parent-supplied standard handles), waits up to <timeout-ms>, terminates it
- * on expiry. Exit status: the unit's exit code, or 124 on expiry (same as
- * coreutils timeout, so the report classifies both sides alike). The full
- * 32-bit exit code is appended to the log as `wtrun: exit=0x........`.
+ * on expiry. Exit status: the unit's exit code, or 124 on expiry. The status
+ * alone cannot mark a deadline (a unit exits with its failure count), so the
+ * log carries the verdict: `wtrun: timeout` on expiry, otherwise the full
+ * 32-bit exit code as `wtrun: exit=0x........`.
  *
  * A PE started directly from a Unix shell has no standard handles bound to
  * the shell's descriptors (KI-1419), so a Unix redirect cannot capture it.
