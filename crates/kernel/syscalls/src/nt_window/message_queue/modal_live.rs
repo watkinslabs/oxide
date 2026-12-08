@@ -147,15 +147,18 @@ fn consumed(message: WinMessage, code: i32) -> bool {
     winproc::call_msg_filter(code, &mut record)
 }
 
-/// Park on the process wait list until sent work for this thread or a
-/// message matching `filter` is queued past the raw input already examined,
-/// or the next timer or caret deadline passes. False when the park was
-/// interrupted. # Sleeps: yes
+/// Park on this thread's queue until sent work for it or a message matching
+/// `filter` is queued past the raw input already examined, or the next timer
+/// or caret deadline passes. False when the park was interrupted. # Sleeps: yes
 fn park(filter: MessageFilter, scanned: Option<u64>) -> bool {
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return false; };
     let group = Arc::clone(&cur.thread_group);
     let tid = cur.tid as u64;
-    let Some((wait, deadline)) = super::live::with_entry(|entry, tid| (Arc::clone(&entry.wait), entry.windows.lock().next_retrieval_deadline(tid))) else { return false; };
+    use ipc::win32_window::queue_wait::RETRIEVAL_CLASSES;
+    let Some((wait, deadline)) = super::live::with_entry(|entry, tid| {
+        let mut state = entry.windows.lock();
+        (state.queue_wait(tid, RETRIEVAL_CLASSES, RETRIEVAL_CLASSES), state.next_retrieval_deadline(tid))
+    }) else { return false; };
     // SAFETY: park holds owned wait-list and thread-group references, takes
     // the GUI lock only inside the predicate and rechecks filtered readiness
     // after every wake before next_message retrieves.

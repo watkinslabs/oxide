@@ -427,7 +427,7 @@ mod live {
         let group = &group;
         // Read before the GUI lock: the binding's lock is never taken under it.
         let layouts = if record.header.opcode == Opcode::Key { source.keyboard_layouts() } else { None };
-        let (accepted, wait) = {
+        let accepted = {
             let mut entries = super::super::GUI.lock();
             let Some(index) = entries.iter().position(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return false; };
             let entry = &mut entries[index];
@@ -438,14 +438,13 @@ mod live {
             let accepted = apply_event(&mut entry.windows.lock(), &mut entry.sys_key, &mut entry.sent, record, layouts.as_ref(), |state, id, report| {
                 report.apply(state, id).map(|record| raw = record).is_ok()
             });
-            let mut wait = alloc::vec![Arc::clone(&entry.wait)];
             // Keyboard and pointer traffic is what the idle timer measures;
             // configuration and damage from the display are not user input.
             if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Pointer | Opcode::Motion) { super::super::note_user_input(); }
             // Raw input is the desktop's: every process registered for it
             // takes the record, not only the one holding the window.
-            if let Some(mouse) = raw { wait.extend(super::super::raw_dispatch::mouse(&mut entries, index, mouse)); }
-            (accepted, wait)
+            if let Some(mouse) = raw { super::super::raw_dispatch::mouse(&mut entries, index, mouse); }
+            accepted
         };
         // The display is short of pixels it asked for, not waiting on an
         // application that chose to draw: the coalescing window that batches an
@@ -453,7 +452,6 @@ mod live {
         if accepted && matches!(record.header.opcode, Opcode::Damage | Opcode::Configure) {
             crate::nt_gdi::request_output_for_group(group);
         }
-        for wait in wait { wait.wake_all(); }
         accepted
     }
 }

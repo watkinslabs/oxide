@@ -97,7 +97,7 @@ impl WindowManager {
         let queue = self.queues.iter_mut().find(|(tid, _)| *tid == owner).map(|(_, queue)| queue).ok_or(WindowError::NoSuchWindow)?;
         let transition = KeyTransition { key: sided(raw, message.lparam), pressed };
         message.wparam = generic(raw) as u64;
-        queue.changed |= super::queue_status::QS_KEY;
+        queue.set_bits(super::queue_status::QS_KEY);
         queue.messages.push_back(QueuedMessage { id: 0, message, key: Some(transition), bits: super::queue_status::QS_KEY, time: super::msg_time::tick_ms(), pos, raw: None });
 
         self.keyboard.apply(transition, true);

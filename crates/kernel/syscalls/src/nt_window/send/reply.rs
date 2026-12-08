@@ -8,8 +8,8 @@ const COMPLETE:u8=2;
 const CANCELLED:u8=3;
 /// `data` is the reply record of a send to another process: written once by
 /// the completing thread inside the WRITING state, read only by the waiting
-/// sender after it observes COMPLETE. `waker` is the sender's wait list when
-/// the receiver runs in another process and wakes another list.
+/// sender after it observes COMPLETE. `waker` is the waiting sender's queue
+/// list, which settling the reply wakes; work nothing waits on has none.
 pub(crate) struct Reply {state:AtomicU8,value:AtomicU64,data:UnsafeCell<Vec<u8>>,waker:Option<Arc<sched::live::WaitList>>}
 // SAFETY: Reply::data is only written by the one thread that wins the
 // PENDING->WRITING exchange and only read after COMPLETE is observed with
@@ -21,9 +21,9 @@ unsafe impl Send for Reply {}
 impl Reply {
     /// # C: O(1)
     pub(crate) fn new()->Self{Self{state:AtomicU8::new(PENDING),value:AtomicU64::new(0),data:UnsafeCell::new(Vec::new()),waker:None}}
-    /// A reply whose sender waits on `waker`, another process's list. # C: O(1)
+    /// A reply whose sender waits on `waker`, its queue list. # C: O(1)
     pub(crate) fn with_waker(waker:Arc<sched::live::WaitList>)->Self{Self{waker:Some(waker),..Self::new()}}
-    /// The sender's list to wake when this reply settles in another process. # C: O(1)
+    /// The sender's queue list to wake when this reply settles. # C: O(1)
     pub(crate) fn waker(&self)->Option<Arc<sched::live::WaitList>>{self.waker.clone()}
     /// # C: O(1)
     pub(crate) fn result(&self)->Option<u64>{self.outcome().map(|r|r.unwrap_or(0))}

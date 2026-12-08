@@ -187,7 +187,7 @@ fn commit(t:&mut Transaction)->bool {
     if (client.left,client.top)!=(t.old_client.left,t.old_client.top){t.request.flags&=!NOCLIENTMOVE;}
     if (client.right as i64-client.left as i64,client.bottom as i64-client.top as i64)
         !=(t.old_client.right as i64-t.old_client.left as i64,t.old_client.bottom as i64-t.old_client.top as i64){t.request.flags&=!NOCLIENTSIZE;}
-    let Some(Some((wait,stack)))=with_entry(|entry|{
+    let Some(Some(stack))=with_entry(|entry|{
         let change=WindowPosition {window:id,rect:t.request.rect,client:t.client,order,visible:t.request.visible,flags:t.request.flags};
         entry.windows.lock().apply_position_preserving(cur.tid as u64,change,t.valid).ok()?;
         let mut stack=alloc::vec::Vec::new();
@@ -201,11 +201,10 @@ fn commit(t:&mut Transaction)->bool {
                 stack.push((sibling.raw() as u64,insertion));previous=Some(sibling.raw() as u64);
             }
         }
-        Some((Arc::clone(&entry.wait),stack))
+        Some(stack)
     })else{return false;};
     super::trace::position(b"commit",&t.request,t.token,t.client.as_ref().unwrap_or(&t.request.rect),1);
     super::dropdown_trace::show(b"show-commit",t.request.hwnd,t.request.flags,compositor_origin(t.token),t.request.rect);
-    wait.wake_all();
     // The position is committed: the display must learn the new geometry
     // even if the surface could not follow, or the two disagree on the
     // window's extent and the display refuses every later frame.
