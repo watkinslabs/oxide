@@ -74,6 +74,12 @@ fn setup() -> Result<(), String> {
     eprintln!("windows-setup: installer outcome={outcome:?}");
     // A failed setup leaves the last Default user hive in place.
     if !setup_completed(&outcome) { return Err(format!("installer did not complete: {outcome:?}")); }
+    // The system folder's descriptor grants Administrators modify on every
+    // folder of it; an account holding that group writes it as an
+    // administrator writes `C:\windows` (`31x§2`).
+    let granted = windows_runtime::machine_tree::grant(Path::new(winlayout::SYSTEM_ROOT), windows_registry::ntsec::subject::ADMINISTRATORS_GID)
+        .map_err(|error| format!("{}: {error}", winlayout::SYSTEM_ROOT))?;
+    eprintln!("windows-setup: machine tree administrators grant dirs={}", granted.dirs);
     // Every request the installer made has been answered; commit them before
     // reading the database back.
     let mut client = Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?;
