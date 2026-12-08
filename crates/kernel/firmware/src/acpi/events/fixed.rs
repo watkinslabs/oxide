@@ -80,6 +80,12 @@ fn fixed_handler(event: u8) -> Option<FixedEventHandler> {
     (raw != 0).then(|| unsafe { core::mem::transmute::<usize, FixedEventHandler>(raw) })
 }
 
+static ENABLED_AT_INIT: AtomicUsize = AtomicUsize::new(0);
+
+/// Fixed events [`super::init`] enabled; zero when init stopped before the
+/// SCI was installed. Boot diagnostics only. # C: O(1)
+pub fn fixed_events_enabled() -> usize { ENABLED_AT_INIT.load(Ordering::Acquire) }
+
 /// Enable every fixed event that already has an owner. Runs after the SCI
 /// handler is installed. Returns the number enabled. # C: O(events)
 pub(super) fn enable_registered(registers: EventRegisters) -> usize {
@@ -90,6 +96,7 @@ pub(super) fn enable_registered(registers: EventRegisters) -> usize {
         if enable_event(registers, event, read8, write8) { enabled += 1; }
         else { slot.store(0, Ordering::Release); }
     }
+    ENABLED_AT_INIT.store(enabled, Ordering::Release);
     enabled
 }
 

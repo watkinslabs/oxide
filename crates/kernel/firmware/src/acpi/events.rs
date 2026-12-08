@@ -17,7 +17,8 @@ use super::fadt::{EventRegisters, Gas, FADT_HW_REDUCED, SPACE_SYSTEM_IO, SPACE_S
 
 mod fixed;
 mod gpe_mask;
-pub use fixed::{fixed_event_present, fixed_event_published, register_fixed_event, FixedEventHandler,
+pub use fixed::{fixed_event_present, fixed_event_published, fixed_events_enabled, register_fixed_event,
+    FixedEventHandler,
     PM1_POWER_BUTTON, PM1_SLEEP_BUTTON};
 #[cfg(test)]
 use fixed::fixed_enable_half;
