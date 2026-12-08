@@ -11,7 +11,8 @@
 //! readback of an icon's colour and mask bitmaps; `readback_colors.rs` owns
 //! the colour table or masks a DIB read-back converts with and hands back;
 //! `pal_pattern.rs` owns pattern brushes whose colours are palette indices;
-//! `dib_pattern.rs` owns pattern brushes copied from a caller's packed DIB.
+//! `dib_pattern.rs` owns pattern brushes copied from a caller's packed DIB;
+//! `pixel_color.rs` owns colour to destination pixel and the monochrome rules.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
 #[path = "bitmap/pixels.rs"]
@@ -40,6 +41,9 @@ mod readback_colors;
 mod pal_pattern;
 #[path = "bitmap/dib_pattern.rs"]
 mod dib_pattern;
+#[path = "bitmap/pixel_color.rs"]
+mod pixel_color;
+pub use pixel_color::{DcColor, colorref_xrgb, mono_key};
 pub use section::{SectionBits, SectionRun, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
 pub use readback_colors::{ReadbackColors, readback_colors};

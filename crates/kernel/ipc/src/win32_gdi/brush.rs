@@ -4,7 +4,7 @@ use super::bitmap::BitmapPattern;
 use super::stock::{StockDescription, StockStyle};
 #[path = "brush/pattern.rs"]
 mod pattern;
-pub use pattern::{SharedDcColors, Fill, fill, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE};
+pub use pattern::{SharedDcColors, Fill, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE};
 #[path = "brush/logical.rs"]
 mod logical;
 pub use logical::{LogBrush, LOGBRUSH_BYTES, BS_DIBPATTERN, BS_PATTERN, xrgb_colorref};
@@ -166,19 +166,42 @@ impl GdiManager {
         self.pat_blt_color(dc, shift(x, origin.0)?, shift(y, origin.1)?, width, height, rop, Some(colors))
     }
 
+    /// Realize one brush for one destination. A monochrome destination maps
+    /// solid and hatch colours through the foreground rule and the hatch gaps
+    /// through the background rule; a monochrome device-dependent pattern
+    /// copies its bits unchanged into a monochrome bitmap with no colour table
+    /// and takes the destination's text and background colours everywhere else.
+    /// # C: O(DCs + bitmaps + pattern pixels)
+    pub(super) fn realize_brush(&self, dc: u32, handle: u32, style: BrushStyle, colors: SharedDcColors) -> Result<pattern::Fill, GdiError> {
+        let mut colors = colors;
+        let style = match style {
+            BrushStyle::Solid(color) => BrushStyle::Solid(self.dc_foreground(dc, color, colors.background)),
+            BrushStyle::Hatch { style, color } => {
+                let foreground = self.dc_foreground(dc, color, colors.background);
+                colors.background = self.dc_background(dc, color, colors.background);
+                BrushStyle::Hatch { style, color: foreground }
+            }
+            other => other,
+        };
+        if style == BrushStyle::Pattern && self.dc_is_table_less_mono(dc) {
+            if let Some(table) = self.dc_mono_table(dc) { (colors.text, colors.background) = (table[0].xrgb(), table[1].xrgb()); }
+        }
+        pattern::fill(style, self.realized_pattern(dc, handle)?.as_ref(), colors)
+    }
+
     fn pat_blt_color(&mut self, dc: u32, x: i32, y: i32, width: i32, height: i32, rop: u32, shared: Option<SharedDcColors>) -> Result<(), GdiError> {
         let table = (rop >> 16) as u8;
         if super::blt::rop_uses_source(rop) { return Err(GdiError::InvalidDimensions); }
         let state = &self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
         state.ensure_active()?;
         let colors = shared.unwrap_or(SharedDcColors { brush: state.dc_brush_color, text: state.text.foreground,
-            background: state.text.background, background_mode: state.text.background_mode });
+            background: state.text.background, background_mode: state.text.background_mode, brush_origin: (0, 0) });
         let handle = state.brush.unwrap_or(self.stock_object(WHITE_BRUSH).ok_or(GdiError::NoSuchObject)?.handle);
         let style = self.brush_style(handle, colors.brush)?;
         let uses_brush = table & PATTERN_MASK != (table >> 4) & PATTERN_MASK;
+        self.add_clipped_bounds(dc, super::blt::span_rect(super::BltCoords { x, y, width, height }))?;
         if style == BrushStyle::Hollow && uses_brush { return Ok(()); }
-        let realized = self.realized_pattern(dc, handle)?;
-        let fill = pattern::fill(style, realized.as_ref(), colors)?;
+        let fill = self.realize_brush(dc, handle, style, colors)?;
         let mut target = self.raster_dc(dc)?;
         let clip = target.bounds();
         let (left, right) = super::blt::signed_span(x, width, clip.left, clip.right);

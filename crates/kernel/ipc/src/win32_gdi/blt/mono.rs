@@ -2,15 +2,17 @@
 //! context copy; 31fk§4.
 //! A monochrome device-dependent bitmap carries no colour table of its own:
 //! read into a colour destination, index 0 takes the destination's text
-//! colour and index 1 its background colour; written from a colour source,
-//! a pixel whose whole stored word equals the source's background colour sets
-//! the bit and every other pixel clears it. The background colour carries a
-//! zero alpha byte, so an A8R8G8B8 pixel of that colour with nonzero alpha
-//! clears its bit and keeps its colour through a masked add. A monochrome DIB
-//! section carries a table and converts through it like any other indexed image.
+//! colour and index 1 its background colour. Written from any other source,
+//! the stored source value is compared against the source background colour
+//! encoded in the source's format (`bitmap/pixel_color.rs`): a match sets the
+//! bit, everything else clears it. An indexed source, a monochrome DIB section
+//! included, therefore compares table indices, and an A8R8G8B8 source its
+//! whole word, so a background-coloured pixel with nonzero alpha clears its
+//! bit and keeps its colour through a masked add. A window surface compares
+//! its stored word the same way.
 use alloc::vec::Vec;
-use super::super::{GdiManager, SharedDcColors};
-use super::super::bitmap::pixels;
+use super::super::{Bitmap, GdiManager, SharedDcColors};
+use super::super::bitmap::{pixels, mono_key};
 
 const MONO_BPP: u32 = 1;
 /// The two monochrome indices as surface words.
@@ -33,17 +35,14 @@ impl GdiManager {
     pub fn blt_source_raster(&self, src: u32, dst: u32, colors: SharedDcColors, source_background: u32)
         -> Option<(i32, i32, Vec<u32>)> {
         let (src_mono, dst_mono) = (self.dc_is_table_less_mono(src), self.dc_is_table_less_mono(dst));
-        if src_mono && !dst_mono {
-            let bitmap = self.bitmap(self.dc_bitmap(src)?).ok()?;
-            let (width, height) = (bitmap.width, bitmap.height);
-            let count = (width as usize).checked_mul(height as usize)?;
-            let mut raster = Vec::new();
-            raster.try_reserve_exact(count).ok()?;
-            for y in 0..height { for x in 0..width {
-                let index = pixels::raw_pixel(bitmap.bits(), bitmap.rows(), MONO_BPP, x, y).unwrap_or(0);
-                raster.push(if index == 0 { colors.text & RGB_MASK } else { colors.background & RGB_MASK });
-            } }
-            return Some((width, height, raster));
+        let source = self.dc_bitmap(src).and_then(|handle| self.bitmap(handle).ok());
+        if let (true, false, Some(bitmap)) = (src_mono, dst_mono, source) {
+            let (text, background) = (colors.text & RGB_MASK, colors.background & RGB_MASK);
+            return map_stored(bitmap, |index| if index.unwrap_or(0) == 0 { text } else { background });
+        }
+        if let (false, true, Some(bitmap)) = (src_mono, dst_mono, source) {
+            let key = mono_key(bitmap, source_background);
+            return map_stored(bitmap, |raw| if raw == Some(key) { MONO_SET } else { MONO_CLEAR });
         }
         let (width, height, mut raster) = self.dc_pixel_snapshot(src)?;
         if dst_mono && !src_mono {
@@ -52,6 +51,19 @@ impl GdiManager {
         }
         Some((width, height, raster))
     }
+}
+
+/// One converted word per stored source value, rows top first.
+/// # C: O(source pixels)
+fn map_stored(bitmap: &Bitmap, convert: impl Fn(Option<u32>) -> u32) -> Option<(i32, i32, Vec<u32>)> {
+    let (width, height) = (bitmap.width, bitmap.height);
+    let count = (width as usize).checked_mul(height as usize)?;
+    let mut raster = Vec::new();
+    raster.try_reserve_exact(count).ok()?;
+    for y in 0..height { for x in 0..width {
+        raster.push(convert(pixels::raw_pixel(bitmap.bits(), bitmap.rows(), bitmap.bpp, x, y)));
+    } }
+    Some((width, height, raster))
 }
 
 #[cfg(test)]

@@ -53,18 +53,8 @@ impl GdiManager {
         segments.try_reserve(points.len()).map_err(|_| GdiError::HandleLimit)?;
         for point in points { segments.push((point.x, point.y)); }
         self.pen_polyline(dc, &segments, close, Some(shared))?;
-        self.accumulate_run_bounds(dc, points)
-    }
-
-    fn accumulate_run_bounds(&mut self, dc: u32, points: &[Point]) -> Result<(), GdiError> {
-        let mut bounds = crate::win32_gdi::empty_bounds();
-        for point in points {
-            crate::win32_gdi::add_bounds_rect(&mut bounds, &Rect { left: point.x, top: point.y,
-                right: point.x.saturating_add(1), bottom: point.y.saturating_add(1) });
-        }
-        let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
-        self.dcs[index].1.attr.accumulate_bounds(bounds);
-        Ok(())
+        // Every vertex widened by the pen's reach, whether or not anything was stroked.
+        self.accumulate_line_bounds(dc, shared, &segments)
     }
 
     /// Draw the ellipse inscribed in a logical rectangle. It is the rounded
@@ -101,10 +91,7 @@ impl GdiManager {
             return self.poly_poly_draw(dc, &corners, &[4], POLY_POLYGON);
         }
         let Some(device) = Self::device_rect(&attr, rect) else { return Ok(()); };
-        self.pen_rectangle(dc, device, None)?;
-        let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
-        self.dcs[index].1.attr.accumulate_bounds(device);
-        Ok(())
+        self.pen_rectangle(dc, device, None)
     }
 
     /// Draw one of the four arc forms. `ARC_TO` also moves the current position

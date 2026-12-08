@@ -4,7 +4,7 @@ use super::*;
 const PATCOPY: u32 = 0x00f0_0021;
 const SRCINVERT: u32 = 0x0066_0046;
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 fn seeded(gdi: &mut GdiManager, width: i32, height: i32, pixels: &[u32]) -> u32 {
     let dc = gdi.create_dc(width, height).unwrap();

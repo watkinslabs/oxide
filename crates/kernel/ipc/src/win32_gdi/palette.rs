@@ -92,7 +92,7 @@ impl GdiManager {
 
     /// Resolve a palette handle including the stock default palette, whose
     /// entries this owner materializes on demand. # C: O(palettes)
-    fn palette_entry(&self, handle: u32, index: u32) -> Option<PaletteEntry> {
+    pub(super) fn palette_entry(&self, handle: u32, index: u32) -> Option<PaletteEntry> {
         if handle == super::stock::DEFAULT_PALETTE_HANDLE { return default_palette_entry(index); }
         self.palette(handle)?.entries.get(index as usize).copied()
     }
@@ -177,11 +177,16 @@ impl GdiManager {
         index
     }
 
-    /// A device without a palette answers the request colour unchanged; a
+    /// A context drawing into a selected bitmap answers the colour that bitmap
+    /// would store for the COLORREF (`bitmap/pixel_color.rs`). Otherwise a
+    /// device without a palette answers the request colour unchanged; a
     /// palettised one resolves PALETTEINDEX and PALETTERGB through the DC's
-    /// selected palette and masks the result to RGB. # C: O(DCs + entries)
+    /// selected palette and masks the result to RGB. # C: O(DCs + bitmaps + entries)
     pub fn nearest_color(&self, dc: u32, color: u32, device_has_palette: bool) -> Result<u32, GdiError> {
         let state = &self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
+        if state.bitmap.is_some() {
+            return Ok(super::bitmap::colorref_xrgb(self.dc_resolved_xrgb(dc, self.dc_colorref(dc, color))));
+        }
         if !device_has_palette { return Ok(color); }
         let spec = color >> 24;
         if spec != SPEC_PALETTEINDEX && spec != SPEC_PALETTERGB { return Ok(color & RGB_MASK); }
