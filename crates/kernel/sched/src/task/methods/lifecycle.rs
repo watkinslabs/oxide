@@ -247,6 +247,7 @@ impl Task {
             nt_activation_stack: Spinlock::new(crate::nt_activation::Stack::new()),
             nt_thread_info: crate::nt_thread_info::State::new(),
             nt_exception: crate::nt_exception::State::new(),
+            nt_service: crate::nt_exception::service_frame::Service::new(),
             nt_alert: crate::nt_alert::NtAlert::new(),
             nt_wait_restart: crate::nt_wait_restart::WaitRestart::new(),
             nt_termination: crate::nt_termination::NtTermination::new(),

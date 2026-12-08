@@ -13,13 +13,17 @@
 //!   runtime's thunk resumes, as the reference reports a new thread's
 //!   initial context and takes a set of it before the thread starts.
 //!
+//! A set while the thread's NT service is interrupted for a restart is held
+//! until that service completes, never written into the frame the restart
+//! rewinds (`nt_service_frame`).
+//!
 //! The group rules are `sched::nt_exception::thread_context`'s.
 
 #![cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
-use sched::nt_exception::context::{X64Registers, X64_FLT_SAVE_BYTES};
+use sched::nt_exception::context::X64_FLT_SAVE_BYTES;
 use sched::nt_exception::thread_context::{at_start_entry, owner, start_mxcsr, start_record_at, start_resume_rip, start_resume_rsp,
     x64_apply_context, x64_get_context, x64_get_start_context, x64_requested_debug, x64_set_start_context, Owner};
 use sched::nt_exception::CONTEXT_BYTES;
@@ -40,24 +44,6 @@ type Fpu = [u8; X64_FLT_SAVE_BYTES];
 /// The two operations, carrying the caller's `CONTEXT` record.
 #[derive(Clone, Copy)]
 enum Op { Get, Set }
-
-fn regs_of(frame: &hal_x86_64::PtRegs) -> X64Registers {
-    X64Registers { rax: frame.rax, rcx: frame.rcx, rdx: frame.rdx, rbx: frame.rbx, rsp: frame.rsp, rbp: frame.rbp,
-        rsi: frame.rsi, rdi: frame.rdi, r8: frame.r8, r9: frame.r9, r10: frame.r10, r11: frame.r11, r12: frame.r12,
-        r13: frame.r13, r14: frame.r14, r15: frame.r15, rip: frame.rip, rflags: frame.rflags,
-        cs: frame.cs as u16, ss: frame.ss as u16 }
-}
-
-fn store(frame: &mut hal_x86_64::PtRegs, regs: &X64Registers) {
-    (frame.rax, frame.rcx, frame.rdx, frame.rbx, frame.rbp, frame.rsi, frame.rdi) =
-        (regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rbp, regs.rsi, regs.rdi);
-    (frame.r8, frame.r9, frame.r10, frame.r11, frame.r12, frame.r13, frame.r14, frame.r15) =
-        (regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15);
-    frame.rip = regs.rip;
-    frame.rsp = regs.rsp;
-    // User-modifiable flags only, as a signal return takes them.
-    frame.rflags = hal::uregs::x86_64::sigreturn_eflags(frame.rflags, regs.rflags);
-}
 
 /// The thread's FPU legacy image. `running` names the caller's own task,
 /// whose registers are live; a stopped task's image is its saved one.
@@ -104,7 +90,9 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
     if running && task.thread_group.nt_thread_start().is_some_and(|start| at_start_entry(frame.rip, frame.rsp, frame.rcx, start.init_thunk)) {
         return on_start_record(task, &mut frame, op, record);
     }
-    let regs = regs_of(&frame);
+    // The frame is the context, unless it is an interrupted service a set
+    // context is held for (`nt_service_frame`).
+    let regs = crate::nt_service_frame::context(task, &frame);
     match op {
         Op::Get => {
             // SAFETY: perform's own contract — `task` is current or quiescent.
@@ -125,8 +113,9 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
                 // SAFETY: perform's own contract — `task` is current or quiescent.
                 unsafe { write_fpu(task, running, image) };
             }
-            store(&mut frame, &applied.regs);
-            crate::ptrace::frame::write(task, &frame).ok_or(STATUS_ACCESS_DENIED)?;
+            if let Some(next) = crate::nt_service_frame::set_context(task, &frame, &applied.regs) {
+                crate::ptrace::frame::write(task, &next).ok_or(STATUS_ACCESS_DENIED)?;
+            }
         }
     }
     Ok(())
