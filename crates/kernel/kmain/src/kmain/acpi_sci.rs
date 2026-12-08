@@ -3,42 +3,72 @@
 use hal_x86_64::X86IrqGate;
 use sync::{Spinlock, TaskList};
 
-static FIXED_BUTTONS: Spinlock<Option<input::DeviceHandle>, TaskList> = Spinlock::new(None);
+/// Fixed-hardware ACPI buttons: one input device per button, as the ACPI
+/// button driver publishes for `LNXPWRBN`/`LNXSLPBN`.
+struct FixedButton { event: u8, key: u16, wakeup: bool, platform_id: u32, product: u16,
+    name: &'static [u8], phys: &'static [u8], handler: fn() }
 
-/// Install the platform input owner for ACPI power and sleep buttons before
-/// the SCI enables any PM1 fixed source.
+/// Button input `id.product`: the ACPI button type.
+const BUTTON_TYPE_POWER: u16 = 1;
+const BUTTON_TYPE_SLEEP: u16 = 3;
+const POWER_PLATFORM_ID: u32 = 0xAC01_0001;
+const SLEEP_PLATFORM_ID: u32 = 0xAC01_0003;
+const POWER_SLOT: usize = 0;
+const SLEEP_SLOT: usize = 1;
+const BUTTON_SLOTS: usize = 2;
+
+const BUTTONS: [FixedButton; BUTTON_SLOTS] = [
+    FixedButton { event: firmware::acpi::events::PM1_POWER_BUTTON, key: input::KEY_POWER, wakeup: true,
+        platform_id: POWER_PLATFORM_ID, product: BUTTON_TYPE_POWER, name: b"Power Button",
+        phys: b"LNXPWRBN/button/input0", handler: power_button },
+    FixedButton { event: firmware::acpi::events::PM1_SLEEP_BUTTON, key: input::KEY_SLEEP, wakeup: false,
+        platform_id: SLEEP_PLATFORM_ID, product: BUTTON_TYPE_SLEEP, name: b"Sleep Button",
+        phys: b"LNXSLPBN/button/input0", handler: sleep_button },
+];
+
+static FIXED_BUTTONS: Spinlock<[Option<input::DeviceHandle>; BUTTON_SLOTS], TaskList> =
+    Spinlock::new([None, None]);
+
+/// Publish an input device for each button the FADT declares as fixed
+/// hardware and install it as that PM1 event's owner before the SCI enables
+/// it. # C: O(buttons)
 pub(crate) fn install_fixed_events() {
-    let mut dev = input::VirtioInputDev::empty_platform_boxed(0xAC01_0001);
-    dev.name[..10].copy_from_slice(b"ACPI fixed");
-    dev.name_len = 10;
-    dev.name_present = true;
-    dev.ev_bits[input::EV_KEY as usize / 8] |= 1 << (input::EV_KEY % 8);
-    for key in [input::KEY_POWER, input::KEY_SLEEP] {
-        dev.key_bits.bits[key as usize / 8] |= 1 << (key % 8);
+    for (slot, button) in BUTTONS.iter().enumerate() {
+        if !firmware::acpi::events::fixed_event_published(button.event) { continue; }
+        let mut dev = input::VirtioInputDev::empty_platform_boxed(button.platform_id);
+        dev.name[..button.name.len()].copy_from_slice(button.name);
+        dev.name_len = button.name.len();
+        dev.name_present = true;
+        dev.phys[..button.phys.len()].copy_from_slice(button.phys);
+        dev.phys_len = button.phys.len();
+        dev.phys_present = true;
+        dev.ids.bustype = input::BUS_HOST;
+        dev.ids.product = button.product;
+        dev.ev_bits[input::EV_KEY as usize / 8] |= 1 << (input::EV_KEY % 8);
+        dev.key_bits.bits[button.key as usize / 8] |= 1 << (button.key % 8);
+        if button.wakeup { dev.key_bits.bits[input::KEY_WAKEUP as usize / 8] |= 1 << (input::KEY_WAKEUP % 8); }
+        let Some(handle) = input::install_and_publish_handle(dev) else { continue; };
+        FIXED_BUTTONS.lock_irqsave::<X86IrqGate>()[slot] = Some(handle);
+        let _ = firmware::acpi::events::register_fixed_event(button.event, button.handler);
     }
-    let Some(handle) = input::install_and_publish_handle(dev) else { return; };
-    *FIXED_BUTTONS.lock_irqsave::<X86IrqGate>() = Some(handle);
-    let _ = firmware::acpi::events::register_fixed_event(8, power_button);
-    let _ = firmware::acpi::events::register_fixed_event(9, sleep_button);
 }
 
-fn power_button() { queue_button(input::KEY_POWER); }
-fn sleep_button() { queue_button(input::KEY_SLEEP); }
+fn power_button() { queue_button(POWER_SLOT); }
+fn sleep_button() { queue_button(SLEEP_SLOT); }
 
-fn queue_button(key: u16) {
-    let Some(input_id) = FIXED_BUTTONS.lock_irqsave::<X86IrqGate>().as_ref().map(|dev| dev.input_id) else { return; };
-    let _ = sched::live::workqueue::queue_work(emit_button, (input_id as usize) | ((key as usize) << 32));
+/// SCI hard half: defer the key report to process context.
+fn queue_button(slot: usize) {
+    let _ = sched::live::workqueue::queue_work(emit_button, slot);
 }
 
-fn emit_button(argument: usize) {
-    let input_id = argument as u32;
-    let key = (argument >> 32) as u16;
-    let handle = FIXED_BUTTONS.lock_irqsave::<X86IrqGate>().as_ref().filter(|dev| dev.input_id == input_id).cloned();
-    if let Some(handle) = handle {
-        for value in [1, 0] {
-            let _ = handle.report(input::EV_KEY, key, value);
-            let _ = handle.report(input::EV_SYN, input::SYN_REPORT, 0);
-        }
+/// Report one press and release, as a fixed-button notification does.
+fn emit_button(slot: usize) {
+    let Some(button) = BUTTONS.get(slot) else { return; };
+    let handle = FIXED_BUTTONS.lock_irqsave::<X86IrqGate>().get(slot).cloned().flatten();
+    let Some(handle) = handle else { return; };
+    for value in [1, 0] {
+        let _ = handle.report(input::EV_KEY, button.key, value);
+        let _ = handle.report(input::EV_SYN, input::SYN_REPORT, 0);
     }
 }
 

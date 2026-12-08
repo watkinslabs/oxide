@@ -4,6 +4,7 @@
 //! and provider notification run from the scheduler workqueue.
 //!
 //! Module manifest:
+//! - `fixed`: PM1 fixed-event owners, enable, and SCI dispatch.
 //! - `gpe_mask`: runtime/wake GPE register-mask transitions.
 
 use alloc::boxed::Box;
@@ -14,32 +15,19 @@ use aml::{RegionAccess, RegionAccessDirection, value::RegionSpace};
 
 use super::fadt::{EventRegisters, Gas, FADT_HW_REDUCED, SPACE_SYSTEM_IO, SPACE_SYSTEM_MEMORY};
 
+mod fixed;
 mod gpe_mask;
+pub use fixed::{fixed_event_present, fixed_event_published, fixed_events_enabled, register_fixed_event,
+    FixedEventHandler,
+    PM1_POWER_BUTTON, PM1_SLEEP_BUTTON};
+#[cfg(test)]
+use fixed::fixed_enable_half;
 pub use gpe_mask::{arm_wakeup_gpes, restore_runtime_gpes};
 
 const GPE_LIMIT: usize = 256;
 const SCI_ENABLE: u64 = 1;
 const ACPI_ENABLE_RETRIES: usize = 30_000;
 const ACPI_ENABLE_STALL_NS: u64 = 100_000;
-const FIXED_EVENT_COUNT: usize = 16;
-
-/// One owner for a PM1 fixed event. The callback runs in SCI hard-IRQ context
-/// and must only acknowledge/queue work; process-context policy belongs to the
-/// registered subsystem, just as ACPICA's fixed-event handler does.
-pub type FixedEventHandler = fn();
-static FIXED_HANDLERS: [AtomicUsize; FIXED_EVENT_COUNT] =
-    [const { AtomicUsize::new(0) }; FIXED_EVENT_COUNT];
-
-/// Register the sole owner of one PM1 fixed event before [`init`].
-pub fn register_fixed_event(event: u8, handler: FixedEventHandler) -> bool {
-    let Some(slot) = FIXED_HANDLERS.get(usize::from(event)) else { return false; };
-    slot.compare_exchange(0, handler as usize, Ordering::AcqRel, Ordering::Acquire).is_ok()
-}
-
-fn fixed_handler(event: u8) -> Option<FixedEventHandler> {
-    let raw = FIXED_HANDLERS.get(usize::from(event))?.load(Ordering::Acquire);
-    (raw != 0).then(|| unsafe { core::mem::transmute(raw) })
-}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum ModeTransition { Complete, Unsupported, Write(u8) }
@@ -112,8 +100,8 @@ pub fn init() -> usize {
     let Some(registers) = super::fadt::event_registers_published() else { return 0; };
     if registers.flags & FADT_HW_REDUCED != 0 { return 0; }
     if !enter_acpi_mode(registers) { return 0; }
-    if !disable_fixed_events(registers.pm1a_event, registers.pm1_event_len)
-        || !disable_fixed_events(registers.pm1b_event, registers.pm1_event_len) {
+    if !fixed::disable_fixed_events(registers.pm1a_event, registers.pm1_event_len)
+        || !fixed::disable_fixed_events(registers.pm1b_event, registers.pm1_event_len) {
         return 0;
     }
     let mut blocks = Vec::new();
@@ -123,7 +111,7 @@ pub fn init() -> usize {
     if let Some(block) = Block::from_fadt(registers.gpe1_block, registers.gpe1_block_len, registers.gpe1_base) {
         if !blocks.iter().any(|old| overlaps(*old, block)) { blocks.push(block); }
     }
-    if blocks.is_empty() || registers.sci_interrupt == 0 { return 0; }
+    if registers.sci_interrupt == 0 { return 0; }
     for block in &blocks {
         for index in 0..block.registers {
             if write8(block.gas, block.registers + index, 0).is_none() { return 0; }
@@ -151,6 +139,7 @@ pub fn init() -> usize {
         return 0;
     }
     let Some(runtime) = runtime() else { return 0; };
+    let _ = fixed::enable_registered(registers);
     let mut enabled = 0;
     for number in 0..GPE_LIMIT {
         let Ok(number) = u8::try_from(number) else { continue; };
@@ -179,53 +168,6 @@ fn overlaps(left: Block, right: Block) -> bool {
     left_start < right_end && right_start < left_end
 }
 
-/// Disable the PM1 fixed-event sources until individual handlers own them.
-/// Like the GPE block, PM1 event registers are status followed by an equally
-/// sized enable half. Disabled sources cannot hold the shared SCI asserted.
-fn disable_fixed_events(gas: Gas, bytes: u8) -> bool {
-    if gas.address == 0 { return true; }
-    let Some((enable, registers)) = fixed_enable_half(bytes) else { return false; };
-    for index in 0..registers {
-        if write8(gas, enable + index, 0).is_none() { return false; }
-    }
-    true
-}
-
-fn fixed_event_irq(registers: EventRegisters) -> bool {
-    let Some((enable_base, count)) = fixed_enable_half(registers.pm1_event_len) else { return false; };
-    let mut handled = false;
-    for gas in [registers.pm1a_event, registers.pm1b_event] {
-        if gas.address == 0 { continue; }
-        for offset in 0..count {
-            let Some(status) = read8(gas, offset) else { continue; };
-            let Some(enable) = read8(gas, enable_base + offset) else { continue; };
-            let asserted = status & enable;
-            if asserted == 0 { continue; }
-            let mut clear = 0;
-            for bit_index in 0..8u8 {
-                let bit = 1u8 << bit_index;
-                if asserted & bit == 0 { continue; }
-                let event = offset * 8 + bit_index;
-                let owned = fixed_handler(event).is_some();
-                if !owned { let _ = write8(gas, enable_base + offset, enable & !bit); }
-                clear |= bit;
-                handled = true;
-                if let Some(handler) = fixed_handler(event) { handler(); }
-            }
-            // PM1 status bits are write-one-to-clear. Do this even for an
-            // unowned source; the enable bit remains masked above.
-            if clear != 0 { let _ = write8(gas, offset, clear); }
-        }
-    }
-    handled
-}
-
-fn fixed_enable_half(bytes: u8) -> Option<(u8, u8)> {
-    let registers = bytes / 2;
-    if registers == 0 { return None; }
-    Some((registers, registers))
-}
-
 fn locate(runtime: &Runtime, number: u8) -> Option<(Block, u8, u8)> {
     for block in &runtime.blocks {
         if let Some((register, bit)) = block.slot(number) { return Some((*block, register, bit)); }
@@ -238,7 +180,7 @@ fn locate(runtime: &Runtime, number: u8) -> Option<(Block, u8, u8)> {
 pub fn handle_sci_irq() -> bool {
     let Some(runtime) = runtime() else { return false; };
     let Some(registers) = super::fadt::event_registers_published() else { return false; };
-    let fixed = fixed_event_irq(registers);
+    let fixed = fixed::dispatch(registers, read8, write8, fixed::call_owner);
     let (gpe_handled, deferred) = mask_active(runtime, read8, |gas, offset, value| {
         write8(gas, offset, value)
     });
