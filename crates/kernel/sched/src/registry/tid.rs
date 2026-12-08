@@ -1,7 +1,7 @@
 // tid-keyed core operations: insert, point lookup, stop/cont wake flip, and
 // the test-only full reset. `lookup` is the hottest path in the registry —
-// `display_vpid`/`display_vtid`/`parent_vpid` (`vpid.rs`) and the init-NS
-// fast path of `lookup_in_namespace` all route through it.
+// `display_vpid`/`display_vtid`/`parent_vpid` (`vpid.rs`) route through it.
+// It resolves internal tids only, never a userspace pid.
 
 use alloc::sync::Arc;
 

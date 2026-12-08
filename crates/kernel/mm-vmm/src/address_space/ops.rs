@@ -252,7 +252,7 @@ impl AddressSpace {
     /// diagnostics use this instead of allocating a snapshot from the fault
     /// path, where an allocation would perturb the failure being observed.
     /// # C: O(N_vmas)
-    #[cfg(feature = "debug-faultdiag")]
+    #[cfg(any(feature = "debug-faultdiag", feature = "debug-vmahist"))]
     pub fn debug_visit_vmas(&self, f: &mut dyn FnMut(&Vma)) {
         let tree = self.vmas.read();
         for vma in tree.iter() { f(vma); }

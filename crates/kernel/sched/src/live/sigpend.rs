@@ -348,9 +348,7 @@ pub fn send_sigio(ev: vfs::file::AsyncSignal) {
         return;
     }
     let namespace = namespace_identity::initial(namespace_identity::NamespaceKind::Pid);
-    if let Some(t) = crate::registry::lookup_in_namespace(&namespace, ev.owner as u32)
-        .or_else(|| crate::registry::lookup(ev.owner as u32))
-    {
+    if let Some(t) = crate::registry::lookup_in_namespace(&namespace, ev.owner as u32) {
         // `PIDTYPE_PID` (`F_OWNER_TID`) is THREAD-directed: the record joins
         // that one thread's private set, so a sibling cannot consume it.
         send_sigio_to_task(&t, info, creds, ev.ty == F_OWNER_TID);

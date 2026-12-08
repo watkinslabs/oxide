@@ -11,14 +11,15 @@ Firefox runs with its crash reporter disabled so a crashing process takes the
 default action and the kernel's unhandled-signal report names the signal, the
 faulting IP and the mapping it sits in.
 
-Usage: tools/guest-xstate-check.py --cpu host --share DIR --out DIR [--smp 4] [--watch 120] [--launches N] [--url URL]
+Usage: tools/guest-xstate-check.py --cpu host --share DIR --out DIR [--smp 4] [--watch 120] [--launches N] [--url URL] [--probe "prog args"]
 Exit: 0 probe PASS and Firefox alive with no fatal-signal report; 1 otherwise.
 """
 import argparse, hashlib, json, os, re, select, shutil, signal, socket, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-FATAL = re.compile(r"^\S+\[\d+\]: (?:segfault|general protection|trap|invalid opcode|bus error)[^\n]*", re.M)
+# `[secs] comm[pid]: segfault at ...`; comm may hold spaces (`Isolated Web Co`).
+FATAL = re.compile(r"^(?:\[[0-9.]+\] )?[^\n\[]+\[\d+\]: (?:segfault|general protection|trap|invalid opcode|bus error)[^\n]*", re.M)
 KFAULT = re.compile(r"\[BUG\]|#DF|Kernel panic|\[BADSTACK\]")
 FIREFOX_ENV = ("HOME=/home/oxide XDG_RUNTIME_DIR=/run/user/1000 "
                "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "
@@ -36,6 +37,7 @@ def parse_args():
     p.add_argument("--launches", type=int, default=1, help="sequential Firefox launches (fresh profile each)")
     p.add_argument("--boot-timeout", type=int, default=600)
     p.add_argument("--url", action="append", default=[], help="Firefox tab opened before the local page; the first is selected (repeatable)")
+    p.add_argument("--probe", action="append", default=[], help="extra share program run as the user after the xstate probe; exit 0 = PASS (repeatable)")
     p.add_argument("--share", required=True, help="host dir holding xstate-preserve, index.html, videos")
     p.add_argument("--out", required=True, help="host dir for logs and screenshots")
     return p.parse_args()
@@ -170,6 +172,12 @@ def main():
         say("probe:\n" + "\n".join(probe))
         result["probe"] = probe
         if rc != 0: ok = False
+        for extra in a.probe:
+            out, rc = g.run(f"runuser -u oxide -- /tmp/xs/{extra}", settle=120)
+            lines = [l for l in out.splitlines() if l.startswith(extra.split()[0] + ":")]
+            say(f"probe {extra} rc={rc}:\n" + "\n".join(lines))
+            result.setdefault("extra", {})[extra] = {"rc": rc, "lines": lines}
+            if rc != 0: ok = False
         while time.time() < deadline:
             out, rc = g.run("systemctl is-active graphical.target; pidof gnome-shell; "
                             "test -S /run/user/1000/wayland-0", settle=5)
@@ -179,12 +187,12 @@ def main():
             raise RuntimeError("GNOME Wayland session did not become ready")
         say("GNOME ready; settling 20 s"); g.pump(20)
         urls = a.url + ["file:///tmp/xs/index.html"]  # first tab is the selected one
-        out, _ = g.run("cat /proc/sys/kernel/core_pattern; command -v coredumpctl", settle=10)
+        out, _ = g.run("cat /proc/sys/kernel/core_pattern; command -v coredumpctl; (ulimit -c unlimited; runuser -u oxide -- sh -c 'ulimit -c')", settle=10)
         say("core handling:\n" + out.strip()[-400:])
         launches, crashed_screen, seen_text = [], False, ""
         for k in range(a.launches):
             out, rc = g.run(f"rm -rf /tmp/oxs-profile; runuser -u oxide -- mkdir -p /tmp/oxs-profile; "
-                            f"(runuser -u oxide -- env {FIREFOX_ENV} firefox --new-instance --profile /tmp/oxs-profile "
+                            f"(ulimit -c unlimited; runuser -u oxide -- env {FIREFOX_ENV} firefox --new-instance --profile /tmp/oxs-profile "
                             f"{' '.join(urls)}; echo OXS-FFEXIT=$?) >/tmp/oxs-firefox-{k}.log 2>&1 & true")
             if rc != 0: raise RuntimeError("Firefox launch failed")
             start, n = time.time(), 0
@@ -211,9 +219,9 @@ def main():
             say(f"launch={k} log tail:\n" + out[-3000:])
             g.run("pkill -u oxide firefox; sleep 3; pkill -9 -u oxide firefox; true", settle=20)
         out, _ = g.run("coredumpctl --no-pager list 2>&1 | tail -n 10; "
-                       "coredumpctl --no-pager info firefox 2>&1 | head -n 80; "
-                       "journalctl -b --no-pager | grep -iE 'firefox|segfault|crash|dumped core' | tail -n 30", settle=60)
-        say("core + journal:\n" + out[-12000:])
+                       "journalctl -b --no-pager -o cat -t systemd-coredump 2>&1 | grep -vE '^ +#([4-9]|[1-9][0-9]) ' | head -n 400; "
+                       "journalctl -b --no-pager | grep -iE 'firefox|segfault|crash|dumped core' | tail -n 30", settle=90)
+        say("core + journal:\n" + out[-40000:])
         log = ANSI.sub("", g.buf.decode("utf-8", "replace"))
         fatal = FATAL.findall(log)
         # 128+SIGSEGV etc.: a launch that ended on a signal while being watched.

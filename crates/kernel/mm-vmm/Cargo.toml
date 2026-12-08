@@ -25,6 +25,7 @@ hal-aarch64 = { path = "../../arch/hal-aarch64" }
 debug-atexit = []  # loader-corruption probes ([FILLTAIL] EOF-straddling fill trace)
 debug-watchdog = []  # demand-fault fill diagnostics in `address_space/fault/fill.rs`; undeclared before, so the blocks never compiled.
 debug-swap = []  # [AS-DROP] narrow address-space teardown trace for swap activation
+debug-vmahist = []  # read-only VMA visit for the [VMAHIST] fault dump
 debug-faultdiag = []  # [file frame map] per-file-backed-page-fault mapping trace
 debug-as-lifetime = []  # [AS-LIFE] canonical AddressSpace ownership transition provenance
 default = []

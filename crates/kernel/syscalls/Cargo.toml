@@ -124,6 +124,7 @@ debug-fsync-latency = []  # [EXT4-FSYNC] syscall return diagnostics for filesyst
 debug-eager-fork = []  # TEST: eager-copy fork instead of COW
 debug-tcprx = []  # [TCPRX] shim receive-loop enter/park/wake trace for restarted recv(2)
 debug-boot = ["kmacros/debug-boot", "net/debug-boot", "drm/debug-boot"]
+debug-vmahist = ["sched/debug-vmahist"]  # [VMAHIST] map-change syscall recorder
 debug-faultdiag = []  # [exec-vma]/[mprotect-vma] ELF data-VMA lifetime trace
 # B1474: campaign traces that used to ride debug-boot. `make qemu-*` turns
 # debug-boot on unconditionally, so anything per-syscall / per-signal /

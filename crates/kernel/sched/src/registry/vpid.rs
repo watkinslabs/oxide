@@ -11,33 +11,18 @@ use super::core::{RegIrq, REG};
 use super::tid::lookup;
 use crate::Task;
 
-/// Resolve `(ns, vpid)` → live `Arc<Task>`. F109: pid-NS-aware
-/// lookup for kill/wait4/tgkill from a task in a non-init pid_ns —
-/// caller's vpid arg is interpreted within their NS instead of as a
-/// real tid. Init-NS callers (`ns == 0`) match by real tid (the
-/// init-NS shortcut).
+/// Linux `find_pid_ns(nr, ns)` + `pid_task`: the task `ns` numbers `vpid`.
+///
+/// Only the namespace's own numbering answers. The internal tid is a kernel
+/// handle drawn from a different counter, so a userspace number equal to some
+/// live task's internal tid names an unrelated task: `kill`, `tgkill` and
+/// `setpgid` reached the wrong process, or a non-leader thread (`EINVAL`), once
+/// visible pids passed the internal counter's base. Kernel callers holding an
+/// internal tid use [`lookup`].
 /// # C: O(log N_tasks)
 pub fn lookup_in_namespace(ns: &NamespaceRef, vpid: u32) -> Option<Arc<Task>> {
     use core::sync::atomic::Ordering;
     let mut g = REG.lock_irqsave::<RegIrq>();
-    if ns.is_initial() {
-        // Init NS: kernel-side callers pass an internal tid; userspace passes
-        // the pid it actually sees — a vpid/vtid (getpid/gettid/fork return
-        // those, NOT the opaque internal tid; NEXT_TID base is far above the
-        // small vpid range so the two never collide). Match internal tid
-        // FIRST (preserves every existing kernel caller verbatim), then fall
-        // back to vtid/vtgid so userspace signal targeting resolves the Linux
-        // way (by the visible pid): e.g. musl raise()→tkill(gettid()) and
-        // kill(getpid()) must hit self. Previously only `lookup(vpid)`
-        // (internal tid) ran, so raise/abort/pthread_kill silently ESRCH'd and
-        // the signal was never posted (verified: the handler never ran).
-        let hit = g.by_tid.get(&vpid).and_then(|w| w.upgrade());
-        if let Some(t) = hit {
-            if !t.reaped.load(Ordering::Acquire) { return Some(t); }
-        } else if g.by_tid.contains_key(&vpid) {
-            g.by_tid.remove(&vpid);
-        }
-    }
     let key = (ns.id().as_u64(), vpid);
     let hit = g.by_pid.get(&key).and_then(|w| w.upgrade());
     match hit {
@@ -52,9 +37,9 @@ pub fn lookup_in_namespace(ns: &NamespaceRef, vpid: u32) -> Option<Arc<Task>> {
 /// PRIO_USER / IOPRIO_WHO_USER walk uses to skip tasks the caller cannot name.
 ///
 /// The initial namespace numbers every task, so it falls back to the vtid (or
-/// the internal tid for a task that never got one stamped) exactly as
-/// [`lookup_in_namespace`]'s init-NS shortcut does; without that fallback a
-/// system that never published pid mappings would report every task invisible.
+/// the internal tid for a task that never got one stamped); without that
+/// fallback a system that never published pid mappings would report every
+/// task invisible.
 /// # C: O(depth)
 pub fn vnr_in(t: &Task, ns: &NamespaceRef) -> Option<u32> {
     use core::sync::atomic::Ordering;

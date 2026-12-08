@@ -273,7 +273,10 @@ pub fn sys_fcntl(args: &SyscallArgs) -> i64 {
                 // `fcntl_dirnotify` merges into the existing `dnotify_struct`).
                 file.set_dnotify(file.dnotify() | mask);
                 if file.owner.load(core::sync::atomic::Ordering::Acquire) == 0 {
-                    let tgid = cur.tgid.load(core::sync::atomic::Ordering::Acquire) as i32;
+                    // `__f_setown(filp, task_pid(current), PIDTYPE_TGID)`: the owner is
+                    // the caller's process as `F_SETOWN` would name it, never
+                    // the internal tid, which is no namespace's pid.
+                    let tgid = sched::registry::tgid_nr_seen_by(&cur, &cur) as i32;
                     file.f_setown(tgid, F_OWNER_PID, fowner_uid(), fowner_euid());
                 }
                 sched::live::sigpend::install_sigio_hook();
