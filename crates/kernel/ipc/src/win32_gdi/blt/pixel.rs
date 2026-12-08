@@ -1,6 +1,6 @@
 //! Single-pixel access and flood fill; 31fk§4.
 use alloc::vec::Vec;
-use super::super::{GdiError, GdiManager, CLR_INVALID};
+use super::super::{DcColor, GdiError, GdiManager, CLR_INVALID};
 
 /// Flood fill stops at a border colour, or spreads across one surface colour.
 pub const FLOODFILLBORDER: u32 = 0;
@@ -16,12 +16,18 @@ impl GdiManager {
         Ok(target.read(x, y).map_or(CLR_INVALID, |color| color & RGB_MASK))
     }
 
-    /// Store one clipped device pixel, answering the colour actually stored.
-    /// A position the clip excludes stores nothing. # C: O(DCs + region rectangles)
-    pub fn set_pixel(&mut self, dc: u32, x: i32, y: i32, color: u32) -> Result<u32, GdiError> {
-        let color = color & RGB_MASK;
+    /// Store one clipped device pixel of a COLORREF resolved for this
+    /// destination (`bitmap/pixel_color.rs`; no monochrome foreground rule),
+    /// answering the XRGB colour actually stored. A position the clip excludes
+    /// stores nothing. # C: O(DCs + region rectangles + palette)
+    pub fn set_pixel(&mut self, dc: u32, x: i32, y: i32, colorref: u32) -> Result<u32, GdiError> {
+        // A raw value lands unconverted only in a bitmap's own storage.
+        let resolved = self.dc_colorref(dc, colorref);
+        let raw = match resolved { DcColor::Pixel(raw) if self.dc_bitmap(dc).is_some() => Some(raw), _ => None };
+        let color = match resolved { DcColor::Rgb(color) => color, pixel => self.dc_resolved_xrgb(dc, pixel) };
         let mut target = self.raster_dc(dc)?;
-        if !target.update(x, y, |_| color) { return Ok(CLR_INVALID); }
+        let stored = match raw { Some(raw) => target.update_raw(x, y, raw), None => target.update(x, y, |_| color) };
+        if !stored { return Ok(CLR_INVALID); }
         Ok(target.read(x, y).map_or(CLR_INVALID, |stored| stored & RGB_MASK))
     }
 

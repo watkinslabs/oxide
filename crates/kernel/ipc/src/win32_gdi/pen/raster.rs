@@ -42,7 +42,7 @@ impl GdiManager {
         Ok(())
     }
     fn stroke_line(&mut self,dc:u32,state:PenRasterState,start:(i32,i32),end:(i32,i32))->Result<(),GdiError>{
-        let pen=self.stroke_pen(dc,state)?;
+        let (pen,state)=self.stroke_pen(dc,state)?;
         let plan=self.wide_plan(dc,&pen)?;
         let mut target=self.raster_dc(dc)?;
         if let Some(plan)=plan{return paint_wide(&mut target,&pen,state,plan,&[start,end],false);}
@@ -71,10 +71,10 @@ impl GdiManager {
         // An open path records one closed figure instead of rasterizing the rectangle.
         if self.path_recording(dc)? {self.path_rectangle(dc,rect.left,rect.top,rect.right,rect.bottom)?;return Ok(());}
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
-        let pen=self.stroke_pen(dc,state)?;
+        let (pen,stroke_state)=self.stroke_pen(dc,state)?;
+        let brush=self.solid_foreground(dc,state)?;
+        let state=stroke_state;
         let plan=self.wide_plan(dc,&pen)?;
-        let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
-        let brush=self.brush_style(dc_state.brush.unwrap_or(self.stock_object(0).ok_or(GdiError::NoSuchObject)?.handle),state.brush_color)?;
         let (left,top)=state.device_point((rect.left,rect.top))?;
         let (right,bottom)=state.device_point((rect.right,rect.bottom))?;
         let rect=Rect{left,top,right,bottom};
@@ -106,7 +106,7 @@ impl GdiManager {
     pub fn pen_polyline(&mut self,dc:u32,points:&[(i32,i32)],close:bool,shared:Option<PenRasterState>)->Result<(),GdiError>{
         if points.len()<2 {return Ok(());}
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
-        let pen=self.stroke_pen(dc,state)?;
+        let (pen,state)=self.stroke_pen(dc,state)?;
         let plan=self.wide_plan(dc,&pen)?;
         let mut target=self.raster_dc(dc)?;
         for point in points {state.device_point(*point)?;}
@@ -130,9 +130,7 @@ impl GdiManager {
     /// A null brush paints nothing. # C: O(DCs + objects + clipped area)
     pub fn brush_polygon(&mut self,dc:u32,points:&[crate::win32_gdi::Point],mode:u32,shared:Option<PenRasterState>)->Result<(),GdiError>{
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
-        let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
-        let handle=dc_state.brush.unwrap_or(self.stock_object(0).ok_or(GdiError::NoSuchObject)?.handle);
-        let BrushStyle::Solid(color)=self.brush_style(handle,state.brush_color)? else {return Ok(());};
+        let BrushStyle::Solid(color)=self.solid_foreground(dc,state)? else {return Ok(());};
         let mut mapped=alloc::vec::Vec::new();
         if state.origin!=(0,0){
             mapped.try_reserve_exact(points.len()).map_err(|_|GdiError::HandleLimit)?;
@@ -144,11 +142,25 @@ impl GdiManager {
         crate::win32_gdi::draw::fill_polygon(points,clip,mode,|x,y|{target.update(x,y,|old|rop2(state.rop,color,old));})
     }
 
-    fn stroke_pen(&self,dc:u32,state:PenRasterState)->Result<Pen,GdiError>{
+    /// The selected pen as this destination draws it: its colour and the
+    /// opaque dash gaps beside it resolved for the destination's depth
+    /// (`bitmap/pixel_color.rs`). # C: O(DCs + pens + bitmaps)
+    fn stroke_pen(&self,dc:u32,state:PenRasterState)->Result<(Pen,PenRasterState),GdiError>{
         if !(1..=16).contains(&state.rop)||state.pen_color>RGB||state.brush_color>RGB||state.background>RGB{return Err(GdiError::InvalidDimensions);}
-        let dc=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
-        dc.ensure_active()?;
-        self.pen_description(dc.pen,state.pen_color)
+        let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
+        dc_state.ensure_active()?;
+        let mut pen=self.pen_description(dc_state.pen,state.pen_color)?;
+        let background=self.dc_background(dc,pen.color,state.background);
+        pen.color=self.dc_foreground(dc,pen.color,state.background);
+        Ok((pen,PenRasterState{background,..state}))
+    }
+    /// The selected brush with a solid colour resolved as this destination's
+    /// drawing foreground. # C: O(DCs + brushes + bitmaps)
+    fn solid_foreground(&self,dc:u32,state:PenRasterState)->Result<BrushStyle,GdiError>{
+        let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
+        let handle=dc_state.brush.unwrap_or(self.stock_object(0).ok_or(GdiError::NoSuchObject)?.handle);
+        Ok(match self.brush_style(handle,state.brush_color)? {
+            BrushStyle::Solid(color)=>BrushStyle::Solid(self.dc_foreground(dc,color,state.background)),other=>other})
     }
 }
 /// Paint one wide stroke's coverage once with the pen colour. # C: O(N_points * region rectangles + area)

@@ -8,7 +8,8 @@ fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 
 fn a_stored_pixel_reads_back_and_a_position_outside_the_surface_is_invalid() {
     let mut gdi = GdiManager::new();
     let dc = gdi.create_dc(2, 2).unwrap();
-    assert_eq!(gdi.set_pixel(dc, 1, 1, 0x0012_3456), Ok(0x0012_3456));
+    // The request is a COLORREF; the answer and the read-back are XRGB.
+    assert_eq!(gdi.set_pixel(dc, 1, 1, 0x0056_3412), Ok(0x0012_3456));
     assert_eq!(gdi.get_pixel(dc, 1, 1), Ok(0x0012_3456));
     assert_eq!(gdi.get_pixel(dc, 0, 0), Ok(0));
     assert_eq!(gdi.set_pixel(dc, 5, 0, 1), Ok(CLR_INVALID));

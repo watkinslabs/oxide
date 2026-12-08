@@ -41,6 +41,16 @@ impl RasterTarget<'_> {
     }
 }
 
+impl RasterTarget<'_> {
+    /// Store one raw value at an admitted position. # C: O(1)
+    fn put_raw(&mut self, x: i32, y: i32, raw: u32) {
+        match self {
+            Self::Surface{pixels,stride,..}=>pixels[y as usize*(*stride) as usize+x as usize]=raw,
+            Self::Bitmap{bits,rows,bpp,..}=>{super::super::bitmap::pixels::put_raw_pixel(bits,*rows,*bpp,x,y,raw);}
+        }
+    }
+}
+
 pub struct DcRaster<'a> { target: RasterTarget<'a>, origin: (i32,i32), clip: PaintRegion,
     pending:&'a mut super::super::output::PendingOutput, changed:Option<Rect> }
 impl Drop for DcRaster<'_>{fn drop(&mut self){self.pending.record(self.changed);}}
@@ -65,14 +75,25 @@ impl DcRaster<'_> {
     /// restates a colour still reaches a display that lost those pixels.
     /// # C: O(region rectangles)
     pub fn update(&mut self, x: i32, y: i32, operation: impl FnOnce(u32)->u32) -> bool {
-        if !contains(&self.clip,x,y) {return false;}
-        let Some(dx)=x.checked_add(self.origin.0) else{return false;};
-        let Some(dy)=y.checked_add(self.origin.1) else{return false;};
-        let (width,height)=self.target.extent();
-        if dx<0||dy<0||dx>=width||dy>=height{return false;}
+        let Some((dx,dy))=self.admit(x,y) else{return false;};
         let next=operation(self.target.get(dx,dy));
         self.target.put(dx,dy,next);
         super::super::output::merge(&mut self.changed,Rect{left:dx,top:dy,right:dx+1,bottom:dy+1});true
+    }
+    /// Store one raw pixel value unconverted: a table index on an indexed
+    /// bitmap, the stored word elsewhere. Admission as `update`. # C: O(region rectangles)
+    pub fn update_raw(&mut self, x: i32, y: i32, raw: u32) -> bool {
+        let Some((dx,dy))=self.admit(x,y) else{return false;};
+        self.target.put_raw(dx,dy,raw);
+        super::super::output::merge(&mut self.changed,Rect{left:dx,top:dy,right:dx+1,bottom:dy+1});true
+    }
+    /// Device position of one clip-admitted logical position inside storage. # C: O(region rectangles)
+    fn admit(&self, x: i32, y: i32) -> Option<(i32,i32)> {
+        if !contains(&self.clip,x,y) {return None;}
+        let (dx,dy)=(x.checked_add(self.origin.0)?,y.checked_add(self.origin.1)?);
+        let (width,height)=self.target.extent();
+        if dx<0||dy<0||dx>=width||dy>=height{return None;}
+        Some((dx,dy))
     }
 }
 impl GdiManager {
