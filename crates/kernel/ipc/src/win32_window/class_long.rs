@@ -46,7 +46,7 @@ impl WindowManager {
             GCLP_HBRBACKGROUND => class.background,
             GCLP_HCURSOR => class.cursor,
             GCLP_HICON => class.icon,
-            GCLP_HICONSM => class.icon_sm,
+            GCLP_HICONSM => class.reported_icon_sm(),
             GCLP_WNDPROC => self.get_winproc(class.wndproc, ansi),
             GCLP_MENUNAME => class.menu_name,
             _ => return class.extra.read(offset, width, false),
@@ -107,6 +107,24 @@ impl WindowManager {
         if record.process != 0 && record.process != self.process_key() { return Err(LongPtrError::AccessDenied); }
         Ok(())
     }
+    /// After GCLP_HICON or GCLP_HICONSM changed: detach the class's derived
+    /// small icon, answering it for the caller to destroy and the large icon
+    /// a fresh one is to be derived from (zero when a small icon is
+    /// registered or there is no large icon). # C: O(N_windows + N_classes)
+    pub fn retire_internal_icon(&mut self, window: WindowId) -> Result<(u64, u64), LongPtrError> {
+        self.class_writable(window)?;
+        let class = self.window_class_mut(window).ok_or(LongPtrError::InvalidWindow)?;
+        let retired = core::mem::replace(&mut class.icon_internal, 0);
+        Ok((retired, super::small_icon_source(class.icon, class.icon_sm)))
+    }
+    /// Install a freshly derived small icon on the class a window carries,
+    /// answering whatever it displaced for the caller to destroy.
+    /// # C: O(N_windows + N_classes)
+    pub fn set_internal_icon(&mut self, window: WindowId, icon: u64) -> Result<u64, LongPtrError> {
+        self.class_writable(window)?;
+        let class = self.window_class_mut(window).ok_or(LongPtrError::InvalidWindow)?;
+        Ok(core::mem::replace(&mut class.icon_internal, icon))
+    }
     /// Class cursor of the class a window carries; zero when none. # C: O(N_windows + N_classes)
     pub fn class_cursor(&self, window: WindowId) -> Option<u64> {
         self.window_class(window).map(|class| class.cursor)
@@ -120,3 +138,6 @@ const fn truncate(value: u64, width: usize) -> u64 {
 #[cfg(test)]
 #[path = "tests/class_long.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests/class_icon.rs"]
+mod icon_tests;

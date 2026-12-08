@@ -437,7 +437,7 @@ pub use class::{integral_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
 
 #[path = "win32_window/class_types.rs"]
 mod class_types;
-pub use class_types::{ClassDescription, ClassRegistration, WindowClass};
+pub use class_types::{small_icon_source, ClassDescription, ClassRegistration, WindowClass};
 #[path = "win32_window/handle_space.rs"]
 pub mod handle_space;
 #[path = "win32_window/state.rs"]

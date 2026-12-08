@@ -306,9 +306,12 @@ fn get_class_info_ex(args: &[u64; 17]) -> u64 {
     let Some((atom, wndproc, _, extra)) = info else { return 0; };
     let Some(class) = crate::nt_window::class_description_by_atom_for_current(atom) else { return 0; };
     if args[2] != 0 {
-        let reply = ipc::win32_window::class_info_abi::ClassInfoReply { wndproc, cb_wnd_extra: extra,
-            instance: args[0], class_name: unicode_string_buffer(args[1]) };
-        if uaccess::copy_to_user(args[2], &ipc::win32_window::class_info_abi::encode(&class, &reply)).is_err() { return 0; }
+        use ipc::win32_window::class_info_abi::{self as abi, ClassInfoReply, REPLY_START};
+        let user_module = sched::live::current().and_then(|cur| *cur.thread_group.nt_user_module.lock());
+        let reply = ClassInfoReply { wndproc, cb_wnd_extra: extra,
+            instance: abi::reply_instance(args[0], user_module), class_name: unicode_string_buffer(args[1]) };
+        let bytes = abi::encode(&class, &reply);
+        if uaccess::copy_to_user(args[2] + REPLY_START as u64, &bytes[REPLY_START..]).is_err() { return 0; }
     }
     // One pointer-wide slot holds the caller's own menu-name handle, which it
     // frees; the slot is a single variable of the caller's, so writing more
