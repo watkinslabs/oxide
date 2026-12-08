@@ -141,6 +141,9 @@ pub struct Task {
     /// Per-thread native NT exception state, retained until the Windows user
     /// dispatcher resolves or terminates the exception.
     pub nt_exception: crate::nt_exception::State,
+    /// The NT service a restart interrupted and a context set while it ran
+    /// (`nt_exception::service_frame`).
+    pub nt_service: crate::nt_exception::service_frame::Service,
 
     /// Per-thread alert flag behind the native alert-by-thread-id services.
     pub nt_alert: crate::nt_alert::NtAlert,
