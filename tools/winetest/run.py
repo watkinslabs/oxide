@@ -53,6 +53,10 @@ PROBE = "probe"
 REPORT_SUCCESS = ENV.get("WINETEST_REPORT_SUCCESS", "")
 # Debug-channel specification every guest unit runs with (stock runs stay quiet).
 WINEDEBUG = ENV.get("WINETEST_WINEDEBUG", "-all")
+# Stock-Wine prefix overrides. The default disables the .NET and HTML add-ons
+# so a host without them never opens an install dialog; set it empty to
+# baseline mscoree/mshtml units against a host that has the add-ons.
+BASELINE_OVERRIDES = ENV.get("WINETEST_BASELINE_DLLOVERRIDES", "mscoree,mshtml=")
 SMP = ENV.get("WINETEST_SMP", "4")
 MEM = ENV.get("WINETEST_MEM", "6G")
 SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
@@ -163,7 +167,7 @@ def baseline(units_tsv):
         prefix = out / "prefixes" / m
         prefix.mkdir(parents=True, exist_ok=True)
         env = dict(ENV, WINEPREFIX=str(prefix), DISPLAY=disp, WINEDEBUG="-all", WINETEST_INTERACTIVE="0",
-                   WINEDLLOVERRIDES="mscoree,mshtml=")
+                   WINEDLLOVERRIDES=BASELINE_OVERRIDES)
         subprocess.run([wine, "wineboot", "-i"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
         subprocess.run([str(BUILD / "server/wineserver"), "-w"], env=env, timeout=300)
         (out / "logs" / m).mkdir(parents=True, exist_ok=True)

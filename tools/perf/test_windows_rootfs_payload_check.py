@@ -64,7 +64,11 @@ class Ext4ValidatorTests(unittest.TestCase):
                 "/usr/share/applications", "/etc", "/etc/oxide", "/etc/systemd", "/etc/systemd/user",
                 "/var", "/var/lib", "/var/lib/oxide", "/usr/lib",
                 "/usr/lib/wine", "/usr/lib64", "/usr/lib64/wine",
-                "/windows", "/windows/c", "/windows/c/windows"):
+                "/windows", "/windows/c", "/windows/c/windows",
+                "/usr/local/share/oxide/wine-mono", "/usr/local/share/oxide/wine-mono/wine-mono-11.3.0",
+                "/usr/local/share/oxide/wine-mono/wine-mono-11.3.0/bin",
+                "/usr/local/share/oxide/wine-mono/wine-mono-11.3.0/support",
+                "/usr/local/share/oxide/wine-gecko", "/usr/local/share/oxide/wine-gecko/wine-gecko-2.47.4-x86_64"):
             self.debugfs(f"mkdir {directory}")
         self.debugfs("symlink /usr/local/lib/oxide/windows windows-release")
         self.debugfs("symlink /usr/local/share/oxide/windows windows-release")
@@ -88,6 +92,10 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.write("/usr/local/lib/oxide/windows/x86_64-windows/imm32.dll", b"dll")
         self.write("/usr/local/lib/oxide/windows/x86_64-unix/kernel32.so", b"so")
         self.write("/usr/local/share/oxide/windows/nls/locale.nls", b"nls")
+        self.debugfs("symlink /usr/local/share/oxide/windows-release/mono ../wine-mono")
+        self.debugfs("symlink /usr/local/share/oxide/windows-release/gecko ../wine-gecko")
+        for guest in MODULE.ADDON_FILES:
+            self.write(guest, b"addon")
         self.write("/usr/share/applications/oxide-notepad.desktop",
                    MODULE.NOTEPAD_EXEC.encode() + b"\n")
         self.write("/usr/share/applications/oxide-wordpad.desktop",
@@ -130,6 +138,14 @@ class Ext4ValidatorTests(unittest.TestCase):
 
     def run_validator(self, expected_version=WINE_VERSION, expected_profile="release"):
         return MODULE.check_image(self.image, expected_version, expected_profile)
+
+    def test_complete_fixture_is_accepted(self):
+        self.run_validator()
+
+    def test_missing_html_engine_is_rejected(self):
+        self.debugfs("rm /usr/local/share/oxide/windows-release/gecko")
+        with self.assertRaisesRegex(MODULE.Failure, "gecko"):
+            self.run_validator()
 
     def test_requested_debug_rejects_release_image(self):
         with self.assertRaises(MODULE.Failure):
