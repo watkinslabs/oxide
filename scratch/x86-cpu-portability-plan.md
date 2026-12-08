@@ -31,6 +31,7 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | DONE | B4089 | CPU-model regression matrix: `make cpu-matrix-x86` / `tools/cpu-matrix-x86.sh` (models × SMP × KVM + TCG control); results `§2` | — | KI-2199 |
 | DONE | B4089 | Signal-handler entry resets user xstate to init, PKRU to default (`sched::fpu_user`) | `fpu__clear_user_states` in signal delivery | KI-2208 |
 | OPEN | — | Firefox crash on `-cpu host` (KI-2138 on B4075): not reproduced; xstate preserved (probe); KI-2209 FIXED B4090 (clone(CLONE_NEWNET) held the netns state map, NET_RX on the same CPU spun on it; both netns locks now BH-safe); open: KI-2210 #DF on released kstack, startup SIGSEGV in libxul (2/5 launches, B4090 v3) | B4090 | KI-2212 |
+| DONE | B4093 | Coherence pass: vendor ops table, CPUID_FAULT/EST/HW_PSTATE capabilities, one MSR accessor + number table, one xfeature table + `user_xfeatures`, TSC rate/PIT/rdtsc in the clocksource owner, one `-cpu` policy (`§3`) | cpu_dev table, cpufeature bits, msr-index, enum xfeature, tsc owner | KI-2229..KI-2233 |
 
 ## 2 Matrix
 
@@ -53,10 +54,18 @@ Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM
 | host, SMP 4 (GNOME + Firefox) | 6 boots reached GNOME | `tools/guest-xstate-check.py`; xstate probe PASS; Firefox: KI-2212, #DF KI-2210; wedge KI-2209 fixed (B4090 v3: 5 launches, no wedge) |
 | qemu64 SMP 4 | NOT RUN | boot budget; host SMP 4 covered by the GNOME runs |
 
+| qemu64, SMP 2 (B4093) | PASS 13 s | FXSAVE path; vendor ops table, CPUID_FAULT capability, clocksource `tsc` with watchdog |
+| Skylake-Client, SMP 2 (B4093) | PASS 11 s | xcr0=0x7 area=1048 (R1557: 832; KI-2233) |
+| Icelake-Server, SMP 2 (B4093) | PASS 13 s | xcr0=0x2e7 area=2440 |
+| EPYC-Genoa, SMP 2 (B4093) | PASS 11 s | xcr0=0x2e7 area=2440 |
+| host, SMP 2 (B4093) | PASS 11 s | xcr0=0x2e7 area=2440 |
+
 R1557 rows at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
 B4089 rows: one attempt per case, `WINDOWS_NOTEPAD=0`, timeout 240 s, branch kernel at cf4b572025. SMP reaches QEMU through boot-smoke `SMP=` → `xtask grub --smp`; the kept serial logs carry no CPU count, so the in-guest CPU count is not independently confirmed. Logs: `/home/nd/oxide/lane-scratch/B4089/matrix/`.
 
 B4088 clock rows (`tools/boot-smoke.sh x86 240`, KVM, SMP 2, alive probe timing `sleep 5`): EPYC-Genoa PASS, `lapic` one-shot rating 150, calibrated bus 1.000 GHz PM-referenced; qemu64 PASS, `lapic` one-shot rating 100 `c3stop`; Skylake-Client PASS, `lapic-deadline`; host PASS, `lapic-deadline`. Clocksource tsc (PIT 4.2 GHz) with HPET watchdog on every model, no demotion. Guest uptime across `sleep 5`: 5.02–5.04 s; host-timed on `host`: 5.032 s. Logs: session scratchpad `B4088-<model>.serial`.
+
+B4093 rows: `tools/cpu-matrix-x86.sh` one attempt per case, KVM, timeout 240 s, branch kernel at 0bbdf20166 (ELF carries `cpucaps::vendor`/`hygon` symbols). Logs: `/home/nd/oxide/lane-scratch/B4093/matrix/`.
 
 ## 3 Coherence audit (B4093)
 
