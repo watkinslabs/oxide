@@ -32,6 +32,10 @@ pub const SPACE_PCI_CONFIG: u8 = 2;
 pub const FADT_RESET_REGISTER: u32 = 1 << 10;
 /// FADT flag bit 0: writeback and invalidate is available for deep C states.
 pub const FADT_WBINVD: u32 = 1;
+/// FADT flag bit 4: the power button is a control-method device, not PM1 fixed hardware.
+pub const FADT_POWER_BUTTON: u32 = 1 << 4;
+/// FADT flag bit 5: the sleep button is a control-method device, not PM1 fixed hardware.
+pub const FADT_SLEEP_BUTTON: u32 = 1 << 5;
 /// FADT flag: platform implements the reduced-hardware sleep register pair.
 pub const FADT_HW_REDUCED: u32 = 1 << 20;
 

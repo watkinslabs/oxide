@@ -191,14 +191,18 @@ def baseline(units_tsv):
 
 
 def qmp(path, cmd):
+    """Run one QMP command; raise unless QEMU answers it with `return`."""
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(10)
     s.connect(str(path))
     s.recv(65536)
+    reply = b""
     for c in ({"execute": "qmp_capabilities"}, {"execute": cmd}):
         s.sendall(json.dumps(c).encode() + b"\n")
-        s.recv(65536)
+        reply = s.recv(65536)
     s.close()
+    if b'"return"' not in reply:
+        raise RuntimeError(f"QMP {cmd} rejected: {reply!r}")
 
 
 def image_env(environ):
@@ -262,8 +266,13 @@ def oxide(units_tsv):
         try:
             if qemu.poll() is None:
                 qmp(qmp_p, "system_powerdown")
+                t0 = time.monotonic()
                 qemu.wait(timeout=SHUTDOWN_TIMEOUT)
-                log("shutdown=powered-off")
+                log(f"shutdown=powered-off after {time.monotonic() - t0:.1f}s")
+        except subprocess.TimeoutExpired:
+            # QEMU accepted system_powerdown; the guest did not power off. The
+            # serial tail after the runner is in QEMU's own log (qemu.log names it).
+            log(f"powerdown failed: guest still running {SHUTDOWN_TIMEOUT}s after system_powerdown")
         except Exception as e:  # noqa: BLE001 — any failure ends in the kill below
             log(f"powerdown failed: {e}")
         if qemu.poll() is None:
