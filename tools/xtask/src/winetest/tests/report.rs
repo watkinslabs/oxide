@@ -22,6 +22,7 @@ fn oxide() -> Side {
     build_side(MANIFEST, "ntdll\tatom\t5\t1\nntdll\tfile\t3\t1\nntdll\tpath\t124\t60\n", |_, u| match u {
         "atom" => "atom.c:1: Test failed: before crash\n".into(),
         "file" => logs("file", 3),
+        "path" => "wtrun: timeout\n".into(),
         _ => String::new(),
     })
 }

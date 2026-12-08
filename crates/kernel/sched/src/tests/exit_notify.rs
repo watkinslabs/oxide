@@ -102,6 +102,9 @@ fn the_nearest_child_subreaper_ancestor_adopts_before_init() {
         "a PR_SET_CHILD_SUBREAPER service manager, not init, reaps its subtree");
 }
 
+/// A user handler address for the pdeathsig fixture.
+const PDEATHSIG_HANDLER: u64 = 0x4000;
+
 #[test]
 fn pdeathsig_fires_on_the_children_of_the_dying_parent() {
     let _g = registry_test_lock();
@@ -112,6 +115,11 @@ fn pdeathsig_fires_on_the_children_of_the_dying_parent() {
     let child = task(200, 60);
     parent_of(&child, &dying);
     child.security.pdeathsig.store(Signum::Sigterm.as_u8() as u32, Ordering::Release);
+    // The `SA_SIGINFO` handler a pdeathsig exists for. Left SIG_DFL, the send
+    // would (correctly) start the child's group exit instead.
+    child.sigactions_ref().set_action(Signum::Sigterm.as_u8() as usize,
+        Some(SaHandler { handler: PDEATHSIG_HANDLER, flags: 0, restorer: 0, mask: 0 }))
+        .expect("SIGTERM is a settable disposition");
 
     dying.set_state(TaskState::Zombie);
     reparent_children(dying.tid);

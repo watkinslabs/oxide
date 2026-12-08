@@ -10,14 +10,17 @@
 //!   spawns print their own line before the parent's;
 //! - the parent's exit status is its own `X` capped at 255.
 //!
-//! The runner wraps each unit in `timeout`, which exits 124 (deadline) or 137
-//! (the follow-up SIGKILL).
+//! A deadline is known only from the runner's own line in the log: the exit
+//! status cannot carry it, because a unit's status is its failure count and
+//! 124 or 137 failures are ordinary results. The guest runner (`wtrun.exe`)
+//! writes `wtrun: timeout`; coreutils `timeout --verbose` (the host baseline
+//! and the guest backstop) writes `timeout: sending signal ...`.
 use std::collections::BTreeMap;
 
-/// Runner exit status meaning the per-unit deadline fired.
-pub(crate) const RC_TIMEOUT: i32 = 124;
-/// Runner exit status after the deadline's follow-up SIGKILL.
-pub(crate) const RC_TIMEOUT_KILLED: i32 = 137;
+/// Line `wtrun.exe` appends when it terminates a unit at its deadline.
+pub(crate) const WTRUN_TIMEOUT: &str = "wtrun: timeout";
+/// Line prefix coreutils `timeout --verbose` writes when its deadline fires.
+pub(crate) const COREUTILS_TIMEOUT: &str = "timeout: sending signal ";
 /// A unit's exit status is its failure count capped at this value.
 pub(crate) const RC_FAILURE_CAP: u64 = 255;
 const SUMMARY: &str = " tests executed (";
@@ -102,7 +105,8 @@ pub(crate) fn classify(unit: &str, rc: i32, log: &str) -> UnitResult {
             if first_failure.is_none() { first_failure = Some(line.trim().to_string()); }
         }
     }
-    let outcome = if rc == RC_TIMEOUT || rc == RC_TIMEOUT_KILLED { Outcome::Timeout }
+    let timed_out = log.lines().any(|l| l.trim_end() == WTRUN_TIMEOUT || l.starts_with(COREUTILS_TIMEOUT));
+    let outcome = if timed_out { Outcome::Timeout }
         else { match last {
             // The parent's summary is the last one; its exit status must be its own failure count.
             Some(c) if rc >= 0 && rc as u64 == c.failures.min(RC_FAILURE_CAP) =>

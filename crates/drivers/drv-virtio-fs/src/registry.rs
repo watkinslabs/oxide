@@ -18,15 +18,6 @@ pub(crate) fn completion_waiters() -> &'static sched::live::WaitList { &COMPLETI
 #[cfg(target_os = "oxide-kernel")]
 pub fn wake_completions() { COMPLETION_WAITERS.wake_all(); }
 
-#[cfg(target_os = "oxide-kernel")]
-pub(crate) fn now_ns() -> u64 {
-    use hal::TimerOps;
-    #[cfg(target_arch = "x86_64")]
-    { hal_x86_64::X86TimerOps::monotonic_ns().0 }
-    #[cfg(target_arch = "aarch64")]
-    { hal_aarch64::ArmTimerOps::monotonic_ns().0 }
-}
-
 use crate::consts::{BUFFER_BYTES, BUFFER_ORDER, HIPRIO_QUEUE, REQUEST_QUEUE};
 
 /// One bound virtiofs device.

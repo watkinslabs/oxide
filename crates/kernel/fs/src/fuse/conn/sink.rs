@@ -9,6 +9,7 @@ extern crate alloc;
 
 use super::FuseConn;
 use crate::fuse::iqueue::FuseReplySink;
+use crate::fuse::{proto, FUSE_WIRE_EIO};
 
 /// Map a NEGATIVE wire errno (`fuse_out_header.error`) back to a [`vfs::VfsError`]
 /// for the VFS caller. Unknown codes collapse to `Eio`. # C: O(1)
@@ -52,6 +53,20 @@ impl FuseReplySink for FuseConn {
     /// is dropped rather than failing the channel: the transport has no caller
     /// to report it to. # C: O(log N_inflight)
     fn deliver(&self, frame: &[u8]) { let _ = self.submit_reply(frame); }
+
+    /// The request is the transport's token, so the header is only verified,
+    /// never used to find the request. A reply that fails the check ends its
+    /// owner with `-EIO` and an empty body. # C: O(frame + log N_inflight)
+    fn complete(&self, unique: u64, frame: Option<&[u8]>) {
+        let size = proto::FUSE_OUT_HEADER_SIZE;
+        let checked = frame.and_then(|f| proto::OutHeader::decode(f)
+            .filter(|oh| oh.unique == unique && oh.len as usize == f.len()).map(|oh| (oh, f)));
+        let _ = match checked {
+            Some((oh, f)) => self.complete_reply(oh, &f[size..], f.len()),
+            None => self.complete_reply(
+                proto::OutHeader { len: size as u32, error: FUSE_WIRE_EIO, unique }, &[], size),
+        };
+    }
 
     /// # C: O(N_inflight)
     fn disconnect(&self) { self.abort(); }

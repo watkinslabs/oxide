@@ -275,6 +275,9 @@ fn publish(t: &Arc<Task>, sig: u32, bit: u64, target: SigTarget) {
     match target {
         SigTarget::Thread => {
             t.sigpending.fetch_or(bit, Ordering::Release);
+            // `complete_signal(sig, p, PIDTYPE_PID)`: a fatal signal the
+            // thread does not block takes the whole group down now.
+            if super::sigpend::wants_signal(t, sig) && super::sigpend::start_fatal_group_exit(t, sig) { return; }
             crate::exit_to_user::set(t, crate::exit_to_user::work::SIGPENDING);
             // `complete_signal`: `signal_wake_up(t, sig == SIGKILL)`. Only the
             // kill resumes a STOPPED task — `TASK_STOPPED` carries

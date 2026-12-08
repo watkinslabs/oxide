@@ -41,6 +41,9 @@ pub use params::{FUSE_FD_KEY, FUSE_PARAMS};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "tests/chain_complete.rs"]
+mod tests_chain_complete;
 
 extern crate alloc;
 

@@ -64,7 +64,7 @@ grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
     # separates a unit still advancing (slow) from one that stopped (hang).
     ( while sleep 5; do echo "$(( $(date +%s) - t0 )) $(wc -l < "$log" 2>/dev/null) $(tail -n 1 "$log" 2>/dev/null | cut -c1-160)"; done > "$O/logs/$m/$unit.progress" 2>&1 ) &
     progress=$!
-    $RUNAS sh -c "cd '$W' && WINEDEBUG=$D WINETEST_INTERACTIVE=0 WINETEST_REPORT_SUCCESS=$rs timeout -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
+    $RUNAS sh -c "cd '$W' && WINEDEBUG=$D WINETEST_INTERACTIVE=0 WINETEST_REPORT_SUCCESS=$rs timeout --verbose -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
     rc=$?
     kill "$snap" "$progress" 2>/dev/null; wait "$snap" "$progress" 2>/dev/null
     pkill -KILL -f "$exe" 2>/dev/null
