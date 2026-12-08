@@ -85,9 +85,7 @@ fn set_windows_hook(args: &[u64]) -> u64 {
 
 fn set_win_event_hook(args: &[u64]) -> u64 {
     let (event_min, event_max, instance) = (args[0] as u32, args[1] as u32, args[2]);
-    let Some(pid) = crate::nt_dispatch::stack_argument(6) else { last_error(ERROR_INVALID_PARAMETER); return 0; };
-    let Some(tid) = crate::nt_dispatch::stack_argument(7) else { last_error(ERROR_INVALID_PARAMETER); return 0; };
-    let Some(flags) = crate::nt_dispatch::stack_argument(8) else { last_error(ERROR_INVALID_PARAMETER); return 0; };
+    let (pid, tid, flags) = win_event_scope(args);
     let thread = (tid as u32 != 0).then(|| crate::nt_window::client_ids::kernel_tid(u64::from(tid as u32)));
     let carried = module(args[3]);
     let stored = match admit_win_event_hook(event_min, event_max, instance, thread, flags as u32, &carried) {
