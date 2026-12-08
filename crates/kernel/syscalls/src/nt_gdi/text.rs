@@ -2,9 +2,13 @@
 use super::*;
 use ipc::win32_gdi::{GdiError, GdiManager, TextAttribute, TextState};
 
-/// Resolve selected or stock metrics through the canonical owner. # C: O(processes + DCs + fonts)
+/// Text metrics of the face a device context selects, read from that face's
+/// realization: the face is realized first, outside the GDI lock, and a face
+/// the backend cannot realize has no metrics. # C: O(processes + DCs + fonts)
+/// plus one backend round trip on a face's first use
 pub(crate) fn text_metrics_for_current(dc: u64) -> Result<ipc::win32_gdi::TextMetrics, u64> {
-    with_dc(dc, |state, dc| state.text_metrics(dc))
+    let font = with_dc(dc, |state, dc| state.selected_font(dc))?;
+    crate::nt_native_gdi::realize_face(font).map(|cells| cells.text_metrics()).ok_or(STATUS_INVALID_PARAMETER)
 }
 
 fn with_dc<R>(dc: u64, action: impl FnOnce(&mut GdiManager, u32) -> Result<R, GdiError>) -> Result<R, u64> {

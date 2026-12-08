@@ -42,7 +42,7 @@ fn text(dc: u64, rect: MenuRect, drawn: &DisplayText, color: SystemColor, align:
     let units = &drawn.units[..];
     if units.is_empty() { return None; }
     let state = crate::nt_gdi::text_snapshot_for_current(dc).ok()?;
-    let cells = ipc::win32_gdi::menu_bar_metrics().cells;
+    let cells = crate::nt_native_gdi::menu_metrics_for_current()?.cells;
     if let Some(mnemonic) = drawn.mnemonic {
         let rule = crate::nt_menu_text::underline(rect, units, mnemonic, align, &cells);
         fill(dc, rule, color);

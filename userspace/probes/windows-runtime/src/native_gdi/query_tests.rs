@@ -114,14 +114,14 @@ fn query_wire_and_copyout_bounds_reject_untrusted_lengths_before_writes() {
 /// That sum must be the extent the same run measures whole, or an item box
 /// and the glyphs drawn inside it are laid out on different numbers.
 #[test]
-fn the_menu_cell_table_reproduces_the_extent_of_a_run_measured_whole() {
+fn the_face_cell_table_reproduces_the_extent_of_a_run_measured_whole() {
     native::prepare_fonts().unwrap();
-    let req = request(abi::QUERY_MENU_CELLS);
-    let req = abi::QueryRequest { dc: 0, output: 0, capacity: abi::MENU_CELL_BYTES, ..req };
+    let req = request(abi::QUERY_FACE_CELLS);
+    let req = abi::QueryRequest { dc: 0, output: 0, capacity: abi::FACE_CELL_BYTES, ..req };
     assert!(req.valid(), "the kernel-consumed measurement is a well-formed request");
     let (result, table) = run(&req, &[]).unwrap();
     assert_eq!(result, 1);
-    assert_eq!(table.len() as u32, abi::MENU_CELL_BYTES);
+    assert_eq!(table.len() as u32, abi::FACE_CELL_BYTES);
     let font = native::selected_font_with_width(req.height, req.width, req.weight, req.italic).unwrap();
     // The table's cell height and ascent are the face's own tmHeight and
     // tmAscent: the ascent is where the rasterizer puts the baseline, so a
@@ -129,23 +129,26 @@ fn the_menu_cell_table_reproduces_the_extent_of_a_run_measured_whole() {
     let face = font.text_metrics_w(req.weight, req.italic).unwrap();
     assert_eq!(word(&table, 0) as i32, i32::from_le_bytes(face[0..4].try_into().unwrap()));
     assert_eq!(word(&table, 4) as i32, i32::from_le_bytes(face[4..8].try_into().unwrap()));
+    // The whole metric prefix is the face's own TEXTMETRICW prefix: descent,
+    // leading and both widths answer GetTextMetrics from the same realization.
+    assert_eq!(&table[..abi::FACE_CELL_METRIC_BYTES as usize], &face[..abi::FACE_CELL_METRIC_BYTES as usize]);
     assert!(word(&table, 4) > 0 && word(&table, 4) < word(&table, 0), "the ascent lies inside the cell");
-    let base = abi::MENU_CELL_METRIC_BYTES as usize;
+    let base = abi::FACE_CELL_METRIC_BYTES as usize;
     let advance = |unit: u16| -> i64 {
-        let index = (u32::from(unit) - abi::MENU_CELL_FIRST) as usize;
+        let index = (u32::from(unit) - abi::FACE_CELL_FIRST) as usize;
         i64::from(u16::from_le_bytes(table[base + index * 2..base + 2 + index * 2].try_into().unwrap()))
     };
     for label in ["File", "Edit", "Format", "View", "Help", "Save As...", "Ctrl+Shift+P", "WWWiiill"] {
         let units: Vec<u16> = label.encode_utf16().collect();
-        let summed = (units.iter().map(|unit| advance(*unit)).sum::<i64>() + i64::from(abi::MENU_CELL_SCALE) - 1)
-            / i64::from(abi::MENU_CELL_SCALE);
+        let summed = (units.iter().map(|unit| advance(*unit)).sum::<i64>() + i64::from(abi::FACE_CELL_SCALE) - 1)
+            / i64::from(abi::FACE_CELL_SCALE);
         let whole = font.measure_utf16(&units, i32::MAX).unwrap().width;
         assert!((summed - i64::from(whole)).abs() <= 1,
             "{label}: table sums to {summed}, the run measures {whole}");
     }
     // Every character of the block carries a real advance, so a label is
     // never measured as nothing.
-    for unit in abi::MENU_CELL_FIRST..abi::MENU_CELL_FIRST + abi::MENU_CELL_COUNT {
+    for unit in abi::FACE_CELL_FIRST..abi::FACE_CELL_FIRST + abi::FACE_CELL_COUNT {
         assert!(advance(unit as u16) > 0, "character {unit:#x} has no advance");
     }
     assert!(font.measure_utf16(&"Format".encode_utf16().collect::<Vec<u16>>(), i32::MAX).unwrap().width
@@ -155,15 +158,15 @@ fn the_menu_cell_table_reproduces_the_extent_of_a_run_measured_whole() {
 /// The measurement writes into kernel state, so it names no caller buffer and
 /// a request that names one is refused.
 #[test]
-fn the_menu_cell_request_carries_no_caller_buffer() {
-    let base = abi::QueryRequest { dc: 0, output: 0, capacity: abi::MENU_CELL_BYTES, ..request(abi::QUERY_MENU_CELLS) };
+fn the_face_cell_request_carries_no_caller_buffer() {
+    let base = abi::QueryRequest { dc: 0, output: 0, capacity: abi::FACE_CELL_BYTES, ..request(abi::QUERY_FACE_CELLS) };
     assert!(base.valid());
     for bad in [abi::QueryRequest { output: 0x10000, ..base }, abi::QueryRequest { capacity: 0, ..base },
         abi::QueryRequest { count: 4, ..base }, abi::QueryRequest { aux: 0x10000, ..base }] {
         assert!(!bad.valid());
     }
-    let out = abi::QueryOutput { result: 1, length: abi::MENU_CELL_BYTES, data: 0x20000, reserved: 0 };
+    let out = abi::QueryOutput { result: 1, length: abi::FACE_CELL_BYTES, data: 0x20000, reserved: 0 };
     assert!(base.accepts(&out), "an answer with no caller buffer is admitted for a kernel-consumed kind");
-    assert!(!base.accepts(&abi::QueryOutput { length: abi::MENU_CELL_BYTES - 2, ..out }));
+    assert!(!base.accepts(&abi::QueryOutput { length: abi::FACE_CELL_BYTES - 2, ..out }));
     assert!(!base.accepts(&abi::QueryOutput { result: 0, ..out }));
 }

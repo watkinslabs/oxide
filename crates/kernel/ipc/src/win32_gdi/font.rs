@@ -109,8 +109,11 @@ impl GdiManager {
         Ok(previous)
     }
 
-    pub(super) fn font_for(&self, dc: u32) -> Result<Option<Font>, GdiError> {
+    /// The logical font a device context has selected; a context that never
+    /// selected one carries the stock system font, as every context does from
+    /// creation. # C: O(DCs + fonts)
+    pub fn selected_font(&self, dc: u32) -> Result<Font, GdiError> {
         let state = &self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
-        self.font_record(state.font.unwrap_or(DEFAULT_DC_FONT_HANDLE)).map(|record| Some(record.metrics()))
+        self.font_record(state.font.unwrap_or(DEFAULT_DC_FONT_HANDLE)).map(|record| record.metrics())
     }
 }

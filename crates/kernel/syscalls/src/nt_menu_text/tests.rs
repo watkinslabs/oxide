@@ -8,10 +8,15 @@ use ipc::win32_menu::draw::{MenuDrawOp, MenuTextAlign};
 use ipc::win32_menu::mnemonic::label_halves;
 use ipc::win32_menu::{MenuItem, MenuManager, MenuRect};
 
-/// The cells the nonclient profile's menu font measures this bar with. The
-/// device context every run is placed against selects that same face, so its
-/// reported advance is the one the layout used.
-fn cells() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics() }
+/// The cells the nonclient profile's menu font measures this bar with, once
+/// realized: the fixture realizes it as the backend would. The device context
+/// every run is placed against selects that same face, so its reported
+/// advance is the one the layout used.
+fn cells() -> ipc::win32_gdi::MenuMetrics {
+    ipc::win32_gdi::publish_realized_face(menu_face(), ipc::win32_gdi::FaceCells::uniform(5, 11, 9));
+    ipc::win32_gdi::menu_bar_metrics().unwrap()
+}
+fn menu_face() -> ipc::win32_gdi::Font { ipc::win32_gdi::menu_font().unwrap() }
 /// Glyph height that face reports.
 fn glyph_height() -> i32 { cells().char_height }
 /// Device-context handle the band is drawn into.
@@ -39,7 +44,7 @@ fn notepad_bar_from(labels: &[&[u8]; 5]) -> (MenuManager, ipc::win32_menu::MenuI
 }
 
 fn stock_state() -> TextState {
-    TextState { font: None, attributes: TextAttributes::default(), width: FRAME_WIDTH, height: 768,
+    TextState { font: menu_face(), attributes: TextAttributes::default(), width: FRAME_WIDTH, height: 768,
         break_extra: 0, break_rem: 0, origin: (0, 0) }
 }
 
@@ -170,14 +175,14 @@ fn a_flush_right_run_ends_at_the_right_edge_and_never_starts_left_of_the_rectang
 #[test]
 fn the_prefix_rule_hangs_under_the_measured_face_s_own_baseline() {
     // The face the fixture was captured on: a 15-row cell whose baseline is 12
-    // rows down, where an estimate of the same logical height puts it at 7.
+    // rows down, for an -11 logical height.
     let (height, ascent): (i32, i32) = (15, 12);
-    let estimate = ipc::win32_gdi::font_text_metrics(Some(ipc::win32_gdi::Font { height: -11, width: 0, weight: 400, italic: false }));
-    assert_ne!(estimate.ascent, ascent, "the fixture face must differ from the estimate to pin the owner");
     let mut answer = [0u8; ipc::win32_gdi::CELL_ANSWER_BYTES];
-    answer[..4].copy_from_slice(&height.to_le_bytes());
-    answer[4..8].copy_from_slice(&ascent.to_le_bytes());
-    for slot in answer[8..].chunks_exact_mut(2) { slot.copy_from_slice(&(7 * ipc::win32_gdi::CELL_SCALE as u16).to_le_bytes()); }
+    for (at, value) in [(0, height), (4, ascent), (8, height - ascent), (20, 7), (24, 7)] {
+        answer[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let table = ipc::win32_gdi::CELL_ANSWER_BYTES - ipc::win32_gdi::CELL_TABLE_BYTES;
+    for slot in answer[table..].chunks_exact_mut(2) { slot.copy_from_slice(&(7 * ipc::win32_gdi::CELL_SCALE as u16).to_le_bytes()); }
     let face = ipc::win32_gdi::cells_from_answer(&answer).unwrap();
     let open: Vec<u16> = b"Open...".iter().map(|unit| *unit as u16).collect();
     let rect = MenuRect { left: 20, top: 40, right: 140, bottom: 40 + 19 };

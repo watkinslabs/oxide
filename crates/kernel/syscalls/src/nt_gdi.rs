@@ -105,6 +105,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         NtGdiCall::DeleteObject { handle } => return Some(lifecycle::delete_object_for_current(handle).map(|()| STATUS_SUCCESS).unwrap_or(STATUS_INVALID_HANDLE)),
         NtGdiCall::SelectFont { dc, font } => return Some(lifecycle::select_font_for_current(dc, font).map(u64::from).unwrap_or(STATUS_INVALID_HANDLE)),
         NtGdiCall::CreateFont { font } => return Some(create_font(font)),
+        // Metrics are read from the selected face's realization, which may
+        // enter the font backend: neither runs under the GDI lock.
+        NtGdiCall::GetTextMetrics { dc, metrics } => return Some(get_metrics(dc, metrics)),
+        NtGdiCall::GetTextExtent { dc, count, text, extent } => return Some(get_extent(dc, count, text, extent)),
         _ => {}
     }
     // Snapshot GUI-owned metadata before taking GDI. GUI destruction takes
@@ -159,8 +163,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     }
     match operation {
         NtGdiCall::CreateDc { .. } | NtGdiCall::DeleteObject { .. } | NtGdiCall::CreateFont { .. } | NtGdiCall::SelectFont { .. } => unreachable!("lifetime operations precede GDI lock"),
-        NtGdiCall::GetTextMetrics { dc, metrics } => Some(get_metrics(state, dc, metrics)),
-        NtGdiCall::GetTextExtent { dc, count, text, extent } => Some(get_extent(state, dc, count, text, extent)),
+        NtGdiCall::GetTextMetrics { .. } | NtGdiCall::GetTextExtent { .. } => unreachable!("text measurement precedes GDI lock"),
         NtGdiCall::FillRect { dc, left, top, right, bottom, color } => Some(match state.fill_rect(dc, ipc::win32_gdi::Rect { left, top, right, bottom }, color) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }),
         NtGdiCall::BlitSurface { dc, pixels, x, y, width, height, stride } => Some(blit_surface(state, dc, pixels, x, y, width, height, stride)),
         NtGdiCall::BitBltSurface { dst, src, dst_x, dst_y, src_x, src_y, width, height } => Some(match state.bitblt(dst, dst_x, dst_y, src, src_x, src_y, width, height) { Ok(()) => STATUS_SUCCESS, Err(ipc::win32_gdi::GdiError::NoSuchObject) => STATUS_INVALID_HANDLE, Err(_) => STATUS_INVALID_PARAMETER }),
@@ -243,8 +246,10 @@ fn create_font(pointer: syscall::UserPtr<NtGdiFont>) -> u64 {
     }
 }
 
-fn get_metrics(state: &ipc::win32_gdi::GdiManager, dc: u32, pointer: syscall::UserPtr<NtGdiTextMetrics>) -> u64 {
-    let Ok(value) = state.text_metrics(dc) else { return STATUS_INVALID_HANDLE; };
+/// The selected face's realized metrics, in the fixed service record.
+/// # C: O(processes + DCs + fonts) plus one backend round trip on first use
+fn get_metrics(dc: u32, pointer: syscall::UserPtr<NtGdiTextMetrics>) -> u64 {
+    let value = match text::text_metrics_for_current(u64::from(dc)) { Ok(value) => value, Err(status) => return status };
     let native = NtGdiTextMetrics { height: value.height, ascent: value.ascent, descent: value.descent, average_width: value.average_width, max_width: value.max_width, character_width: value.character_width };
     let bytes = [native.height.to_le_bytes(), native.ascent.to_le_bytes(), native.descent.to_le_bytes(), native.average_width.to_le_bytes(), native.max_width.to_le_bytes(), native.character_width.to_le_bytes()];
     let mut raw = [0u8; 24];
@@ -252,15 +257,13 @@ fn get_metrics(state: &ipc::win32_gdi::GdiManager, dc: u32, pointer: syscall::Us
     if uaccess::copy_to_user(pointer.as_u64(), &raw).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
 }
 
-fn get_extent(state: &ipc::win32_gdi::GdiManager, dc: u32, count: u32, text: syscall::UserPtr<u16>, pointer: syscall::UserPtr<NtGdiTextExtent>) -> u64 {
-    let mut unit = [0u8; 2];
-    for index in 0..count { let Some(address) = text.as_u64().checked_add(index as u64 * 2) else { return STATUS_INVALID_PARAMETER; }; if uaccess::copy_from_user(&mut unit, address).is_err() { return STATUS_INVALID_PARAMETER; } }
-    let Ok(value) = state.text_extent(dc, count) else { return STATUS_INVALID_PARAMETER; };
-    let native = NtGdiTextExtent { width: value.width, height: value.height };
-    let raw = [native.width.to_le_bytes(), native.height.to_le_bytes()];
-    let mut bytes = [0u8; 8];
-    for (index, field) in raw.iter().enumerate() { bytes[index * 4..index * 4 + 4].copy_from_slice(field); }
-    if uaccess::copy_to_user(pointer.as_u64(), &bytes).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+/// The extent of one run under the selected face: the same measurement
+/// `GetTextExtentExW` makes, whose `SIZE` answer is this service's record.
+/// # C: O(N_text) plus the backend
+fn get_extent(dc: u32, count: u32, text: syscall::UserPtr<u16>, pointer: syscall::UserPtr<NtGdiTextExtent>) -> u64 {
+    let Ok(count) = i32::try_from(count) else { return STATUS_INVALID_PARAMETER; };
+    let measured = crate::nt_wine_window::gdi_raw::kernel::get_text_extent(u64::from(dc), text.as_u64(), count, 0, 0, 0, pointer.as_u64(), 0);
+    if measured == 1 { STATUS_SUCCESS } else { STATUS_INVALID_PARAMETER }
 }
 
 /// Select one font into a device context and report the font it replaced.

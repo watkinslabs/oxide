@@ -110,7 +110,9 @@ fn get_text_metrics(dc: u64, pointer: u64, flags: u32) -> u64 {
     crate::nt_native_gdi::begin_measure(request)
 }
 
-fn get_text_extent(dc: u64, text: u64, count: i32, max_extent: i32, nfit: u64, dx: u64, extent: u64, flags: u32) -> u64 {
+/// `GetTextExtentExW` through the selected face's backend measurement.
+/// # C: O(count) plus the backend
+pub(crate) fn get_text_extent(dc: u64, text: u64, count: i32, max_extent: i32, nfit: u64, dx: u64, extent: u64, flags: u32) -> u64 {
     if count < 0 { crate::nt_native_gdi::measure_refused(dc, text_abi::MEASURE_EXTENT, b"count"); return 0; }
     let Some(mut request) = measure_request(dc, text_abi::MEASURE_EXTENT) else { return 0; };
     request.text = text;
@@ -125,9 +127,8 @@ fn get_text_extent(dc: u64, text: u64, count: i32, max_extent: i32, nfit: u64, d
 
 fn measure_request(dc: u64, kind: u32) -> Option<MeasureRequest> {
     let Ok(state) = crate::nt_gdi::text_snapshot_for_current(dc) else { crate::nt_native_gdi::measure_refused(dc, kind, b"snapshot"); return None; };
-    let Ok(stock) = crate::nt_gdi::text_metrics_for_current(dc) else { crate::nt_native_gdi::measure_refused(dc, kind, b"stock-metrics"); return None; };
-    let (height, width, weight, italic) = state.font.map(|font| (font.height, font.width, font.weight, font.italic as u32))
-        .unwrap_or((stock.height, 0, 0, 0));
+    let font = state.font;
+    let (height, width, weight, italic) = (font.height, font.width, font.weight, font.italic as u32);
     Some(MeasureRequest { version: text_abi::VERSION, size: core::mem::size_of::<MeasureRequest>() as u32,
         dc, kind, count: 0, height, width, weight, italic, max_extent: 0, flags: 0,
         text: 0, metrics: 0, extent: 0, fit: 0, cumulative: 0,
@@ -138,9 +139,8 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
     use super::text_trace;
     let Ok(state) = crate::nt_gdi::text_snapshot_for_current(dc) else { text_trace::refused(dc, b"snapshot"); return 0; };
     let Ok(input) = super::text_output::validate(flags, rect, text, count, dx, code_page) else { text_trace::refused(dc, b"admit"); return 0; };
-    let metrics = match crate::nt_gdi::text_metrics_for_current(dc) { Ok(metrics) => metrics, Err(_) => { text_trace::refused(dc, b"metrics"); return 0; } };
-    let (height, width, weight, italic) = state.font.map(|font| (font.height, font.width, font.weight, font.italic as u32))
-        .unwrap_or((metrics.height, 0, 0, 0));
+    let font = state.font;
+    let (height, width, weight, italic) = (font.height, font.width, font.weight, font.italic as u32);
     // A current-position run is placed at the DC's current position, not at
     // the point the call named.
     let alignment = state.attributes.alignment;

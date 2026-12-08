@@ -65,14 +65,14 @@ fn stock_queries_do_not_consume_dynamic_slots_or_create_mutable_fonts() {
 fn default_dc_selects_system_font_and_stock_deletion_preserves_selection() {
     let mut owner = GdiManager::new();
     let dc = owner.create_dc(8, 8).unwrap();
-    assert_eq!(owner.text_state(dc).unwrap().font, Some(Font { height: 16, width: 7, weight: 700, italic: false }));
+    assert_eq!(owner.text_state(dc).unwrap().font, Font { height: 16, width: 7, weight: 700, italic: false });
     let ansi = stock_object(11).unwrap();
     assert_eq!(owner.select_font(dc, ansi.handle), Ok(DEFAULT_DC_FONT_HANDLE));
     assert_eq!(owner.delete_object(ansi.handle), Ok(()));
-    assert_eq!(owner.text_state(dc).unwrap().font, owner.stock_font(ansi.handle));
+    assert_eq!(Some(owner.text_state(dc).unwrap().font), owner.stock_font(ansi.handle));
     assert_eq!(owner.select_font(dc, DEFAULT_DC_FONT_HANDLE), Ok(ansi.handle));
     assert_eq!(owner.delete_object(DEFAULT_DC_FONT_HANDLE), Ok(()));
-    assert_eq!(owner.text_state(dc).unwrap().font, owner.stock_font(DEFAULT_DC_FONT_HANDLE));
+    assert_eq!(Some(owner.text_state(dc).unwrap().font), owner.stock_font(DEFAULT_DC_FONT_HANDLE));
 }
 
 #[test]

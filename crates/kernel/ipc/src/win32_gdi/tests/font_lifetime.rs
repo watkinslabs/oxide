@@ -18,10 +18,10 @@ fn two_selected_dcs_preserve_deleted_font_until_final_deselection() {
     owner.select_font(first, font).unwrap(); owner.select_font(second, font).unwrap();
     owner.delete_object(font).unwrap();
     assert_live(&owner, font);
-    for dc in [first, second] { assert_eq!(owner.text_state(dc).unwrap().font, Some(logical())); }
+    for dc in [first, second] { assert_eq!(owner.text_state(dc).unwrap().font, logical()); }
     assert_eq!(owner.select_font(first, DEFAULT_DC_FONT_HANDLE), Ok(font));
     assert_live(&owner, font);
-    assert_eq!(owner.text_state(second).unwrap().font, Some(logical()));
+    assert_eq!(owner.text_state(second).unwrap().font, logical());
     assert_eq!(owner.select_font(second, DEFAULT_DC_FONT_HANDLE), Ok(font));
     assert_gone(&owner, font);
     assert_eq!(owner.select_font(first, font), Err(GdiError::NoSuchObject));
@@ -40,7 +40,7 @@ fn pending_font_reselection_never_transiently_drops_its_final_reference() {
     owner.select_font(first, DEFAULT_DC_FONT_HANDLE).unwrap();
     assert_live(&owner, font);
     owner.delete_object(font).unwrap();
-    assert_eq!(owner.text_state(second).unwrap().font, Some(logical()));
+    assert_eq!(owner.text_state(second).unwrap().font, logical());
     owner.select_font(second, DEFAULT_DC_FONT_HANDLE).unwrap();
     assert_gone(&owner, font);
 }
@@ -87,7 +87,7 @@ fn failed_selection_preserves_pending_font_and_live_projection() {
     assert_eq!(owner.select_font(dc, brush), Err(GdiError::NoSuchObject));
     assert_eq!(owner.select_font(0, DEFAULT_DC_FONT_HANDLE), Err(GdiError::NoSuchObject));
     assert_eq!(owner.live_handles(), before);
-    assert_eq!(owner.text_state(dc).unwrap().font, Some(logical()));
+    assert_eq!(owner.text_state(dc).unwrap().font, logical());
     assert_live(&owner, font);
 }
 
@@ -107,7 +107,7 @@ fn all_logfont_bytes_and_derived_metrics_survive_pending_deletion() {
     let retained = owner.font_record(font).unwrap();
     assert_eq!(retained.bytes(), bytes);
     assert_eq!(retained.metrics(), logical());
-    assert_eq!(owner.text_state(dc).unwrap().font, Some(retained.metrics()));
+    assert_eq!(owner.text_state(dc).unwrap().font, retained.metrics());
     owner.delete_object(dc).unwrap();
     assert_gone(&owner, font);
     assert_eq!(owner.font_record(font), Err(GdiError::NoSuchObject));

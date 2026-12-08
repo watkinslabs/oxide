@@ -27,9 +27,14 @@ const WINDOW: WindowRect = WindowRect { left: 120, top: 90, right: 760, bottom: 
 /// The whole screen a popup is placed inside.
 const WORK: MenuRect = MenuRect { left: 0, top: 0, right: 1024, bottom: 768 };
 /// The cells the menu font measures a bar and a popup with: the same owners
-/// the driver reads them from.
-fn bar_metrics() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics() }
-fn popup_metrics() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics() }
+/// the driver reads them from, once the menu face is realized. The fixture
+/// realizes it as the backend would, before anything is measured.
+fn bar_metrics() -> ipc::win32_gdi::MenuMetrics {
+    let font = ipc::win32_gdi::menu_font().unwrap();
+    ipc::win32_gdi::publish_realized_face(font, ipc::win32_gdi::FaceCells::uniform(6, 15, 12));
+    ipc::win32_gdi::menu_bar_metrics().unwrap()
+}
+fn popup_metrics() -> ipc::win32_gdi::MenuMetrics { bar_metrics() }
 /// Command identifiers of the File menu items this fixture drives.
 const IDM_NEW: u32 = 1;
 const IDM_OPEN: u32 = 2;

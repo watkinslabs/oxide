@@ -51,7 +51,7 @@ fn finish(req: &abi::QueryRequest, output: u64) -> Option<u64> {
     if out.length != 0 && uaccess::copy_from_user(&mut bytes, out.data).is_err() { return None; }
     // A kind the kernel itself consumes writes no caller buffer: its answer
     // is retained here.
-    if abi::kernel_sunk(req.kind) { return super::menu_cells::publish(&req, &bytes).then_some(out.result as u64); }
+    if abi::kernel_sunk(req.kind) { return super::face::publish(&req, &bytes).then_some(out.result as u64); }
     let prefix = abi::aux_prefix(&req) as usize;
     if out.length as usize >= prefix && prefix != 0
         && uaccess::copy_to_user(req.aux, &bytes[..prefix]).is_err() { return None; }

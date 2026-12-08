@@ -35,7 +35,7 @@ fn getdc_draw_release_without_endpaint_publishes_canonical_backing_then_becomes_
 fn font_queries_and_clipped_pixels_never_trigger_output(){
     let (owner,_,dc)=setup();
     {let mut state=owner.lock().unwrap();assert!(state.pending_outputs().unwrap().is_empty());
-        state.text_state(dc).unwrap();state.text_metrics(dc).unwrap();state.text_extent(dc,5).unwrap();
+        state.text_state(dc).unwrap();state.selected_font(dc).unwrap();
         state.fill_rect(dc,Rect{left:8,top:8,right:10,bottom:10},1).unwrap();}
     assert_eq!(flush_one(||capture(&owner),|_|panic!("query-only frame"),|_,_|panic!("query-only ACK")),Ok(FlushOutcome::Clean));
 }

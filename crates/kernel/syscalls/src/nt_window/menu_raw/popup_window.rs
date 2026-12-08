@@ -20,7 +20,7 @@ const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 
 /// The cell metrics one menu is measured, drawn and hit-tested with.
-fn metrics() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics() }
+fn metrics() -> Option<ipc::win32_gdi::MenuMetrics> { crate::nt_native_gdi::menu_metrics_for_current() }
 
 /// The rectangle a popup may occupy. # C: O(1)
 #[inline(never)]
@@ -76,10 +76,11 @@ pub(crate) fn show_popup(session: &mut MenuSession, menu: u32, flags: u32, x: i3
     current_tid()?;
     // Measured and placed first: the window is created at the rectangle it
     // will occupy, never at an empty one.
+    let metrics = metrics()?;
     let Some(layout) = with_entry(|entry| {
         let _ = entry.menus.set_focused_item(id, ipc::win32_menu::popup::NO_SELECTED_ITEM);
         let max_height = { let mut info = ipc::win32_menu::MenuInfo::default(); let _ = entry.menus.info(id, ipc::win32_menu::MIM_MAXHEIGHT, &mut info); if info.max_height == 0 { i32::MAX } else { info.max_height as i32 } };
-        entry.menus.popup_layout(id, &metrics(), max_height).ok()
+        entry.menus.popup_layout(id, &metrics, max_height).ok()
     }).flatten() else { return None; };
     let (x, y) = popup_origin(flags, x, y, layout.width, layout.height, work_area(), xanchor, yanchor);
     let rect = WindowRect { left: x, top: y, right: x + layout.width, bottom: y + layout.height };
@@ -98,7 +99,8 @@ pub(crate) fn show_popup(session: &mut MenuSession, menu: u32, flags: u32, x: i3
 #[inline(never)]
 pub(crate) fn layout_of(menu: u32) -> Option<PopupLayout> {
     let id = MenuId::from_raw(menu)?;
-    with_entry(|entry| entry.menus.popup_layout(id, &metrics(), i32::MAX).ok()).flatten()
+    let metrics = metrics()?;
+    with_entry(|entry| entry.menus.popup_layout(id, &metrics, i32::MAX).ok()).flatten()
 }
 
 /// Screen rectangle of one open popup window. # C: O(N_windows)
@@ -149,11 +151,12 @@ fn parent_item(session: &MenuSession, menu: u32, position: u32) -> Option<(chain
     }
     let id = MenuId::from_raw(menu)?;
     let window = u32::try_from(session.owner).ok().and_then(WindowId::from_raw)?;
+    let metrics = metrics()?;
     with_entry(|entry| {
         if entry.menus.is_popup(id).unwrap_or(true) { return None; }
         let rect = entry.windows.lock().rect(window)?;
         let bounds = MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-        let item = entry.menus.bar_item_rect(id, position as usize, bounds, &metrics()).ok()?;
+        let item = entry.menus.bar_item_rect(id, position as usize, bounds, &metrics).ok()?;
         Some((chain::ParentMenu::Bar, item))
     }).flatten()
 }

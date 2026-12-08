@@ -75,7 +75,7 @@ mod tests {
         for(width,height)in[(0,0),(0,4),(4,0)]{
             let dc=gdi.create_storage_dc(width,height,DcKind::Display).unwrap();
             assert_eq!(gdi.surface(dc).map(|(w,h,p)|(w,h,p.len())),Some((width,height,0)));
-            assert!(gdi.text_metrics(dc).is_ok());
+            assert!(gdi.selected_font(dc).is_ok());
             gdi.fill_rect(dc,Rect{left:0,top:0,right:4,bottom:4},0x123456).unwrap();
             assert!(gdi.pixels(dc).unwrap().is_empty());
             gdi.resize_dc(dc,2,2).unwrap();assert_eq!(gdi.pixels(dc).unwrap(),&[0;4]);

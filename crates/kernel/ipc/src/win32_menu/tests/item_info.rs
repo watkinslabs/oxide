@@ -3,7 +3,7 @@
 //! zero, so a bar built from a resource keeps every label and measures every
 //! item from it.
 use super::*;
-use crate::win32_gdi::menu_bar_metrics;
+use crate::win32_gdi::{face_test_lock, fixture_menu_face};
 use crate::win32_menu::draw::MenuDrawOp;
 use crate::win32_menu::{MenuItem, MenuManager, MenuRect, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR};
 use alloc::vec;
@@ -130,7 +130,8 @@ fn a_bar_appended_from_a_template_draws_one_text_run_per_item() {
         menus.insert(menu, position, MenuItem { id: info.id, state: info.insert_flags(), text, submenu: info.submenu }).unwrap();
     }
     let origin = MenuRect { left: 0, top: 0, right: 582 - 261, bottom: 768 - 122 };
-    let cells = menu_bar_metrics();
+    let _face = face_test_lock().lock();
+    let cells = fixture_menu_face();
     let plan = menus.bar_draw_plan(menu, origin, &cells).unwrap();
     let runs: Vec<(u32, MenuRect)> = plan.iter().filter_map(|op| match op { MenuDrawOp::Text { rect, position, .. } => Some((*position, *rect)), _ => None }).collect();
     assert_eq!(runs.len(), NOTEPAD_BAR.len());
@@ -164,7 +165,8 @@ fn a_separator_from_a_template_draws_no_run_on_a_bar() {
         menus.insert(menu, position, MenuItem { id: info.id, state: info.insert_flags(), text, submenu: info.submenu }).unwrap();
     }
     let origin = MenuRect { left: 0, top: 0, right: 320, bottom: 240 };
-    let cells = menu_bar_metrics();
+    let _face = face_test_lock().lock();
+    let cells = fixture_menu_face();
     let plan = menus.bar_draw_plan(menu, origin, &cells).unwrap();
     let runs = plan.iter().filter(|op| matches!(op, MenuDrawOp::Text { .. })).count();
     assert_eq!(runs, 1);

@@ -22,7 +22,7 @@ fn launch_path_attaches_shared_desktop_and_acquires_screen_dc(){
     let dc=gdi.acquire_dc_lease(DcLeaseRequest{hwnd:0,backing_hwnd:c.backing_hwnd,backing,origin:c.origin,
         screen_origin:c.screen_origin,width:c.logical_width,height:c.logical_height,visible:c.visible,
         flags:c.flags,owner:c.owner,clip_handle:0}).unwrap();
-    assert!(gdi.text_metrics(dc).unwrap().height>0);gdi.release_dc_lease(dc).unwrap();
+    assert!(gdi.selected_font(dc).unwrap().height!=0);gdi.release_dc_lease(dc).unwrap();
     drop(a);drop(b);
     let parent=names::INTERACTIVE_STATION.rsplit_once('\\').unwrap().0;
     assert!(namespace::lookup_directory(parent).is_some());
