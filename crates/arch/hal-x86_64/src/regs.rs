@@ -273,21 +273,8 @@ unsafe fn setup_smep() {
 /// # C: O(1)
 pub fn read_efer() -> u64 {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        let lo: u32; let hi: u32;
-        // SAFETY: `rdmsr` is privileged but legal at CPL=0; ECX
-        // selects the MSR (0xC0000080 = IA32_EFER).
-        unsafe {
-            asm!(
-                "rdmsr",
-                in("ecx") 0xc000_0080u32,
-                out("eax") lo,
-                out("edx") hi,
-                options(nomem, nostack, preserves_flags),
-            );
-        }
-        return ((hi as u64) << 32) | (lo as u64);
-    }
+    // SAFETY: `rdmsr` of the architectural IA32_EFER is legal at CPL=0 and reads only.
+    return unsafe { crate::cpu::rdmsr(crate::msr::IA32_EFER) };
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { 0 }
 }

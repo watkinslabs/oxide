@@ -27,14 +27,16 @@ pub const XSAVE_MAX_BYTES: usize = 4096;
 /// permission-gated state (`20§9.1`).
 // Masked against CPUID.0Dh:EAX inside `xstate_init`, which is kernel-target-only.
 #[cfg(any(all(target_arch = "x86_64", target_os = "oxide-kernel"), test))]
-const XCR0_WANT: u64 = 0b10_1110_0111;
+const XCR0_WANT: u64 = xf::XFEATURE_MASK_FPSSE | xf::XFEATURE_MASK_YMM | xf::XFEATURE_MASK_AVX512 | XFEATURE_MASK_PKRU;
 #[cfg(test)]
 /// # C: O(1)
 pub(crate) fn xcr0_want_for_test() -> u64 { XCR0_WANT }
 
 /// PKRU state layout. Its feature bit and standard-format ABI live in the
 /// xstate signal module; CPUID supplies the component's offset.
-use crate::signal::xstate::XFEATURE_PKRU;
+use syscall::xfeature::XFEATURE_MASK_PKRU;
+#[cfg(any(all(target_arch = "x86_64", target_os = "oxide-kernel"), test))]
+use syscall::xfeature as xf;
 const PKRU_STATE_BYTES: usize = core::mem::size_of::<u32>();
 
 /// True once `xstate_init` enabled XSAVE on the boot CPU (CR4.OSXSAVE +
@@ -62,6 +64,10 @@ static MXCSR_FEATURE_MASK: AtomicU32 = AtomicU32::new(u32::MAX);
 /// frame reports it as `_fpx_sw_bytes.xfeatures` and clamps any user-supplied
 /// XSTATE_BV to it. # C: O(1)
 pub fn xsave_xcr0() -> u64 { XSAVE_XCR0.load(Ordering::Acquire) }
+
+/// User xstate features: `ARCH_GET_XCOMP_SUPP` and the signal frame's
+/// `xfeatures` both read this. # C: O(1)
+pub fn user_xfeatures() -> u64 { syscall::xfeature::user_xfeatures(xsave_active(), xsave_xcr0()) }
 
 /// Linux `mxcsr_feature_mask`. # C: O(1)
 pub fn mxcsr_feature_mask() -> u32 { MXCSR_FEATURE_MASK.load(Ordering::Acquire) }
@@ -131,7 +137,7 @@ fn seed_pkru_component(img: &mut [u8], off: usize, pkru: u32) -> bool {
     img[off..end].copy_from_slice(&pkru.to_le_bytes());
     let mut bv = [0u8; 8];
     bv.copy_from_slice(&img[XFEATURES_OFF..XFEATURES_OFF + 8]);
-    let bv = u64::from_le_bytes(bv) | XFEATURE_PKRU;
+    let bv = u64::from_le_bytes(bv) | XFEATURE_MASK_PKRU;
     img[XFEATURES_OFF..XFEATURES_OFF + 8].copy_from_slice(&bv.to_le_bytes());
     true
 }
@@ -185,8 +191,8 @@ pub unsafe fn xstate_init(is_bsp: bool) {
         let (_, ebx0d, _, _) = unsafe { cpuid_count(0x0d, 0) };
         hal::kassert!(ebx0d as usize <= XSAVE_MAX_BYTES, "XSAVE area for the planned XCR0 exceeds the per-task buffer");
         let area = plan.area.max(ebx0d as usize);
-        for (mask, f) in [(crate::signal::xstate::XFEATURE_MASK_YMM, feature::AVX), (plan::XFEATURE_MASK_AVX512, feature::AVX512F),
-                          (plan::XFEATURE_MASK_AMX, feature::AMX_TILE), (XFEATURE_PKRU, feature::PKU)] {
+        for (mask, f) in [(xf::XFEATURE_MASK_YMM, feature::AVX), (xf::XFEATURE_MASK_AVX512, feature::AVX512F),
+                          (xf::XFEATURE_MASK_AMX, feature::AMX_TILE), (XFEATURE_MASK_PKRU, feature::PKU)] {
             if plan.xcr0 & mask != mask { cpucaps::clear(f); }
         }
         XSAVE_AREA_BYTES.store(area, Ordering::Release);
@@ -406,7 +412,7 @@ mod tests {
         assert!(seed_pkru_component(&mut img, TEST_PKRU_OFF, TEST_PKRU));
         let mut bv = [0u8; 8];
         bv.copy_from_slice(&img[XFEATURES_OFF..XFEATURES_OFF + 8]);
-        assert_ne!(u64::from_le_bytes(bv) & XFEATURE_PKRU, 0);
+        assert_ne!(u64::from_le_bytes(bv) & XFEATURE_MASK_PKRU, 0);
         assert_eq!(&img[TEST_PKRU_OFF..], &TEST_PKRU.to_le_bytes());
     }
 

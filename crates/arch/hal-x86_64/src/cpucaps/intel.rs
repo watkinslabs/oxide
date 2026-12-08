@@ -47,7 +47,7 @@ pub static DEADLINE_MICROCODE: &[Row<u32>] = &[
 
 /// Microcode revision: zero the signature MSR, execute CPUID.1, read the
 /// revision from the high half. # C: O(1)
-pub fn microcode_revision(p: &mut impl Probe) -> u32 {
+pub fn microcode_revision(p: &mut dyn Probe) -> u32 {
     if !p.wrmsr(m::UCODE_REV, 0) { return 0; }
     let _ = p.cpuid(CPUID_LEAF1, 0);
     p.rdmsr(m::UCODE_REV).map(|v| (v >> 32) as u32).unwrap_or(0)
@@ -61,8 +61,9 @@ fn bad_spectre_microcode(c: &CpuCaps) -> bool {
 
 /// Early per-CPU step: microcode revision, broken speculation-control
 /// microcode, firmware-disabled fast strings. # C: O(table)
-pub fn early(c: &mut CpuCaps, p: &mut impl Probe) {
+pub fn early(c: &mut CpuCaps, p: &mut dyn Probe) {
     if c.id.family >= INTEL_FAM6 { c.id.microcode = microcode_revision(p); }
+    super::vendor::early_init_tsc(c);
     let spec = [SPEC_CTRL, INTEL_STIBP, IBRS, IBPB, STIBP];
     if spec.iter().any(|f| c.has(*f)) && bad_spectre_microcode(c) {
         klog::write_raw(b"[cpu] Intel Spectre v2 broken microcode detected; disabling Speculation Control\n");
@@ -74,9 +75,17 @@ pub fn early(c: &mut CpuCaps, p: &mut impl Probe) {
     }
 }
 
+/// CPUID faulting: enumerated by `PLATFORM_INFO` on parts whose
+/// `MISC_FEATURES_ENABLES` exists. # C: O(1)
+fn init_cpuid_fault(c: &mut CpuCaps, p: &mut dyn Probe) {
+    if p.rdmsr(m::MISC_FEATURES_ENABLES).is_none() { return; }
+    if p.rdmsr(m::MSR_PLATFORM_INFO).is_some_and(|v| v & m::PLATFORM_INFO_CPUID_FAULT != 0) { c.set(CPUID_FAULT); }
+}
+
 /// Per-CPU init: serializing LFENCE, CLFLUSH-before-MONITOR and
-/// MONITOR-needs-IPI errata. # C: O(1)
-pub fn init(c: &mut CpuCaps) {
+/// MONITOR-needs-IPI errata, CPUID faulting. # C: O(1)
+pub fn init(c: &mut CpuCaps, p: &mut dyn Probe, _rdrand_force: bool) {
+    init_cpuid_fault(c, p);
     if c.has(XMM2) { c.set(LFENCE_RDTSC); }
     let f6 = c.id.family == INTEL_FAM6;
     if c.has(CLFLUSH) && f6 && matches!(c.id.model, INTEL_CORE2_DUNNINGTON | INTEL_NEHALEM_EX | INTEL_WESTMERE_EX) {

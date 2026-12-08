@@ -67,10 +67,14 @@ def qemu_cmd(arch: str, image: Path) -> list[str]:
             ["cargo", "run", "-q", "-p", "xtask", "--",
              "path", "root-img", "--arch", "x86_64"],
             cwd=REPO).decode().strip()
+        # The `-cpu` model is xtask's single policy (honours OXIDE_QEMU_CPU).
+        cpu = subprocess.check_output(
+            ["cargo", "run", "-q", "-p", "xtask", "--", "qemu-cpu", "--accel", "tcg"],
+            cwd=REPO).decode().strip()
         return [
             "qemu-system-x86_64",
             "-machine", "q35,accel=tcg",
-            "-cpu", "Haswell-v4",
+            "-cpu", cpu,
             "-m", "1G",
             "-cdrom", str(image),
             "-boot", "d",

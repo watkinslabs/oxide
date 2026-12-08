@@ -9,7 +9,7 @@ use crate::msr;
 /// # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 #[inline]
-pub(crate) unsafe fn wrmsr(sel: u32, val: u64) {
+pub unsafe fn wrmsr(sel: u32, val: u64) {
     // SAFETY: per fn contract — `wrmsr` is legal at CPL=0; ECX selects the
     // register, EDX:EAX carry the value; no memory effect.
     unsafe {
@@ -28,7 +28,7 @@ pub(crate) unsafe fn wrmsr(sel: u32, val: u64) {
 /// # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 #[inline]
-pub(crate) unsafe fn rdmsr(sel: u32) -> u64 {
+pub unsafe fn rdmsr(sel: u32) -> u64 {
     let lo: u32; let hi: u32;
     // SAFETY: per fn contract — `rdmsr` is legal at CPL=0; ECX selects the
     // register; no memory effect.
@@ -41,6 +41,73 @@ pub(crate) unsafe fn rdmsr(sel: u32) -> u64 {
         );
     }
     ((hi as u64) << 32) | (lo as u64)
+}
+
+/// `rdmsr` that returns `None` instead of dying when the MSR is not
+/// implemented. The `__ex_table` entry points the #GP at the `3:` label,
+/// where `edx:eax` are zeroed and the carry-style flag register reports the
+/// fault — the same recovery shape `oxide_raw_copy_from_user` uses.
+///
+/// # SAFETY: privileged instruction, legal at CPL=0. Reads no memory. A #GP
+/// from an unimplemented MSR is recovered by the fixup, so the only
+/// requirement on the caller is that a fault here is acceptable.
+/// # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub unsafe fn rdmsr_safe(msr: u32) -> Option<u64> {
+    let lo: u32; let hi: u32; let ok: u32;
+    // SAFETY: per fn contract — the `__ex_table` entry recovers the #GP an
+    // unimplemented `msr` raises, landing at `3:` with ok = 0.
+    unsafe {
+        core::arch::asm!(
+            "mov {ok:e}, 1",
+            "2: rdmsr",
+            "   jmp 4f",
+            "3: xor eax, eax",
+            "   xor edx, edx",
+            "   mov {ok:e}, 0",
+            "4:",
+            ".pushsection __ex_table,\"a\"",
+            ".balign 8",
+            ".long 2b - .",
+            ".long 3b - .",
+            ".popsection",
+            ok = out(reg) ok,
+            in("ecx") msr, out("eax") lo, out("edx") hi,
+            options(nostack),
+        );
+    }
+    if ok == 0 { None } else { Some(((hi as u64) << 32) | (lo as u64)) }
+}
+
+/// `wrmsr` that returns `false` instead of dying when the MSR (or the
+/// value) is rejected with #GP; recovery as in [`rdmsr_safe`].
+///
+/// # SAFETY: privileged instruction, legal at CPL=0. The caller owns the
+/// meaning of the write; a #GP is recovered by the `__ex_table` fixup.
+/// # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub unsafe fn wrmsr_safe(msr: u32, val: u64) -> bool {
+    let ok: u32;
+    // SAFETY: per fn contract — the `__ex_table` entry recovers the #GP a
+    // rejected write raises, landing at `3:` with ok = 0.
+    unsafe {
+        core::arch::asm!(
+            "mov {ok:e}, 1",
+            "2: wrmsr",
+            "   jmp 4f",
+            "3: mov {ok:e}, 0",
+            "4:",
+            ".pushsection __ex_table,\"a\"",
+            ".balign 8",
+            ".long 2b - .",
+            ".long 3b - .",
+            ".popsection",
+            ok = out(reg) ok,
+            in("ecx") msr, in("eax") val as u32, in("edx") (val >> 32) as u32,
+            options(nostack),
+        );
+    }
+    ok != 0
 }
 
 /// Write IA32_FS_BASE MSR (0xC000_0100) — the per-thread FS-segment

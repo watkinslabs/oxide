@@ -2,6 +2,7 @@
 
 use super::decode::CpuCaps;
 use super::feature::*;
+use syscall::xfeature::XFEATURE_MASK_FPSSE;
 
 /// `(feature, prerequisite)`: a feature whose prerequisite is absent is
 /// cleared, transitively (dependency table of the capability ABI).
@@ -31,8 +32,6 @@ const OS_STATE: [Feature; 2] = [OSPKE, OSXSAVE];
 /// through.
 const FORCED: [Feature; 3] = [TSC_KNOWN_FREQ, TSC_RELIABLE, IBRS_ENHANCED];
 
-/// XCR0 bits x87 and SSE: an XSAVE implementation must enumerate both.
-const XFEATURE_MASK_FPSSE: u64 = 0b11;
 
 /// Clear `f` and every feature that transitively depends on it. # C: O(DEPS²)
 pub fn clear(c: &mut CpuCaps, f: Feature) {

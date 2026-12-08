@@ -3,7 +3,8 @@
 //   freq     — TSC frequency in the reference order + LAPIC period hint (pure).
 //   rating   — source descriptions, current/watchdog selection, TSC trust (pure).
 //   watchdog — the frequency check that demotes a skewed TSC (pure).
-//   hw       — counter reads (hardware on kernel builds, injected when hosted).
+//   hw       — counter reads incl. the one `rdtsc` (hardware on kernel builds, injected when hosted).
+//   tsc      — calibrated `tsc_khz` and the PIT calibration gate.
 //   verify   — HPET period and PM timer consistency checks (pure).
 //   live     — registration, latch-published current source, tick, demotion.
 //   boot     — early frequency, late reference calibration, TSC registration.
@@ -12,6 +13,7 @@ pub mod freq;
 pub mod rating;
 pub mod watchdog;
 pub mod hw;
+pub mod tsc;
 pub mod verify;
 mod live;
 mod boot;
@@ -23,6 +25,7 @@ pub use live::{current, desc, is_unstable, mark_tsc_unstable, monotonic_ns, read
 #[cfg(test)]
 pub(crate) use live::{register_acpi_pm, register_hpet, register_tsc};
 pub use rating::Cs;
+pub use tsc::tsc_khz;
 
 #[cfg(test)]
 #[path = "clocksource/tests/mod.rs"]

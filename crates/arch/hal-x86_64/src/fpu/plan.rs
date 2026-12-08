@@ -2,13 +2,9 @@
 // XCR0 + standard-format XSAVE area selection, per `20§9.1`. Pure: the
 // CPUID.0Dh enumeration is a parameter, so hosted tests drive real layouts.
 
-use crate::signal::xstate::{MIN_XSTATE_SIZE, XFEATURE_MASK_FPSSE, XFEATURE_MASK_YMM, XFEATURE_PKRU};
+use crate::signal::xstate::MIN_XSTATE_SIZE;
+use syscall::xfeature::{XFEATURE_MASK_AMX, XFEATURE_MASK_AVX512, XFEATURE_MASK_FPSSE, XFEATURE_MASK_PKRU, XFEATURE_MASK_YMM};
 
-/// AVX-512 state: opmask, ZMM_Hi256, Hi16_ZMM. XCR0 accepts all or none,
-/// and only alongside YMM.
-pub const XFEATURE_MASK_AVX512: u64 = 0b1110_0000;
-/// AMX: TILECFG + TILEDATA. Dynamic, permission-gated (`20§9.1`).
-pub const XFEATURE_MASK_AMX: u64 = 0b11 << 17;
 
 /// Chosen XSAVE configuration.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -56,7 +52,7 @@ pub fn plan(xfeatures: u64, xcomp: &[(u32, u32)], want: u64, cap: usize) -> Xsta
         match far {
             Some((e, i)) if e > cap => xcr0 &= !group(i),
             Some((e, _)) => {
-                let pkru_off = if xcr0 & XFEATURE_PKRU != 0 { xcomp[XFEATURE_PKRU.trailing_zeros() as usize].1 as usize } else { 0 };
+                let pkru_off = if xcr0 & XFEATURE_MASK_PKRU != 0 { xcomp[XFEATURE_MASK_PKRU.trailing_zeros() as usize].1 as usize } else { 0 };
                 return XstatePlan { xcr0, area: e.max(MIN_XSTATE_SIZE), pkru_off };
             }
             None => return XstatePlan { xcr0, area: MIN_XSTATE_SIZE, pkru_off: 0 },

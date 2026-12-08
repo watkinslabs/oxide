@@ -26,7 +26,7 @@ pub mod lam;
 
 pub use cpuid::{get_cpuid_mode, set_cpuid_mode, CpuidModeChange};
 pub use shstk::{shstk_prctl, ShstkOutcome, ShstkState};
-pub use xcomp::{xcomp_permitted, xcomp_request, xcomp_supported, XFEATURE_MASK_FPSSE, XFEATURE_MAX};
+pub use xcomp::{xcomp_permitted, xcomp_request};
 pub use lam::{lam_enable_tagged_addr, lam_max_tag_bits, lam_untag_mask, LAM_U57_BITS};
 
 /// Linux `TASK_SIZE_MAX` under 4-level paging: `(1 << 47) - PAGE_SIZE`.

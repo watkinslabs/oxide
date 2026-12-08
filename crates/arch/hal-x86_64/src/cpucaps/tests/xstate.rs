@@ -1,5 +1,6 @@
 use super::models::*;
-use crate::fpu::plan::{plan, XFEATURE_MASK_AMX, XFEATURE_MASK_AVX512};
+use crate::fpu::plan::plan;
+use syscall::xfeature::{XFEATURE_MASK_AMX, XFEATURE_MASK_AVX512};
 use crate::fpu::XSAVE_MAX_BYTES;
 
 /// x87|SSE|YMM|opmask|ZMM_Hi256|Hi16_ZMM|PKRU — the kernel's XCR0 request.

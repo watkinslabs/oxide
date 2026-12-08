@@ -65,13 +65,13 @@ use sync::{Buddy, IrqGate, Spinlock};
         let _g = crate::clocksource::tests::time_lock();
         // Host fallback: rdtsc returns a strictly-increasing counter,
         // so once a freq is set, monotonic_ns advances.
-        set_tsc_khz(1_000_000); // 1 GHz
+        crate::clocksource::tsc::set_khz(1_000_000); // 1 GHz
         assert_eq!(X86TimerOps::freq_khz(), 1_000_000);
         let a = X86TimerOps::monotonic_ns();
         let b = X86TimerOps::monotonic_ns();
         assert!(b.0 >= a.0, "monotonic_ns must be non-decreasing");
         // Reset for sibling tests.
-        set_tsc_khz(0);
+        crate::clocksource::tsc::set_khz(0);
     }
 
 /// The runaway guard keys a #PF on the address it faulted at and every other

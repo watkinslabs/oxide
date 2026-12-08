@@ -18,6 +18,7 @@
 //   0x200..0x240  xstate `_header`: xfeatures, xcomp_bv, 48 reserved bytes
 //   0x240..        extended components (YMM/ZMM/opmask), CPUID.0Dh offsets
 //   +user_size    `FP_XSTATE_MAGIC2` trailer (4 bytes)
+use syscall::xfeature::{XFEATURE_MASK_FPSSE, XFEATURE_MASK_YMM};
 
 /// Linux `FP_XSTATE_MAGIC1` — `sw_reserved.magic1` when an xstate (not a
 /// bare FXSAVE) image follows. ASCII "SXPF".
@@ -59,16 +60,6 @@ pub const MXCSR_OFF: usize = 24;
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub const MXCSR_MASK_OFF: usize = 28;
 
-/// Linux `XFEATURE_MASK_FPSSE` = x87 | SSE. Always forced present in a
-/// frame's XSTATE_BV so a legacy app that rewrites only the FXSAVE bytes
-/// still has them picked up (`save_xstate_epilog`).
-pub const XFEATURE_MASK_FPSSE: u64 = 0b11;
-/// Linux `XFEATURE_MASK_YMM`, joined with FP|SSE to decide when MXCSR is
-/// live and must be range-checked (`copy_uabi_to_xstate`).
-pub const XFEATURE_MASK_YMM: u64 = 1 << 2;
-/// `XFEATURE_PKRU` — the four-byte PKRU component whose standard-format
-/// offset is supplied by CPUID.0Dh:9.
-pub const XFEATURE_PKRU: u64 = 1 << 9;
 /// Fallback `mxcsr_feature_mask` when the CPU reports `mxcsr_mask == 0`,
 /// per Linux's `fpu__init_system_mxcsr`.
 // Consumed by `fpu::mxcsr_mask_init`, which is kernel-target-only.

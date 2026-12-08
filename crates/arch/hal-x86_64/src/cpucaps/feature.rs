@@ -68,7 +68,8 @@ features! {
     ZEN5 = (W_SYNTH, 5, ""); ZEN6 = (W_SYNTH, 6, "");
     CONSTANT_TSC = (W_SYNTH, 8, "constant_tsc"); TSC_RELIABLE = (W_SYNTH, 23, "tsc_reliable");
     NONSTOP_TSC = (W_SYNTH, 24, "nonstop_tsc"); TSC_KNOWN_FREQ = (W_SYNTH, 31, "tsc_known_freq");
-    XMM3 = (W_1_ECX, 0, "pni"); PCLMULQDQ = (W_1_ECX, 1, "pclmulqdq"); MWAIT = (W_1_ECX, 3, "monitor"); SSSE3 = (W_1_ECX, 9, "ssse3");
+    XMM3 = (W_1_ECX, 0, "pni"); PCLMULQDQ = (W_1_ECX, 1, "pclmulqdq"); MWAIT = (W_1_ECX, 3, "monitor");
+    EST = (W_1_ECX, 7, "est"); SSSE3 = (W_1_ECX, 9, "ssse3");
     FMA = (W_1_ECX, 12, "fma"); CX16 = (W_1_ECX, 13, "cx16"); PCID = (W_1_ECX, 17, "pcid");
     XMM4_1 = (W_1_ECX, 19, "sse4_1"); XMM4_2 = (W_1_ECX, 20, "sse4_2"); X2APIC = (W_1_ECX, 21, "x2apic");
     MOVBE = (W_1_ECX, 22, "movbe"); POPCNT = (W_1_ECX, 23, "popcnt");
@@ -77,6 +78,7 @@ features! {
     RDRAND = (W_1_ECX, 30, "rdrand"); HYPERVISOR = (W_1_ECX, 31, "hypervisor");
     LAHF_LM = (W_8001_ECX, 0, "lahf_lm"); SVM = (W_8001_ECX, 2, "svm"); ABM = (W_8001_ECX, 5, "abm");
     SSE4A = (W_8001_ECX, 6, "sse4a"); PREFETCHW = (W_8001_ECX, 8, "3dnowprefetch"); TCE = (W_8001_ECX, 17, "tce");
+    CPUID_FAULT = (W_LNX7, 1, "cpuid_fault"); HW_PSTATE = (W_LNX7, 8, "hw_pstate");
     MSR_SPEC_CTRL = (W_LNX7, 16, ""); SSBD = (W_LNX7, 17, "ssbd"); IBRS = (W_LNX7, 25, "ibrs");
     IBPB = (W_LNX7, 26, "ibpb"); STIBP = (W_LNX7, 27, "stibp"); ZEN = (W_LNX7, 28, "");
     IBRS_ENHANCED = (W_LNX7, 30, "ibrs_enhanced");
@@ -112,21 +114,11 @@ features! {
     SPEC_CTRL = (W_7_EDX, 26, ""); INTEL_STIBP = (W_7_EDX, 27, ""); FLUSH_L1D = (W_7_EDX, 28, "flush_l1d");
     ARCH_CAPABILITIES = (W_7_EDX, 29, "arch_capabilities"); SPEC_CTRL_SSBD = (W_7_EDX, 31, "");
     LFENCE_RDTSC = (W_8021_EAX, 2, ""); VERW_CLEAR = (W_8021_EAX, 5, ""); NULL_SEL_CLR_BASE = (W_8021_EAX, 6, "");
-    AUTOIBRS = (W_8021_EAX, 8, ""); SRSO_NO = (W_8021_EAX, 29, "");
+    AUTOIBRS = (W_8021_EAX, 8, ""); GP_ON_USER_CPUID = (W_8021_EAX, 17, ""); SRSO_NO = (W_8021_EAX, 29, "");
     BHI_CTRL = (W_LNX21, 2, ""); TSA_SQ_NO = (W_LNX21, 11, ""); TSA_L1_NO = (W_LNX21, 12, "");
 }
 
-/// CPU vendor, from the CPUID leaf-0 identification string.
+/// CPU vendor, selected from the leaf-0 identification string by
+/// `vendor::cpu_dev`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Vendor { Intel, Amd, Hygon, Zhaoxin, Centaur, #[default] Unknown }
-
-/// Leaf-0 identification strings, as `EBX‖EDX‖ECX`.
-const VENDOR_IDS: &[(&[u8; 12], Vendor)] = &[
-    (b"GenuineIntel", Vendor::Intel), (b"AuthenticAMD", Vendor::Amd), (b"AMDisbetter!", Vendor::Amd),
-    (b"HygonGenuine", Vendor::Hygon), (b"  Shanghai  ", Vendor::Zhaoxin), (b"CentaurHauls", Vendor::Centaur),
-];
-
-/// Classify a leaf-0 identification string. # C: O(1)
-pub fn vendor_of(id: &[u8; 12]) -> Vendor {
-    VENDOR_IDS.iter().find(|(s, _)| *s == id).map(|(_, v)| *v).unwrap_or(Vendor::Unknown)
-}

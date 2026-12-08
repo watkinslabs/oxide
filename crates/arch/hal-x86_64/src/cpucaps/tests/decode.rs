@@ -4,6 +4,13 @@ use crate::cpucaps::sanitize::{self, FLOOR};
 
 fn sanitized(m: &Model) -> crate::cpucaps::CpuCaps { let mut c = m.decode(); sanitize::sanitize(&mut c); c }
 
+/// Decode, sanitize and run the vendor pipeline with no MSRs.
+fn identified(m: &Model) -> crate::cpucaps::CpuCaps {
+    let mut c = sanitized(m);
+    crate::cpucaps::identify::identify(&mut c, &mut super::NoMsr, true, false);
+    c
+}
+
 #[test]
 fn feature_numbers_follow_the_capability_word_abi() {
     assert_eq!(GBPAGES.0, 32 + 26);
@@ -25,38 +32,29 @@ fn flag_names_are_unique() {
 }
 
 #[test]
-fn vendor_dispatch_names_every_supported_vendor() {
-    assert_eq!(vendor_of(b"GenuineIntel"), Vendor::Intel);
-    assert_eq!(vendor_of(b"AuthenticAMD"), Vendor::Amd);
-    assert_eq!(vendor_of(b"HygonGenuine"), Vendor::Hygon);
-    assert_eq!(vendor_of(b"  Shanghai  "), Vendor::Zhaoxin);
-    assert_eq!(vendor_of(b"CentaurHauls"), Vendor::Centaur);
-    assert_eq!(vendor_of(b"KVMKVMKVM\0\0\0"), Vendor::Unknown);
-}
-
-#[test]
 fn qemu64_meets_the_floor_with_no_optional_layers() {
     let c = sanitized(&QEMU64);
     assert_eq!(c.id.vendor, Vendor::Amd);
     assert_eq!((c.id.family, c.id.model, c.id.stepping), (0xf, 0x6b, 1));
     assert_eq!(sanitize::missing_floor(&c), 0);
-    for f in [XSAVE, AVX, AVX2, GBPAGES, TSC_DEADLINE_TIMER, PCID, RDRAND, SMEP, SMAP, CONSTANT_TSC] {
+    for f in [XSAVE, AVX, AVX2, GBPAGES, TSC_DEADLINE_TIMER, PCID, RDRAND, SMEP, SMAP] {
         assert!(!c.has(f), "qemu64 must not report {:?}", f);
     }
+    assert!(!identified(&QEMU64).has(CONSTANT_TSC));
     assert!(c.has(X2APIC) && c.has(CX16) && c.has(HYPERVISOR));
     assert_eq!(c.id.xfeatures, 0);
 }
 
 #[test]
 fn intel_and_amd_models_decode_their_optional_layers() {
-    let h = sanitized(&HASWELL);
+    let h = identified(&HASWELL);
     assert_eq!(h.id.vendor, Vendor::Intel);
     assert_eq!((h.id.family, h.id.model), (6, 0x3c));
     for f in [XSAVE, AVX, AVX2, TSC_DEADLINE_TIMER, PCID, INVPCID, SMEP, GBPAGES, CONSTANT_TSC, NONSTOP_TSC] {
         assert!(h.has(f), "Haswell lacks {:?}", f);
     }
     assert!(!h.has(AVX512F));
-    let g = sanitized(&GENOA);
+    let g = identified(&GENOA);
     assert_eq!(g.id.vendor, Vendor::Amd);
     assert_eq!((g.id.family, g.id.model), (0x19, 0x11));
     for f in [AVX512F, AVX512VL, AVX512_BF16, PKU, SMAP, UMIP, CONSTANT_TSC] { assert!(g.has(f), "Genoa lacks {:?}", f); }
@@ -102,9 +100,11 @@ fn ospke_is_os_state_and_passes_through_secondary_intersection() {
 
 #[test]
 fn invariant_tsc_is_derived_only_for_known_vendors() {
-    assert!(sanitized(&GENOA).has(NONSTOP_TSC));
-    let unknown = crate::cpucaps::decode::decode(|l, s| if l == 0 { (0xd, 0, 0, 0) } else { HASWELL.leaf(l, s) });
+    assert!(identified(&GENOA).has(NONSTOP_TSC));
+    assert!(!sanitized(&GENOA).has(NONSTOP_TSC), "decode alone derives no vendor property");
+    let mut unknown = crate::cpucaps::decode::decode(|l, s| if l == 0 { (0xd, 0, 0, 0) } else { HASWELL.leaf(l, s) });
     assert_eq!(unknown.id.vendor, Vendor::Unknown);
+    crate::cpucaps::identify::identify(&mut unknown, &mut super::NoMsr, true, false);
     assert!(!unknown.has(CONSTANT_TSC) && unknown.has(AVX2));
 }
 

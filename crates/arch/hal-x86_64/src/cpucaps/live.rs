@@ -76,11 +76,11 @@ struct LocalProbe;
 impl super::probe::Probe for LocalProbe {
     fn rdmsr(&mut self, msr: u32) -> Option<u64> {
         // SAFETY: CPL=0 identification; an unimplemented MSR's #GP is recovered by the exception-table fixup.
-        unsafe { crate::cpuid_fault::rdmsr_safe(msr) }
+        unsafe { crate::cpu::rdmsr_safe(msr) }
     }
     fn wrmsr(&mut self, msr: u32, v: u64) -> bool {
         // SAFETY: CPL=0 identification; the pipeline writes only the errata bits it owns, and a rejected write's #GP is recovered.
-        unsafe { crate::cpuid_fault::wrmsr_safe(msr, v) }
+        unsafe { crate::cpu::wrmsr_safe(msr, v) }
     }
     fn cpuid(&mut self, l: u32, s: u32) -> (u32, u32, u32, u32) {
         // SAFETY: `cpuid` is unprivileged with no memory effects.
