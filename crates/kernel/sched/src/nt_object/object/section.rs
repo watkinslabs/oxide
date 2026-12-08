@@ -39,6 +39,10 @@ pub struct NtSection {
     /// The mapping share claim on the file. The section and every view of
     /// it hold it (`view_file`), so it lives until the last of them goes.
     file_share: Option<Arc<NtFileShare>>,
+    /// An image laid out from another file (a runtime module for a marked
+    /// file): the image claim on that file, which views hold in place of
+    /// `file_share`, so the marked file is free once the section closes.
+    pages_share: Option<Arc<NtFileShare>>,
 }
 impl NtSection {
     /// Construct a pagefile-backed section over `memory`. # C: O(1)
@@ -53,7 +57,7 @@ impl NtSection {
     /// pages must cover the whole extent. # C: O(1)
     pub fn new_with_protection(size: usize, flags: u32, protection: vmm::VmaProt, memory: SectionMemory) -> Option<Arc<Self>> {
         if memory.pages.len().checked_mul(hal::PAGE_SIZE_BYTES as usize)? < size { return None; }
-        Some(Arc::new(Self { memory: Some(memory), size, protection, file: None, flags, image: None, image_pages: None, image_map: None, file_share: None }))
+        Some(Arc::new(Self { memory: Some(memory), size, protection, file: None, flags, image: None, image_pages: None, image_map: None, file_share: None, pages_share: None }))
     }
     /// Construct a file-backed section retaining the VFS open description. # C: O(1)
     pub fn from_file(file: vfs::FileRef, size: usize) -> Arc<Self> {
@@ -65,7 +69,7 @@ impl NtSection {
     }
     /// Construct file-backed section backing with maximum view protection. # C: O(1)
     pub fn from_file_with_protection(file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt) -> Arc<Self> {
-        Arc::new(Self { memory: None, size, protection, file: Some(file), flags, image: None, image_pages: None, image_map: None, file_share: None })
+        Arc::new(Self { memory: None, size, protection, file: Some(file), flags, image: None, image_pages: None, image_map: None, file_share: None, pages_share: None })
     }
     /// Construct a file-backed section retaining its mapping share claim. # C: O(1)
     pub fn from_file_with_share(file: vfs::FileRef, size: usize, flags: u32, file_share: Arc<NtFileShare>) -> Arc<Self> {
@@ -73,18 +77,19 @@ impl NtSection {
     }
     /// Construct file-backed section backing with sharing and maximum protection. # C: O(1)
     pub fn from_file_with_share_and_protection(file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt, file_share: Arc<NtFileShare>) -> Arc<Self> {
-        Arc::new(Self { memory: None, size, protection, file: Some(file), flags, image: None, image_pages: None, image_map: None, file_share: Some(file_share) })
+        Arc::new(Self { memory: None, size, protection, file: Some(file), flags, image: None, image_pages: None, image_map: None, file_share: Some(file_share), pages_share: None })
     }
     /// Construct an image-attributed section over one parsed image whose
     /// bytes are `pages`. The extent is SizeOfImage; `file` is the
-    /// description the section was created over, for identity and sharing.
-    /// # C: O(1)
+    /// description the section was created over, for identity and sharing;
+    /// `pages_share`, the image claim on `pages`' file when that is another
+    /// file. # C: O(1)
     pub fn from_image(image: Arc<pe::ImageSection>, file: vfs::FileRef, pages: Arc<dyn vmm::FileBacking>, flags: u32,
-        file_share: Option<Arc<NtFileShare>>) -> Arc<Self> {
+        file_share: Option<Arc<NtFileShare>>, pages_share: Option<Arc<NtFileShare>>) -> Arc<Self> {
         let size = image.size();
         let protection = image_protection(&image);
         let image_map = Some(super::super::image_map::NtImageMap::for_image(pages.object_id()));
-        Arc::new(Self { memory: None, size, protection, file: Some(file), flags, image: Some(image), image_pages: Some(pages), image_map, file_share })
+        Arc::new(Self { memory: None, size, protection, file: Some(file), flags, image: Some(image), image_pages: Some(pages), image_map, file_share, pages_share })
     }
     /// Return the image record when this section carries the image attribute. # C: O(1)
     pub fn image(&self) -> Option<Arc<pe::ImageSection>> { self.image.clone() }
@@ -102,14 +107,15 @@ impl NtSection {
     pub fn flags(&self) -> u32 { self.flags }
     /// What a view of this section retains as its mapped file: the
     /// section's mapping share claim, so a view keeps the file's mapping
-    /// sharing in force after the section's last handle closes; for a
+    /// sharing in force after the section's last handle closes (for an
+    /// image laid out from another file, the claim on that file); for a
     /// pagefile-backed section, the owner of its pages, so a view keeps the
     /// store it maps alive after the section closes (a mapping pins the
     /// shared-memory object it maps). # C: O(1)
     pub fn view_file(&self) -> Option<vmm::VmaFileRef> {
         match (&self.image_map, &self.memory) {
             (Some(map), _) => Some(super::super::image_map::view_file(
-                self.file_share.clone().map(vmm::VmaFileRef::shared), map)),
+                self.pages_share.clone().or_else(|| self.file_share.clone()).map(vmm::VmaFileRef::shared), map)),
             (None, Some(memory)) => Some(vmm::VmaFileRef::shared(Arc::new(memory.owner()))),
             (None, None) => self.file_share.clone().map(vmm::VmaFileRef::shared),
         }

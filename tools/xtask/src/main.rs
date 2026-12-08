@@ -14,6 +14,7 @@ mod rootfs_cache;
 mod rootfs_glibc;
 mod rootfs_disks;
 mod winetest;
+mod windows_setup_image;
 use crate::cmds::{cmd_doc_check, cmd_kernel, cmd_spec_lint, cmd_test, parse_arg, run};
 use crate::rootfs::cmd_rootfs;
 

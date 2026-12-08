@@ -102,8 +102,12 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   `user@.service` drop-in. It runs the shipped `wineboot.exe --init` against
   the machine hive with the machine configuration directory as
   `WINECONFIGDIR`. The installer's own record decides the install: it runs
-  when `.update-timestamp` differs from the `wine.inf` mtime; volatile machine
-  state (hardware, computer name, known DLLs) is rewritten every boot.
+  when `.update-timestamp` differs from the `wine.inf` mtime (leading decimal,
+  `disable` never reinstalls, absent always installs); volatile machine
+  state (hardware, computer name, known DLLs, services start, pending
+  renames, run keys) is rewritten every boot. The record is the only install
+  decision; the `wine.inf` mtime therefore identifies the runtime build
+  (ledger).
   `windows-setup` serves the setup account's (root's) HKCU at
   `/run/oxide/windows/setup/registry.sock` over `setup-user.db` in the
   configuration directory, execs the installer (`31ab§3`) with no
@@ -113,7 +117,18 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   (service control manager, Plug and Play, driver hosts) run as the setup
   account for the machine's lifetime, as Windows keeps the system account's
   hive loaded. A failed install leaves the previous hive and template and
-  fails the unit.
+  fails the unit. A stop commits the setup account's HKCU before exit.
+- Image build (revision 2026-12-07): an image carrying the Windows layout
+  ships set up, as a distribution image ships its first-boot configuration
+  applied. After the kernel and ISO exist, `xtask` boots a scratch copy of
+  the image headless to a capture target (machine setup, then a service that
+  stops setup and the machine registry service, archives `C:` and the
+  machine configuration directory onto a host share, lists every other path
+  the boot changed, and powers off), recreates the archive's entries
+  (owners, modes, links) in the image, and requires its record current.
+  The set-up image is kept beside its finalized rootfs cache entry and
+  reused for every build of that entry; the capture units never reach the
+  shipped image. First boot of such an image runs only the per-boot work.
 - Default profile template `C:\users\Default` (root, dirs 0755, files 0644):
   the setup account's profile as the install left it (shell folders created
   by shell32's registration), replaced whole after each completed install. A
@@ -133,7 +148,9 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   builtin-module signature, so an install through a link would truncate the
   shared runtime modules. A `system32` file carrying that signature loads the
   runtime module of the same name (`31p§3`); the installer never writes
-  the runtime directory.
+  the runtime directory. A view of such a file maps and claims the runtime
+  module, so the `system32` file is writable once its section closes and an
+  install rewrites loaded modules without a sharing violation.
 - No account process writes the machine tree: an account session reads the
   record but cannot open it for writing, which the installer treats as
   already installed (`31ab§3`).
@@ -142,7 +159,11 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   directory, as the Windows profile service records it at first logon; the
   account's own setup never writes it.
 - Hosted tests: staged machine tree owners/modes, unit ordering text, the
-  install-record decision for root and account authority, placeholder
+  install-record decision for root and account authority, the record
+  reading (`xtask` `windows_setup_image::record`), capture units and script
+  order, archive-to-image recreation (GNU and POSIX archives, long names,
+  links), a substituted image view's claim on the file it maps, a stop's
+  registry commit, placeholder
   resolution to the catalog module, the setup launch, the profile list record,
   template publication (links, scratch, modes, replacement) and template copy
   (ownership, idempotence, no link following).

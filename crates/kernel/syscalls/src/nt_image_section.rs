@@ -15,7 +15,9 @@ const READ_CHUNK_BYTES: usize = 0x1_0000;
 /// same name from the directory `unixlib` derives; the section keeps that
 /// file, whose pages every view maps, and the image's layout, never its bytes.
 /// The section claims image mapping on the file, refusing later writers while
-/// it or a view of it lives. # C: O(file size)
+/// it lives; a view claims the file whose pages it maps, so a marked file
+/// laid out as a runtime module is writable once its section closes, and the
+/// runtime module is not writable while a view maps it. # C: O(file size)
 pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, file_access: u32, requested: u64, flags: u32,
     unixlib: Option<&elf::UnixlibSearch>) -> Result<Arc<sched::nt_object::NtObject>, u64> {
     let file = crate::nt_section_file::section_file(table, file, file_access)?;
@@ -26,7 +28,9 @@ pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, file_ac
     let image = pe::image_section(&blob, size).map_err(|_| decide::STATUS_INVALID_IMAGE_FORMAT)?;
     decide::image_section_size(requested, image.size() as u64)?;
     let claim = crate::nt_section_file::claim(&file, flags, file_access)?;
-    Ok(table.new_image_section(Arc::new(image), file, image_pages(&source), flags, Some(claim)))
+    let pages_claim = if Arc::ptr_eq(source.inode(), file.inode()) { None }
+        else { Some(crate::nt_section_file::claim(&source, flags, file_access)?) };
+    Ok(table.new_image_section(Arc::new(image), file, image_pages(&source), flags, Some(claim), pages_claim))
 }
 
 /// The backing an image view maps `file`'s pages through. # C: O(1)

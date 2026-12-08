@@ -80,7 +80,17 @@ pub(crate) fn stage(repo: &Path, blobs: &Path, arch: &str) -> Result<(), u8> {
         eprintln!("xtask rootfs: reusing finalized cache {}", cached.display());
     }
     crate::rootfs_disks::verify_cached_rootfs(&cached.join(format!("root-{arch}.img")))?;
-    clone_media(&cached, blobs, arch)
+    clone_media(&cached, blobs, arch)?;
+    // Later build steps that derive from this entry find it from the namespace.
+    std::fs::write(entry_pointer(blobs, arch), cached.as_os_str().as_encoded_bytes()).map_err(|_| 1u8)
+}
+
+fn entry_pointer(blobs: &Path, arch: &str) -> PathBuf { blobs.join(format!("rootfs-{arch}.cache-entry")) }
+
+/// The finalized cache entry the namespace's media were cloned from. # C: O(1)
+pub(crate) fn entry_of(blobs: &Path, arch: &str) -> Option<PathBuf> {
+    let entry = PathBuf::from(std::fs::read_to_string(entry_pointer(blobs, arch)).ok()?.trim());
+    entry.is_dir().then_some(entry)
 }
 
 #[cfg(test)]
