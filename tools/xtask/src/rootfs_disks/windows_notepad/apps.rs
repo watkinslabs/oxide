@@ -177,7 +177,9 @@ pub(super) fn install_script(install: &str, source: &Path, dirs: &[String], file
         parent = format!("{parent}/{part}");
         out.push_str(&format!("mkdir \"{parent}\"\n"));
     }
-    owned(&mut out, install, DIR_MODE);
+    // The system folder an app installs into keeps the machine tree's own
+    // owner and administrators grant (`31x§2`, `system32` staging).
+    if install != super::system32::SYSTEM32 { owned(&mut out, install, DIR_MODE); }
     for dir in dirs { let path = format!("{install}/{dir}"); out.push_str(&format!("mkdir \"{path}\"\n")); owned(&mut out, &path, DIR_MODE); }
     for file in omit { out.push_str(&format!("rm \"{install}/{file}\"\n")); }
     for file in files {

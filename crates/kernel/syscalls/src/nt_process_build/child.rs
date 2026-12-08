@@ -8,7 +8,6 @@ use crate::nt_process_create_attrs as attrs;
 use super::prepare::{ImageRequest, PeLaunchContinuation};
 use super::runtime::ProcessRuntime;
 
-const INVALID_PARAMETER: u64 = 0xc000_000d;
 const NO_MEMORY: u64 = 0xc000_0017;
 
 /// Every input the transaction consumes, owned.
@@ -18,7 +17,7 @@ pub(crate) struct OwnedRequest {
     pub parent: Option<Arc<sched::Task>>,
     /// VFS path to open and the DOS spelling the child's PEB carries.
     pub image: String, pub image_path: String,
-    pub command: String, pub environment: Vec<(String, String)>,
+    pub command: String, pub environment: Vec<String>,
     pub current_directory: String, pub current_directory_handle: u64,
     /// The child's starting handles and the values its parameters carry.
     pub handles: crate::nt_process_create::handles::ChildHandles,
@@ -55,8 +54,7 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     let OwnedRequest { parent, image, image_path, command, environment, current_directory,
         current_directory_handle, handles, startup, token } = request;
     let crate::nt_process_create::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
-    let environment_refs: Vec<(&str, &str)> = environment.iter().map(|(name, value)|
-        (name.as_str(), value.as_str())).collect();
+    let environment_refs: Vec<&str> = environment.iter().map(String::as_str).collect();
     let params = elf_load::process_env::NtProcessParameters {
         current_directory: current_directory.as_str(), current_directory_handle,
         console_handle, standard_handles, startup: startup.as_ref().map(OwnedStartup::view),
@@ -83,8 +81,9 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     let runtime = ProcessRuntime::inherit(cur)?;
     let request = ImageRequest { path: &image_path, blob: &blob, file: opened, pages,
         command_line: &command, environment: &environment_refs, params: &params, initial: false };
-    let prepared = super::prepare::prepare(cur, request, &runtime, ids.process.id(), ids.thread.id(), false).map_err(|_| INVALID_PARAMETER)?;
-    let continuation = PeLaunchContinuation::new(prepared).map_err(|_| INVALID_PARAMETER)?;
+    let prepared = super::prepare::prepare(cur, request, &runtime, ids.process.id(), ids.thread.id(), false)
+        .map_err(|_| crate::nt_process_create::refused(b"prepare"))?;
+    let continuation = PeLaunchContinuation::new(prepared).map_err(|_| crate::nt_process_create::refused(b"personality"))?;
     let vp = Some(vp);
     // A resolved VfsPath is the proof that this request's image name is also a
     // real host pathname; without one the bytes came from the rootfs blob and
@@ -166,8 +165,7 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
     let parent = parent.unwrap_or(cur);
     child.thread_group.nt_parent_pid.store(sched::nt_cid::process_id(&parent.thread_group), core::sync::atomic::Ordering::Release);
     if let Err(error) = crate::nt_process_create::inherit_desktop_membership(parent, &child) {
-        let _ = error;
-        return Err(INVALID_PARAMETER);
+        return Err(crate::nt_process_create::refused(error.stage()));
     }
     // The child owns an independent descriptor snapshot, as after fork and
     // exec; a shared Arc would make parent-side closes visible in the child.

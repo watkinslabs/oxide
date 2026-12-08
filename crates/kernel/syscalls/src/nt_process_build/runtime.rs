@@ -6,8 +6,6 @@
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 
-const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-
 pub(crate) struct ProcessRuntime {
     pub catalog: Arc<pe::catalog::ModuleCatalog>,
     pub runtime_file: Option<vfs::FileRef>,
@@ -28,11 +26,11 @@ impl ProcessRuntime {
             None => None,
         };
         Ok(Self {
-            catalog: group.nt_module_catalog().ok_or(STATUS_INVALID_PARAMETER)?,
+            catalog: group.nt_module_catalog().ok_or_else(|| crate::nt_process_create::refused(b"runtime-catalog"))?,
             runtime_file: group.nt_runtime_file.lock().clone(),
             runtime_pages: group.nt_runtime_pages.lock().clone(),
-            bootstrap: group.nt_bootstrap().ok_or(STATUS_INVALID_PARAMETER)?,
-            unixlib: group.nt_unixlib_search().ok_or(STATUS_INVALID_PARAMETER)?,
+            bootstrap: group.nt_bootstrap().ok_or_else(|| crate::nt_process_create::refused(b"runtime-bootstrap"))?,
+            unixlib: group.nt_unixlib_search().ok_or_else(|| crate::nt_process_create::refused(b"runtime-unixlib"))?,
             registry,
         })
     }

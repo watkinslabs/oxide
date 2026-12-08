@@ -105,7 +105,7 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.debugfs("symlink /usr/lib/wine/x86_64-windows /usr/local/lib/oxide/windows/x86_64-windows")
         self.debugfs("symlink /usr/lib64/wine/x86_64-windows /usr/local/lib/oxide/windows/x86_64-windows")
         self.debugfs("mkdir /windows/c/windows/system32")
-        for field, value in (("mode", "040755"), ("uid", "0"), ("gid", "0")):
+        for field, value in (("mode", "043775"), ("uid", "0"), ("gid", "10")):
             self.debugfs(f"sif /windows/c/windows/system32 {field} {value}")
         for name in MODULE.VERSIONED_MODULES + ("notepad.exe", "wordpad.exe", "ntdll.dll", "imm32.dll"):
             self.copy_module(name)
@@ -244,6 +244,11 @@ class Ext4ValidatorTests(unittest.TestCase):
     def test_real_ext4_fixture_rejects_an_account_owned_system_directory(self):
         self.debugfs("sif /windows/c/windows/system32 uid 1000")
         with self.assertRaisesRegex(MODULE.Failure, "not root-owned"):
+            self.run_validator()
+
+    def test_real_ext4_fixture_rejects_a_system_directory_without_the_administrators_grant(self):
+        self.debugfs("sif /windows/c/windows/system32 mode 040755")
+        with self.assertRaisesRegex(MODULE.Failure, "not root-owned group 10 mode 03775"):
             self.run_validator()
 
     def test_real_ext4_fixture_rejects_a_system_directory_missing_a_runtime_module_copy(self):

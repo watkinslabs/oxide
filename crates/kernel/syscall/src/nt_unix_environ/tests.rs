@@ -64,7 +64,7 @@ fn get_reads_the_first_exact_name() {
 #[test]
 fn debug_spec_follows_the_unix_environment() {
     let unix = &b"HOME=/root\0WINEDEBUG=+ntoskrnl,+hidclass\0"[..];
-    let windows = [("WINEDEBUG", "-all"), ("PATH", "C:\\windows")];
+    let windows = ["WINEDEBUGX=no", "WINEDEBUG=-all", "PATH=C:\\windows", "BROKEN"];
     assert_eq!(debug_spec(Some(unix), &windows), Some("+ntoskrnl,+hidclass"));
     assert_eq!(debug_spec(Some(unix), &[]), Some("+ntoskrnl,+hidclass"), "fresh Windows block");
     assert_eq!(debug_spec(Some(b"HOME=/root\0"), &windows), None, "unset in the Unix environment");

@@ -10,7 +10,10 @@ use std::process::Command;
 use super::catalog::{parse_listing, WINDOWS_DIR};
 
 pub(super) const SYSTEM32: &str = winlayout::SYSTEM32;
-const DIR_MODE: &str = "040755";
+/// The machine directory's administrators grant (`31x§2`): root-owned,
+/// group `wheel`, group-writable, setgid and sticky, as machine setup leaves it.
+const DIR_MODE: &str = "043775";
+const DIR_GID: &str = "10";
 const FILE_MODE: &str = "0100644";
 /// An image the exec door runs carries the execute bit (`31e§1`).
 const EXE_MODE: &str = "0100755";
@@ -55,7 +58,7 @@ pub(super) fn command_script(source: &Path, names: &[String], existing_dir: bool
     if existing_dir { for name in names { out.push_str(&format!("rm {SYSTEM32}/{name}\n")); } }
     else { out.push_str(&format!("rm {SYSTEM32}\n")); }
     out.push_str(&format!("mkdir {SYSTEM32}\n"));
-    for (field, value) in [("mode", DIR_MODE), ("uid", "0"), ("gid", "0")] { out.push_str(&format!("sif {SYSTEM32} {field} {value}\n")); }
+    for (field, value) in [("mode", DIR_MODE), ("uid", "0"), ("gid", DIR_GID)] { out.push_str(&format!("sif {SYSTEM32} {field} {value}\n")); }
     for name in names {
         let dest = format!("{SYSTEM32}/{name}");
         out.push_str(&format!("write {} {dest}\n", source.join(name).display()));
@@ -95,7 +98,8 @@ mod tests {
         let lines: Vec<&str> = script.lines().collect();
         let at = |line: &str| lines.iter().position(|l| *l == line).unwrap_or_else(|| panic!("missing {line}"));
         assert!(at("rm /windows/c/windows/system32") < at("mkdir /windows/c/windows/system32"));
-        assert!(at("mkdir /windows/c/windows/system32") < at("sif /windows/c/windows/system32 mode 040755"));
+        assert!(at("mkdir /windows/c/windows/system32") < at("sif /windows/c/windows/system32 mode 043775"));
+        assert!(script.contains("sif /windows/c/windows/system32 gid 10\n"), "the administrators group owns the folder");
         assert!(at("sif /windows/c/windows/system32 uid 0") < at("write /tmp/dump/kernel32.dll /windows/c/windows/system32/kernel32.dll"));
         for name in &names {
             let dest = format!("{SYSTEM32}/{name}");
@@ -129,8 +133,8 @@ mod tests {
         let image = image_fixture(&dir);
         assert_eq!(stage(&image), Ok(2));
         let stat = debugfs_output(&image, &format!("stat {SYSTEM32}")).unwrap();
-        assert!(stat.contains("Type: directory") && stat.contains("Mode:  0755"), "{stat}");
-        assert!(stat.contains("User:     0   Group:     0"), "{stat}");
+        assert!(stat.contains("Type: directory") && stat.contains("Mode:  03775"), "{stat}");
+        assert!(stat.contains("User:     0   Group:    10"), "{stat}");
         let file = debugfs_output(&image, &format!("stat {SYSTEM32}/kernel32.dll")).unwrap();
         assert!(file.contains("Type: regular") && file.contains("User:     0   Group:     0"), "{file}");
         // The runtime directory still holds both modules: nothing reached it.

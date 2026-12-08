@@ -272,3 +272,15 @@ fn root_row_installs_one_archive_directory_from_a_gzip_tar() {
     assert!(stat(&image, "/windows/c/windows/system32/d3d11.dll").contains("Type: regular"));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An app installed into the system folder re-owns only its own files: the
+/// folder keeps the machine tree's owner and administrators grant (`31x§2`).
+#[test]
+fn installing_into_system32_leaves_the_folder_grant_alone() {
+    let s32 = super::super::system32::SYSTEM32;
+    let into = install_script(s32, Path::new("/tmp/tree"), &[], &["d3d11.dll".into()], &[]);
+    assert!(!into.contains(&format!("sif \"{s32}\" ")), "{into}");
+    assert!(into.contains(&format!("sif \"{s32}/d3d11.dll\" mode 0100644")), "{into}");
+    let elsewhere = install_script("/windows/c/Program Files/App", Path::new("/tmp/tree"), &[], &[], &[]);
+    assert!(elsewhere.contains("sif \"/windows/c/Program Files/App\" mode 040755"), "{elsewhere}");
+}

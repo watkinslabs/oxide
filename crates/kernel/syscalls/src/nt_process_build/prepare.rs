@@ -74,7 +74,7 @@ pub(crate) struct ImageRequest<'a> {
     /// bytes), whose pages the image view maps.
     pub pages: Option<vfs::FileRef>,
     pub command_line: &'a str,
-    pub environment: &'a [(&'a str, &'a str)],
+    pub environment: &'a [&'a str],
     pub params: &'a elf_load::process_env::NtProcessParameters<'a>,
     /// A parentless start: its native side binds the desktop (`31e§6`).
     pub initial: bool,
