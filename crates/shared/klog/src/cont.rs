@@ -1,7 +1,7 @@
 // Console line assembly — Linux `vprintk_store`'s `LOG_CONT` /
 // `prb_reserve_in_last` logic.
 //
-// `lock.rs` serialises ONE `emit_bytes_at` call. It does not serialise a LINE:
+// The store lock (`logbuf.rs`) serialises ONE `emit_bytes_at` call, not a LINE:
 // every trace site in this kernel builds a line out of many calls —
 //
 //     klog::write_raw(b"[SIGDELIV tid="); klog::write_dec_u64(tid);
@@ -23,9 +23,10 @@
 // (a hard IRQ logging while task context is mid-line) or the buffer fills. A
 // line can still be SPLIT in two; it can no longer be SPLICED.
 //
-// Reentrancy: a sink that itself logs (fbcon diagnostics) re-enters here on the
-// same CPU while that slot is mid-append. Such a call bypasses the buffer and
-// emits directly, exactly as `lock.rs` lets same-CPU nesting proceed without
+// Reentrancy: consoles run outside the store lock, so a sink that logs just
+// stores another record. An NMI or exception that logs while this CPU's slot is
+// mid-append re-enters here on the same CPU; such a call bypasses the buffer and
+// emits directly, exactly as `logbuf.rs` lets same-CPU nesting proceed without
 // blocking — a lock or a buffer that wedges the console is worse than a split
 // line. The exposed window is one `memcpy`, not the whole multi-call line.
 
@@ -93,7 +94,7 @@ struct Slot {
     busy:  AtomicBool,
 }
 
-// SAFETY: every access is bracketed by the console owner lock (`lock.rs`) and
+// SAFETY: every access is bracketed by the record store lock (`logbuf.rs`) and
 // by this slot's `busy` flag, and each slot is indexed by the CPU that owns it,
 // so the UnsafeCell has one writer at a time. The lock's bounded-spin steal can
 // in principle break that on a presumed-dead holder; the outcome is a garbled
@@ -124,7 +125,7 @@ fn slot() -> Option<&'static Slot> {
     SLOTS.get(cpu)
 }
 
-/// Emit the slot's assembled bytes and reset it. Caller holds the console lock
+/// Emit the slot's assembled bytes and reset it. Caller holds the store lock
 /// and the slot's `busy` flag.
 fn drain(s: &Slot, route_override: Option<u32>) {
     let len = s.len.swap(0, Ordering::AcqRel);
@@ -146,7 +147,7 @@ fn drain(s: &Slot, route_override: Option<u32>) {
 }
 
 /// Append `bytes` (no `\n` inside) to the slot, flushing first if it would
-/// overflow. Caller holds the console lock and `busy`.
+/// overflow. Caller holds the store lock and `busy`.
 fn push(s: &Slot, bytes: &[u8], lvl: u32, route: u32, id: u32) {
     let mut off = 0usize;
     while off < bytes.len() {
@@ -166,7 +167,7 @@ fn push(s: &Slot, bytes: &[u8], lvl: u32, route: u32, id: u32) {
 }
 
 /// Assemble `bytes` into this CPU's line buffer, emitting each completed line
-/// as one fan-out. Caller holds the console lock.
+/// as one fan-out. Caller holds the store lock.
 /// # C: O(bytes.len())
 pub(crate) fn append(bytes: &[u8], lvl: u32, route: u32) {
     let Some(s) = slot() else { return crate::flush_line(bytes, lvl, route) };
@@ -200,7 +201,7 @@ pub(crate) fn append(bytes: &[u8], lvl: u32, route: u32) {
 /// Publish this CPU's partial line on the primary route before an emergency
 /// write. Primary-only because `write_primary_raw`'s callers may hold a leaf
 /// allocator lock and an auxiliary console can allocate. Caller holds the
-/// console lock.
+/// store lock.
 /// # C: O(CONT_LINE_MAX)
 pub(crate) fn flush_local_primary() {
     let Some(s) = slot() else { return };
@@ -213,16 +214,20 @@ pub(crate) fn flush_local_primary() {
 /// where the bytes still sitting in a buffer are the ones that name the fault.
 /// # C: O(NR_SLOTS × CONT_LINE_MAX)
 pub fn flush() {
-    let h = crate::lock::acquire();
-    let mut i = 0usize;
-    while i < NR_SLOTS {
-        let s = &SLOTS[i];
-        // A panic can interrupt an append mid-write; publishing a torn tail is
-        // better than dropping the line that explains the panic.
-        s.busy.store(true, Ordering::Release);
-        drain(s, Some(ROUTE_PRIMARY));
-        s.busy.store(false, Ordering::Release);
-        i += 1;
+    {
+        let _irq = crate::irq::disable();
+        let h = crate::logbuf::lock();
+        let mut i = 0usize;
+        while i < NR_SLOTS {
+            let s = &SLOTS[i];
+            // A panic can interrupt an append mid-write; publishing a torn tail is
+            // better than dropping the line that explains the panic.
+            s.busy.store(true, Ordering::Release);
+            drain(s, Some(ROUTE_PRIMARY));
+            s.busy.store(false, Ordering::Release);
+            i += 1;
+        }
+        crate::logbuf::unlock(h);
     }
-    crate::lock::release(h);
+    crate::flush::console_flush(true);
 }

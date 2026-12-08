@@ -1,4 +1,4 @@
-// Replay of buffered records into a console that registers late (Linux
+// Replay of stored records into a console that registers late (Linux
 // `CON_PRINTBUFFER` — a console is fed the records already in the log buffer
 // at registration, which is why a serial console brought up by device init
 // still shows the whole boot and not just the part after itself).
@@ -7,8 +7,8 @@
 // (`crate::ring_total`), so "what this wire has already shown" is one cursor
 // and the replay is the half-open range `[shown_through, total)`.
 
-/// Bytes moved per `ring_read` call. Small on purpose: replay runs with the
-/// console lock held and the aarch64 stack budget has no margin, so the buffer
+/// Bytes moved per `ring_read` call. Small on purpose: replay runs as console
+/// owner and the aarch64 stack budget has no margin, so the buffer
 /// is a fixed local rather than a fraction of the 64 KiB ring.
 const CHUNK_BYTES: usize = 256;
 
@@ -26,15 +26,18 @@ pub fn init_console_cursor(shown_through: Option<usize>, oldest: usize) -> usize
     }
 }
 
-/// Feed the ring's `[from, total)` range into `f` and return the position
+/// Feed the ring's `[from, to)` range into `f` and return the position
 /// reached. Writes only to `f` — a replay is for the console that just
-/// registered, not for the ones that already showed these bytes.
-/// # C: O(total - from)
-pub fn replay_into(f: crate::LogSink, from: usize) -> usize {
+/// registered, not for the ones that already showed these bytes. `to` is what
+/// the primary pass has consumed; records past it reach `f` through that pass.
+/// # C: O(to - from)
+pub fn replay_into(f: crate::LogSink, from: usize, to: usize) -> usize {
     let mut cursor = from;
     let mut buf = [0u8; CHUNK_BYTES];
     loop {
-        let (n, next) = crate::ring_read(cursor, &mut buf);
+        if cursor >= to { return cursor; }
+        let want = core::cmp::min(CHUNK_BYTES, to - cursor);
+        let (n, next) = crate::ring_read(cursor, &mut buf[..want]);
         if n == 0 { return next; }
         f(&buf[..n]);
         cursor = next;
@@ -77,12 +80,12 @@ mod tests {
         let end = crate::ring_total();
 
         SEEN.store(0, Ordering::Relaxed);
-        let reached = replay_into(sink, start);
+        let reached = replay_into(sink, start, end);
         assert_eq!(SEEN.load(Ordering::Relaxed), end - start, "every buffered byte reaches the new console");
         assert_eq!(reached, end, "replay reports the position it reached");
 
         SEEN.store(0, Ordering::Relaxed);
-        let again = replay_into(sink, end);
+        let again = replay_into(sink, end, end);
         assert_eq!(SEEN.load(Ordering::Relaxed), 0, "replaying from the end emits nothing");
         assert_eq!(again, end);
     }
