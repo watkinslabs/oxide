@@ -12,6 +12,9 @@ vfs     = { path = "../vfs" }
 [target.'cfg(target_os = "oxide-kernel")'.dependencies]
 sched   = { path = "../sched" }
 
+[target.'cfg(not(target_os = "oxide-kernel"))'.dependencies]
+sched   = { path = "../sched", features = ["hosted"] }
+
 [features]
 default = []
 hosted = []
