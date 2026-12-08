@@ -12,6 +12,10 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
+/// Serializes tests that reset and populate the global task registry.
+static TASK_REGISTRY: Mutex<()> = Mutex::new(());
+fn registry_guard() -> std::sync::MutexGuard<'static, ()> { TASK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner()) }
+
 #[test]
 fn empty_fs_lists_empty_root() {
     let fs = PseudoFs::new();
@@ -351,6 +355,7 @@ fn pid_stat_projects_the_split_cpu_clocks_not_scheduler_runtime() {
 fn pid_stat_reads_job_control_from_the_canonical_pid_identities() {
     use sched::task::{SchedClass, Task};
 
+    let _g = registry_guard();
     sched::registry::clear_for_tests();
     let leader = alloc::sync::Arc::new(Task::new(
         42, "leader", SchedClass::Normal { weight: 1024 }));
@@ -375,3 +380,5 @@ fn pid_stat_reads_job_control_from_the_canonical_pid_identities() {
 }
 #[path = "tests/task_flags.rs"]
 mod task_flags;
+#[path = "tests/stat_tty.rs"]
+mod stat_tty;
