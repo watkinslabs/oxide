@@ -61,9 +61,12 @@ pub fn body(tid: u32, whole: bool) -> Vec<u8> {
     // was the limit reading as "no resident pages allowed" to every tool that
     // parses it.
     let rsslim = task.rlimit(sched::rlimit::rlim::RSS).0;
+    let (tty_nr, tpgid) = tty_fields(task.ctty().map(|t| t.rdev()));
     for f in 5u32..=52 {
         if f == 5 { push(&mut out, b" "); push_u64(&mut out, pgrp); }
         else if f == 6 { push(&mut out, b" "); push_u64(&mut out, session); }
+        else if f == 7 { push(&mut out, b" "); push_u64(&mut out, tty_nr); }
+        else if f == 8 { push(&mut out, b" "); push_i64(&mut out, tpgid); }
         else if f == 9 { push(&mut out, b" "); push_u64(&mut out, crate::task_flags::flags(&task)); }
         else if f == 14 { push(&mut out, b" "); push_u64(&mut out, utime); }
         else if f == 15 { push(&mut out, b" "); push_u64(&mut out, stime); }
@@ -80,6 +83,16 @@ pub fn body(tid: u32, whole: bool) -> Vec<u8> {
     }
     out.push(b'\n');
     out
+}
+
+/// Fields 7 (`tty_nr`) and 8 (`tpgid`) from the controlling terminal's
+/// device number (`Inode::rdev`, already in the user `new_encode_dev` form).
+/// No controlling terminal: `0` and `-1`. A nonzero `tty_nr` is what a
+/// shutdown broadcast keys SIGHUP on (shells ignore SIGTERM). The terminal's
+/// foreground group is not yet projected: `0` while a terminal is attached.
+/// # C: O(1)
+pub fn tty_fields(ctty_rdev: Option<u32>) -> (u64, i64) {
+    match ctty_rdev { Some(rdev) => (rdev as u64, 0), None => (0, -1) }
 }
 
 fn push(v: &mut Vec<u8>, b: &[u8]) { v.extend_from_slice(b); }
