@@ -67,10 +67,10 @@ pub fn get<'a>(block: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
 /// child inherits its creator's value whatever Windows block it is given;
 /// the Windows block only for a process with no native side.
 /// # C: O(bytes)
-pub fn debug_spec<'a>(unix: Option<&'a [u8]>, windows: &[(&'a str, &'a str)]) -> Option<&'a str> {
+pub fn debug_spec<'a>(unix: Option<&'a [u8]>, windows: &[&'a str]) -> Option<&'a str> {
     match unix {
         Some(block) => get(block, DEBUG_VARIABLE.as_bytes()).and_then(|value| core::str::from_utf8(value).ok()),
-        None => windows.iter().find(|(name, _)| *name == DEBUG_VARIABLE).map(|(_, value)| *value),
+        None => windows.iter().find_map(|entry| entry.strip_prefix(DEBUG_VARIABLE)?.strip_prefix('=')),
     }
 }
 

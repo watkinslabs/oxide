@@ -22,7 +22,7 @@ fn data(as_: &AddressSpace, address: UserVirtAddr) -> Vec<u8> {
 fn module(index: usize) -> NtModuleInput<'static> {
     NtModuleInput { base: 0x180000000 + index as u64 * 0x10000, entry: 0, size: 0x1000, full_name: "C:\\Windows\\a.dll", base_name: "a.dll" }
 }
-fn fixture(count: usize, environment: &[(&str, &str)]) -> (alloc::sync::Arc<AddressSpace>, NtProcessEnvironment, Vec<u8>) {
+fn fixture(count: usize, environment: &[&str]) -> (alloc::sync::Arc<AddressSpace>, NtProcessEnvironment, Vec<u8>) {
     let as_ = AddressSpace::new(0x80000).unwrap();
     let modules: Vec<_> = (0..count).map(module).collect();
     let env = build_with_modules(&EnvironmentInput { debug: None, image_base: 0x140000000, image_size: 0x1000,
@@ -52,10 +52,21 @@ fn empty_environment_declared_extent_is_accepted_by_runtime() {
     assert_eq!(words, [0, 0]);
 }
 
+/// The child's block holds the creator's strings as they were, one without
+/// a `NAME=` part included, in order and doubly terminated.
+#[test]
+fn environment_strings_reach_the_block_whole() {
+    let (_, _, bytes) = fixture(1, &["=C:=C:\\dir", "BROKEN", "A=1"]);
+    let length = get64(&bytes, PARAM_OFF + PARAM_ENVIRONMENT_SIZE_OFF) as usize;
+    let words: Vec<u16> = bytes[ENV_OFF..ENV_OFF + length].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let expected: Vec<u16> = "=C:=C:\\dir\0BROKEN\0A=1\0\0".encode_utf16().collect();
+    assert_eq!(&words[..expected.len()], &expected[..]);
+}
+
 #[test]
 fn full_catalog_and_max_environment_leave_complete_objects_disjoint() {
-    let value = "x".repeat(ENV_BYTES / 2 - 4);
-    let (as_, env, bytes) = fixture(MAX_MODULES, &[("K", &value)]);
+    let entry = alloc::format!("K={}", "x".repeat(ENV_BYTES / 2 - 4));
+    let (as_, env, bytes) = fixture(MAX_MODULES, &[&entry]);
     assert_eq!(as_.vma_count(), 1);
     assert_eq!(get64(&bytes, PARAM_OFF + PARAM_ENVIRONMENT_SIZE_OFF) as usize, ENV_BYTES);
     assert_thread(&bytes, TEB_OFF, env.teb.as_u64(), env.peb.as_u64());
@@ -70,9 +81,9 @@ fn full_catalog_and_max_environment_leave_complete_objects_disjoint() {
 #[test]
 fn environment_one_word_past_capacity_rolls_back() {
     let as_ = AddressSpace::new(0x80000).unwrap();
-    let value = "x".repeat(ENV_BYTES / 2 - 3);
+    let entry = alloc::format!("K={}", "x".repeat(ENV_BYTES / 2 - 3));
     assert!(build(&EnvironmentInput { debug: None, image_base: 1, image_size: 4096, image_path: "a", command_line: "a",
-        environment: &[("K", &value)], process_id: 1, thread_id: 1, api_set: None }, &as_).is_err());
+        environment: &[&entry], process_id: 1, thread_id: 1, api_set: None }, &as_).is_err());
     assert_eq!(as_.vma_count(), 0);
 }
 
@@ -91,7 +102,7 @@ fn write_scratch(bytes: &mut [u8], offset: usize, address: u64) {
 
 #[test]
 fn main_scratch_writes_preserve_teb_parameters_environment_and_catalog() {
-    let (_, env, mut bytes) = fixture(MAX_MODULES, &[("K", "V")]);
+    let (_, env, mut bytes) = fixture(MAX_MODULES, &["K=V"]);
     let before = bytes.clone();
     write_scratch(&mut bytes, TEB_OFF, env.teb.as_u64());
     bytes[TEB_OFF + NATIVE_OFFSET..TEB_OFF + NATIVE_OFFSET + NATIVE_BYTES].fill(0x5a);
