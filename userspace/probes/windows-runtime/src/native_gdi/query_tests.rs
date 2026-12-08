@@ -123,11 +123,17 @@ fn the_menu_cell_table_reproduces_the_extent_of_a_run_measured_whole() {
     assert_eq!(result, 1);
     assert_eq!(table.len() as u32, abi::MENU_CELL_BYTES);
     let font = native::selected_font_with_width(req.height, req.width, req.weight, req.italic).unwrap();
-    // The table's own cell height is the face's.
-    assert_eq!(word(&table, 0) as i32, i32::from_le_bytes(font.text_metrics_w(req.weight, req.italic).unwrap()[0..4].try_into().unwrap()));
+    // The table's cell height and ascent are the face's own tmHeight and
+    // tmAscent: the ascent is where the rasterizer puts the baseline, so a
+    // prefix rule placed from it lands under the glyphs.
+    let face = font.text_metrics_w(req.weight, req.italic).unwrap();
+    assert_eq!(word(&table, 0) as i32, i32::from_le_bytes(face[0..4].try_into().unwrap()));
+    assert_eq!(word(&table, 4) as i32, i32::from_le_bytes(face[4..8].try_into().unwrap()));
+    assert!(word(&table, 4) > 0 && word(&table, 4) < word(&table, 0), "the ascent lies inside the cell");
+    let base = abi::MENU_CELL_METRIC_BYTES as usize;
     let advance = |unit: u16| -> i64 {
         let index = (u32::from(unit) - abi::MENU_CELL_FIRST) as usize;
-        i64::from(u16::from_le_bytes(table[4 + index * 2..6 + index * 2].try_into().unwrap()))
+        i64::from(u16::from_le_bytes(table[base + index * 2..base + 2 + index * 2].try_into().unwrap()))
     };
     for label in ["File", "Edit", "Format", "View", "Help", "Save As...", "Ctrl+Shift+P", "WWWiiill"] {
         let units: Vec<u16> = label.encode_utf16().collect();

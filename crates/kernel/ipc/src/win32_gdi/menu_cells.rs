@@ -22,29 +22,34 @@ pub const CELL_FIRST: u16 = syscall::nt_native_gdi::MENU_CELL_FIRST as u16;
 pub const CELL_COUNT: usize = syscall::nt_native_gdi::MENU_CELL_COUNT as usize;
 pub const CELL_SCALE: i32 = syscall::nt_native_gdi::MENU_CELL_SCALE;
 pub const CELL_TABLE_BYTES: usize = CELL_COUNT * 2;
-/// Bytes the answer carries: the face's cell height ahead of the table.
-pub const CELL_ANSWER_BYTES: usize = 4 + CELL_TABLE_BYTES;
+/// Bytes of face metrics ahead of the table: `tmHeight`, then `tmAscent`.
+const CELL_METRIC_BYTES: usize = syscall::nt_native_gdi::MENU_CELL_METRIC_BYTES as usize;
+/// Bytes the answer carries: the face's metrics ahead of the table.
+pub const CELL_ANSWER_BYTES: usize = CELL_METRIC_BYTES + CELL_TABLE_BYTES;
 /// Divisor the reference quotes one face's character size over: the
 /// fifty-two letter sample averaged two characters at a time.
 const SAMPLE_DIVISOR: i32 = 26;
 
-/// Advances of one face, in sub-pixel units, plus the cell height it reports.
+/// Advances of one face, in sub-pixel units, plus the cell height and ascent
+/// it reports. A menu run is centred on that height and its prefix rule hangs
+/// one row under that ascent, so both come from the face the glyphs are
+/// rasterized in and never from a second estimate beside it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MenuCells { advances: [u16; CELL_COUNT], other: u16, height: i32 }
+pub struct MenuCells { advances: [u16; CELL_COUNT], other: u16, height: i32, ascent: i32 }
 
 impl MenuCells {
     /// The table a face answers with before it has been measured: one average
     /// advance for every character. # C: O(N_cells)
-    pub const fn uniform(advance: i32, height: i32) -> Self {
+    pub const fn uniform(advance: i32, height: i32, ascent: i32) -> Self {
         let scaled = scale(advance);
-        Self { advances: [scaled; CELL_COUNT], other: scaled, height }
+        Self { advances: [scaled; CELL_COUNT], other: scaled, height, ascent }
     }
 
     /// The table one measured face reports, as little-endian sub-pixel words
     /// in character order from `CELL_FIRST`. A character outside the measured
     /// block is answered with the mean of the block, which is what an average
     /// advance is. # C: O(N_cells)
-    pub fn from_words(words: &[u8], height: i32) -> Option<Self> {
+    pub fn from_words(words: &[u8], height: i32, ascent: i32) -> Option<Self> {
         if words.len() != CELL_TABLE_BYTES { return None; }
         let mut advances = [0u16; CELL_COUNT];
         let mut total = 0u32;
@@ -53,11 +58,14 @@ impl MenuCells {
             total += u32::from(*slot);
         }
         let other = (total / CELL_COUNT as u32) as u16;
-        Some(Self { advances, other, height })
+        Some(Self { advances, other, height, ascent })
     }
 
     /// The cell height the face reports. # C: O(1)
     pub fn height(&self) -> i32 { self.height }
+
+    /// Rows from the top of the face's cell to its baseline. # C: O(1)
+    pub fn ascent(&self) -> i32 { self.ascent }
 
     /// One character's advance in sub-pixel units. # C: O(1)
     pub fn advance(&self, unit: u16) -> u16 {
@@ -90,12 +98,14 @@ impl MenuCells {
 }
 
 /// The table one answer from the font backend carries: the face's cell height
-/// ahead of its advances. # C: O(N_cells)
+/// and ascent ahead of its advances. An ascent outside the cell is no face's.
+/// # C: O(N_cells)
 pub fn cells_from_answer(bytes: &[u8]) -> Option<MenuCells> {
     if bytes.len() != CELL_ANSWER_BYTES { return None; }
     let height = i32::from_le_bytes(bytes[..4].try_into().ok()?);
-    if height <= 0 { return None; }
-    MenuCells::from_words(&bytes[4..], height)
+    let ascent = i32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    if height <= 0 || ascent <= 0 || ascent > height { return None; }
+    MenuCells::from_words(&bytes[CELL_METRIC_BYTES..], height, ascent)
 }
 
 /// Sub-pixel form of one whole-pixel advance. # C: O(1)

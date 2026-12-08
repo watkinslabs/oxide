@@ -8,12 +8,12 @@ fn table(advance: impl Fn(u16) -> u16) -> MenuCells {
         let unit = CELL_FIRST + index as u16;
         words[index * 2..index * 2 + 2].copy_from_slice(&advance(unit).to_le_bytes());
     }
-    MenuCells::from_words(&words, 16).unwrap()
+    MenuCells::from_words(&words, 16, 13).unwrap()
 }
 
 #[test]
 fn an_unmeasured_face_answers_its_average_advance_for_every_character() {
-    let cells = MenuCells::uniform(5, 11);
+    let cells = MenuCells::uniform(5, 11, 9);
     assert_eq!(cells.extent(&[b'i' as u16, b'W' as u16]), 10);
     assert_eq!(cells.char_size(), (5, 11));
 }
@@ -56,6 +56,21 @@ fn a_character_outside_the_measured_block_takes_the_block_mean() {
 
 #[test]
 fn a_table_of_the_wrong_length_is_refused() {
-    assert_eq!(MenuCells::from_words(&[0u8; CELL_TABLE_BYTES - 2], 16), None);
-    assert_eq!(MenuCells::from_words(&[0u8; CELL_TABLE_BYTES + 2], 16), None);
+    assert_eq!(MenuCells::from_words(&[0u8; CELL_TABLE_BYTES - 2], 16, 13), None);
+    assert_eq!(MenuCells::from_words(&[0u8; CELL_TABLE_BYTES + 2], 16, 13), None);
+}
+
+/// The answer carries the face's own height and ascent ahead of its advances,
+/// and an ascent no face could report is refused rather than kept.
+#[test]
+fn an_answer_carries_the_face_s_height_and_ascent() {
+    let mut answer = [0u8; CELL_ANSWER_BYTES];
+    answer[..4].copy_from_slice(&15i32.to_le_bytes());
+    answer[4..8].copy_from_slice(&12i32.to_le_bytes());
+    let cells = cells_from_answer(&answer).unwrap();
+    assert_eq!((cells.height(), cells.ascent()), (15, 12));
+    for bad in [0i32, -1, 16] {
+        answer[4..8].copy_from_slice(&bad.to_le_bytes());
+        assert_eq!(cells_from_answer(&answer), None, "ascent {bad} lies outside a 15-row cell");
+    }
 }

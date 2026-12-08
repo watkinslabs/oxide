@@ -53,9 +53,11 @@ pub struct MenuMetrics { pub char_width: i32, pub char_height: i32, pub bar_heig
 
 impl MenuMetrics {
     /// Cells of a face whose advance is one width for every character, which
-    /// is what an unmeasured face reports. # C: O(N_cells)
+    /// is what an unmeasured face reports; its ascent is the one that face's
+    /// estimate gives. # C: O(N_cells)
     pub fn uniform(char_width: i32, char_height: i32, bar_height: i32) -> Self {
-        Self { char_width, char_height, bar_height, cells: MenuCells::uniform(char_width, char_height) }
+        let ascent = font_text_metrics(Some(Font { height: char_height, width: char_width, weight: 0, italic: false })).ascent;
+        Self { char_width, char_height, bar_height, cells: MenuCells::uniform(char_width, char_height, ascent) }
     }
 
     /// Cells of a face whose advances have been measured: the character size
@@ -69,13 +71,15 @@ impl MenuMetrics {
 /// Measure one face for menu use: the character size and cell height it
 /// reports, and the band a bar drawn in it claims. The band is the profile's
 /// menu height, raised when the face is too tall to sit in it, plus the one
-/// row of top border a bar begins with. # C: O(N_cells)
+/// row of top border a bar begins with. Every number comes from the cells, so
+/// a measured face lays out and draws on its own metrics. # C: O(N_cells)
 pub fn menu_metrics(font: Option<Font>) -> MenuMetrics {
-    let metrics = font_text_metrics(font);
-    let cells = font.and_then(measured_cells)
-        .unwrap_or_else(|| MenuCells::uniform(metrics.character_width, metrics.height));
+    let cells = font.and_then(measured_cells).unwrap_or_else(|| {
+        let metrics = font_text_metrics(font);
+        MenuCells::uniform(metrics.character_width, metrics.height, metrics.ascent)
+    });
     let (char_width, char_height) = cells.char_size();
-    let menu_height = MENU_HEIGHT.max(BAND_MARGIN.saturating_add(metrics.height));
+    let menu_height = MENU_HEIGHT.max(BAND_MARGIN.saturating_add(char_height));
     MenuMetrics { char_width, char_height, bar_height: menu_height.saturating_add(BAND_BORDER), cells }
 }
 

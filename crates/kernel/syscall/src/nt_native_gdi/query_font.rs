@@ -31,9 +31,12 @@ pub const MENU_CELL_COUNT: u32 = 0x5f;
 /// Sub-pixel units one stored advance is quoted in, so a run sums before it
 /// rounds once.
 pub const MENU_CELL_SCALE: i32 = 16;
-/// Bytes the answer occupies: the face's cell height, then one word per
-/// character.
-pub const MENU_CELL_BYTES: u32 = 4 + MENU_CELL_COUNT * 2;
+/// Bytes the answer occupies: the face's `tmHeight` and `tmAscent`, then one
+/// word per character. Both metrics come from the realized face the glyphs are
+/// rasterized from, so a run's placement and its prefix rule share one source.
+pub const MENU_CELL_BYTES: u32 = MENU_CELL_METRIC_BYTES + MENU_CELL_COUNT * 2;
+/// Bytes of the face metrics ahead of the advance table: height, then ascent.
+pub const MENU_CELL_METRIC_BYTES: u32 = 8;
 
 /// Kinds the kernel itself consumes: the answer is retained in kernel state
 /// and no caller buffer is written. # C: O(1)

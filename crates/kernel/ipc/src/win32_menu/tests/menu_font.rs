@@ -26,6 +26,9 @@ fn notepad_bar() -> (MenuManager, MenuId) {
     (menus, menu)
 }
 
+/// Rows below the baseline of the fixture faces; only the advances are under test here.
+const FIXTURE_DESCENT: i32 = 3;
+
 /// A face whose glyphs are not one width: every character keeps the advance
 /// the closure gives it, quoted in sub-pixel units.
 fn face(advance: impl Fn(u8) -> f32, height: i32, bar_height: i32) -> MenuMetrics {
@@ -35,7 +38,7 @@ fn face(advance: impl Fn(u8) -> f32, height: i32, bar_height: i32) -> MenuMetric
         let scaled = (advance(unit) * CELL_SCALE as f32).round() as u16;
         words[index * 2..index * 2 + 2].copy_from_slice(&scaled.to_le_bytes());
     }
-    MenuMetrics::measured(MenuCells::from_words(&words, height).unwrap(), bar_height)
+    MenuMetrics::measured(MenuCells::from_words(&words, height, height - FIXTURE_DESCENT).unwrap(), bar_height)
 }
 
 /// The proportional shape a real GUI face has: narrow letters are much
