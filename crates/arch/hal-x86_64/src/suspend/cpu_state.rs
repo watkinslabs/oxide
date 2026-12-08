@@ -56,6 +56,9 @@ pub unsafe fn save_processor_state(s: &mut SavedCpuState) {
         s.xcr0 = if xcr0_accessible(s.cr4) { read_xcr0() } else { 0 };
         s.pat = if crate::pat::enabled() { crate::cpu::rdmsr(IA32_CR_PAT) } else { 0 };
         s.cpuid_faulting = u64::from(crate::cpuid_faulting_enabled());
+        let fn1 = if crate::cpucaps::saves_cpuid_fn1(crate::cpucaps::ident()) { crate::cpuid_fault::rdmsr_safe(crate::msr::AMD64_CPUID_FN_1) } else { None };
+        s.cpuid_fn1 = fn1.unwrap_or(0);
+        s.cpuid_fn1_saved = u64::from(fn1.is_some());
         s.fs_base = crate::cpu::rdmsr(IA32_FS_BASE);
         s.gs_base = crate::cpu::rdmsr(IA32_GS_BASE);
         s.kernel_gs_base = crate::cpu::rdmsr(IA32_KERNEL_GS_BASE);
@@ -89,6 +92,7 @@ pub unsafe fn restore_processor_state(s: &SavedCpuState) {
         write_cr4(s.cr4);
         if xcr0_accessible(s.cr4) { write_xcr0(s.xcr0); }
         if s.pat != 0 { crate::cpu::wrmsr(IA32_CR_PAT, s.pat); }
+        if s.cpuid_fn1_saved != 0 { crate::cpuid_fault::wrmsr_safe(crate::msr::AMD64_CPUID_FN_1, s.cpuid_fn1); }
         write_cr3(s.cr3);
         write_cr2(s.cr2);
         write_cr0(s.cr0);

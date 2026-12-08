@@ -195,3 +195,34 @@ pub unsafe fn rdmsr_safe(msr: u32) -> Option<u64> {
     }
     if ok == 0 { None } else { Some(((hi as u64) << 32) | (lo as u64)) }
 }
+
+/// `wrmsr` that returns `false` instead of dying when the MSR (or the
+/// value) is rejected with #GP; recovery as in [`rdmsr_safe`].
+///
+/// # SAFETY: privileged instruction, legal at CPL=0. The caller owns the
+/// meaning of the write; a #GP is recovered by the `__ex_table` fixup.
+/// # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub unsafe fn wrmsr_safe(msr: u32, val: u64) -> bool {
+    let ok: u32;
+    // SAFETY: per fn contract — the `__ex_table` entry recovers the #GP a
+    // rejected write raises, landing at `3:` with ok = 0.
+    unsafe {
+        core::arch::asm!(
+            "mov {ok:e}, 1",
+            "2: wrmsr",
+            "   jmp 4f",
+            "3: mov {ok:e}, 0",
+            "4:",
+            ".pushsection __ex_table,\"a\"",
+            ".balign 8",
+            ".long 2b - .",
+            ".long 3b - .",
+            ".popsection",
+            ok = out(reg) ok,
+            in("ecx") msr, in("eax") val as u32, in("edx") (val >> 32) as u32,
+            options(nostack),
+        );
+    }
+    ok != 0
+}

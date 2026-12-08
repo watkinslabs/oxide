@@ -15,6 +15,7 @@ const LEAF_EXT_FEATURES: u32 = 7;
 const LEAF_XSTATE: u32 = 0xd;
 const LEAF_TSC_CRYSTAL: u32 = 0x15;
 const LEAF_FREQ: u32 = 0x16;
+const LEAF_HYBRID: u32 = 0x1a;
 const LEAF_HYP_BASE: u32 = 0x4000_0000;
 const LEAF_HYP_TIMING: u32 = 0x4000_0010;
 const LEAF_EXT_BASE: u32 = 0x8000_0000;
@@ -22,9 +23,17 @@ const LEAF_EXT_FEATURES1: u32 = 0x8000_0001;
 const LEAF_BRAND_FIRST: u32 = 0x8000_0002;
 const LEAF_BRAND_LAST: u32 = 0x8000_0004;
 const LEAF_POWER: u32 = 0x8000_0007;
+const LEAF_ADDR_SIZES: u32 = 0x8000_0008;
 const LEAF_AMD_EXT21: u32 = 0x8000_0021;
 /// `x86_power` bit: TSC runs at a constant rate in every P/C-state.
 pub const POWER_INVARIANT_TSC: u32 = 1 << 8;
+/// Scattered bits: CPUID.7.2 EDX bit 4 (BHI_DIS_S control) and
+/// CPUID.8000_0021h ECX bits 1/2 (TSA-SQ / TSA-L1 not affected).
+const L72_EDX_BHI_CTRL: u32 = 1 << 4;
+const L8021_ECX_TSA_SQ_NO: u32 = 1 << 1;
+const L8021_ECX_TSA_L1_NO: u32 = 1 << 2;
+/// CPUID.1Ah EAX bits 31:24: hybrid core type of the reading CPU.
+const HYBRID_TYPE_SHIFT: u32 = 24;
 /// Leaf-1 EAX family value that carries an extended family; families 6
 /// and 0xF also carry an extended model.
 const FAMILY_EXTENDED: u32 = 0xf;
@@ -57,6 +66,13 @@ pub struct CpuIdent {
     pub x86_power: u32,
     /// CPUID.8000_0021h EAX (AMD extended features 2).
     pub amd_ext21_eax: u32,
+    /// Hybrid core type (CPUID.1Ah EAX[31:24]); 0 when not enumerated.
+    pub cpu_type: u32,
+    /// Microcode revision (Intel `UCODE_REV` high half, AMD patch level);
+    /// 0 when unread (hosted decode, or the MSR is absent).
+    pub microcode: u32,
+    /// `IA32_ARCH_CAPABILITIES`; 0 when not enumerated.
+    pub arch_cap: u64,
 }
 
 impl CpuIdent {
@@ -64,7 +80,7 @@ impl CpuIdent {
     pub const EMPTY: CpuIdent = CpuIdent {
         vendor: Vendor::Unknown, vendor_id: [0; 12], family: 0, model: 0, stepping: 0, max_basic: 0, max_ext: 0,
         brand: [0; 48], xfeatures: 0, xcomp: [(0, 0); XCOMP_N], mwait: (0, 0), tsc_ratio: (0, 0, 0), base_mhz: 0,
-        hyp_tsc_khz: 0, x86_power: 0, amd_ext21_eax: 0,
+        hyp_tsc_khz: 0, x86_power: 0, amd_ext21_eax: 0, cpu_type: 0, microcode: 0, arch_cap: 0,
     };
 }
 
@@ -82,6 +98,8 @@ impl CpuCaps {
     pub fn has(&self, f: Feature) -> bool { self.words[f.word()] & f.mask() != 0 }
     /// # C: O(1)
     pub fn set(&mut self, f: Feature) { self.words[f.word()] |= f.mask(); }
+    /// Drop one bit without dependency closure (see `sanitize::clear`). # C: O(1)
+    pub fn unset(&mut self, f: Feature) { self.words[f.word()] &= !f.mask(); }
 }
 
 /// Decode one CPU from `leaf(leaf, subleaf) -> (eax, ebx, ecx, edx)`. Every
@@ -107,6 +125,7 @@ pub fn decode(mut leaf: impl FnMut(u32, u32) -> (u32, u32, u32, u32)) -> CpuCaps
         let (sub_max, ebx, ecx, edx) = leaf(LEAF_EXT_FEATURES, 0);
         c.words[W_7_EBX] = ebx; c.words[W_7_ECX] = ecx; c.words[W_7_EDX] = edx;
         if sub_max >= 1 { c.words[W_71_EAX] = leaf(LEAF_EXT_FEATURES, 1).0; }
+        if sub_max >= 2 && leaf(LEAF_EXT_FEATURES, 2).3 & L72_EDX_BHI_CTRL != 0 { c.set(BHI_CTRL); }
     }
     if max >= LEAF_XSTATE && c.has(XSAVE) {
         let (a, _, _, d) = leaf(LEAF_XSTATE, 0);
@@ -120,6 +139,7 @@ pub fn decode(mut leaf: impl FnMut(u32, u32) -> (u32, u32, u32, u32)) -> CpuCaps
     }
     if max >= LEAF_TSC_CRYSTAL { let (a, b, cx, _) = leaf(LEAF_TSC_CRYSTAL, 0); c.id.tsc_ratio = (a, b, cx); }
     if max >= LEAF_FREQ { c.id.base_mhz = leaf(LEAF_FREQ, 0).0; }
+    if max >= LEAF_HYBRID { c.id.cpu_type = leaf(LEAF_HYBRID, 0).0 >> HYBRID_TYPE_SHIFT; }
     if c.has(HYPERVISOR) && leaf(LEAF_HYP_BASE, 0).0 >= LEAF_HYP_TIMING {
         c.id.hyp_tsc_khz = leaf(LEAF_HYP_TIMING, 0).0;
     }
@@ -140,9 +160,29 @@ pub fn decode(mut leaf: impl FnMut(u32, u32) -> (u32, u32, u32, u32)) -> CpuCaps
         }
     }
     if ext >= LEAF_POWER { c.id.x86_power = leaf(LEAF_POWER, 0).3; }
-    if ext >= LEAF_AMD_EXT21 { c.id.amd_ext21_eax = leaf(LEAF_AMD_EXT21, 0).0; }
+    if ext >= LEAF_ADDR_SIZES { c.words[W_8008_EBX] = leaf(LEAF_ADDR_SIZES, 0).1; }
+    if ext >= LEAF_AMD_EXT21 {
+        let (a, _, ecx, _) = leaf(LEAF_AMD_EXT21, 0);
+        c.id.amd_ext21_eax = a; c.words[W_8021_EAX] = a;
+        if ecx & L8021_ECX_TSA_SQ_NO != 0 { c.set(TSA_SQ_NO); }
+        if ecx & L8021_ECX_TSA_L1_NO != 0 { c.set(TSA_L1_NO); }
+    }
     vendor_init(&mut c);
+    speculation_control(&mut c);
     c
+}
+
+/// Fold the vendor speculation-control enumerations into the common
+/// IBRS/IBPB/STIBP/SSBD bits (Intel SPEC_CTRL implies IBRS+IBPB; AMD
+/// enumerates each). # C: O(1)
+fn speculation_control(c: &mut CpuCaps) {
+    if c.has(SPEC_CTRL) { c.set(IBRS); c.set(IBPB); c.set(MSR_SPEC_CTRL); }
+    if c.has(INTEL_STIBP) { c.set(STIBP); }
+    if c.has(SPEC_CTRL_SSBD) || c.has(VIRT_SSBD) { c.set(SSBD); }
+    if c.has(AMD_IBRS) { c.set(IBRS); c.set(MSR_SPEC_CTRL); }
+    if c.has(AMD_IBPB) { c.set(IBPB); }
+    if c.has(AMD_STIBP) { c.set(STIBP); c.set(MSR_SPEC_CTRL); }
+    if c.has(AMD_SSBD) { c.set(SSBD); c.set(MSR_SPEC_CTRL); c.words[VIRT_SSBD.word()] &= !VIRT_SSBD.mask(); }
 }
 
 /// Per-vendor early init: every supported vendor derives the constant and

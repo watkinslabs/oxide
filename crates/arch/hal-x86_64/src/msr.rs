@@ -47,6 +47,9 @@ pub const IA32_FMASK: u32 = 0xC000_0084;
 /// lookup that does not go through GS at all.
 pub const CR4_FSGSBASE: u64 = 1 << 16;
 
+/// `CR4.SMEP` (bit 20) — supervisor-mode execution prevention.
+pub const CR4_SMEP: u64 = 1 << 20;
+
 /// CR4 with the FSGSBASE bit forced off. # C: O(1)
 pub const fn cr4_without_fsgsbase(cr4: u64) -> u64 { cr4 & !CR4_FSGSBASE }
 
@@ -58,6 +61,56 @@ pub const fn cr4_without_fsgsbase(cr4: u64) -> u64 { cr4 & !CR4_FSGSBASE }
 /// upper canonical half.
 /// # C: O(1)
 pub const fn gs_base_is_kernel(gs_base: u64) -> bool { (gs_base as i64) < 0 }
+
+/// Microcode revision: Intel `IA32_BIOS_SIGN_ID` (revision in the high
+/// half after a zero write + CPUID.1), AMD patch level (low half).
+pub const UCODE_REV: u32 = 0x0000_008B;
+/// `IA32_ARCH_CAPABILITIES` — speculation-immunity enumeration.
+pub const IA32_ARCH_CAPABILITIES: u32 = 0x0000_010A;
+/// `IA32_MISC_ENABLE`; bit 0 = fast-string enable.
+pub const IA32_MISC_ENABLE: u32 = 0x0000_01A0;
+pub const MISC_ENABLE_FAST_STRING: u64 = 1 << 0;
+/// AMD machine-check bank 4 mask; bit 10 masks GART table-walk errors.
+pub const AMD64_MC4_MASK: u32 = 0xC001_0048;
+pub const AMD64_MC4_MASK_GART_TLB_WALK_BIT: u32 = 10;
+/// AMD `HWCR`: bit 6 TLB flush filter disable, bit 30 IRPERF enable.
+pub const K7_HWCR: u32 = 0xC001_0015;
+pub const K7_HWCR_FFDIS_BIT: u32 = 6;
+pub const K7_HWCR_IRPERF_EN_BIT: u32 = 30;
+/// AMD `VM_CR`; bit 4 = SVM disabled by firmware.
+pub const AMD_VM_CR: u32 = 0xC001_0114;
+pub const VM_CR_SVM_DIS: u64 = 1 << 4;
+/// AMD CPUID override for leaf 7 EBX (bit 18 = RDSEED) and leaf 1 ECX
+/// (high half; bit 62 = RDRAND).
+pub const AMD64_CPUID_FN_7: u32 = 0xC001_1002;
+pub const CPUID_FN_7_RDSEED_BIT: u32 = 18;
+pub const AMD64_CPUID_FN_1: u32 = 0xC001_1004;
+pub const CPUID_FN_1_RDRAND_BIT: u32 = 62;
+/// K8 CPUID override (bit 32 = LAHF/SAHF in 64-bit mode).
+pub const K8_CPUID_EXT_FEATURES: u32 = 0xC001_100D;
+pub const K8_CPUID_LAHF_LM_BIT: u32 = 32;
+/// AMD `LS_CFG`; bit 15 = family 16h erratum 793 fix.
+pub const AMD64_LS_CFG: u32 = 0xC001_1020;
+pub const LS_CFG_F16H_E793_BIT: u32 = 15;
+/// AMD family 15h `IC_CFG`; bits 1..4 disable the way access filter.
+pub const F15H_IC_CFG: u32 = 0xC001_1021;
+pub const F15H_IC_CFG_WAY_FILTER_OFF: u64 = 0x1E;
+/// AMD `FP_CFG`; bit 9 = Zen1 denormal fix.
+pub const AMD64_FP_CFG: u32 = 0xC001_1028;
+pub const FP_CFG_ZEN1_DENORM_FIX_BIT: u32 = 9;
+/// AMD `DE_CFG`: bit 1 LFENCE serializing, bit 9 Zen2 FP backup fix
+/// (Zenbleed), bit 31 family 12h erratum 665 fix.
+pub const AMD64_DE_CFG: u32 = 0xC001_1029;
+pub const DE_CFG_LFENCE_SERIALIZE_BIT: u32 = 1;
+pub const DE_CFG_ZEN2_FP_BACKUP_FIX_BIT: u32 = 9;
+pub const DE_CFG_F12H_E665_BIT: u32 = 31;
+/// AMD `BU_CFG2`; bit 24 converts WC+ to CD on family 10h when set.
+pub const AMD64_BU_CFG2: u32 = 0xC001_102A;
+pub const BU_CFG2_WCPLUS_DIS_BIT: u32 = 24;
+/// AMD Zen `BP_CFG`: bit 5 Zen4 shared-BTB fix, bit 33 Zen2 bug fix.
+pub const ZEN_BP_CFG: u32 = 0xC001_102E;
+pub const BP_CFG_ZEN4_SHARED_BTB_FIX_BIT: u32 = 5;
+pub const BP_CFG_ZEN2_BUG_FIX_BIT: u32 = 33;
 
 #[cfg(test)]
 mod tests {
@@ -82,6 +135,9 @@ mod tests {
         // Every other bit survives the mask (PAE|PGE|OSFXSR|SMEP|… stay put).
         assert_eq!(cr4_without_fsgsbase(0xFFFF_FFFF), 0xFFFF_FFFF & !0x1_0000);
         assert_eq!(cr4_without_fsgsbase(0), 0);
+        assert_eq!(CR4_SMEP, 0x10_0000);
+        assert_eq!(crate::regs::cr4_with_smep(0x6f0, true), 0x10_06f0);
+        assert_eq!(crate::regs::cr4_with_smep(0x6f0, false), 0x6f0);
     }
 
     #[test]
