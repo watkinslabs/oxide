@@ -144,11 +144,8 @@ fn capture_boot(repo: &Path, scratch_id: &str, iso: &Path, root: &Path) -> Resul
     let log = scratch.join("capture-boot.log");
     let output = fs::File::create(&log).map_err(|_| 1u8)?;
     let exe = std::env::current_exe().map_err(|_| 1u8)?;
-    let mut command = Command::new(exe);
-    command.args(["grub", "--arch", ARCH, "--run-existing", "--id", scratch_id]).current_dir(repo)
-        .env("OXIDE_QEMU_HEADLESS", "1").env("OXIDE_QEMU_9P_SHARE", &share)
-        .stdin(Stdio::null()).stdout(output.try_clone().map_err(|_| 1u8)?).stderr(output);
-    for name in UNSHARED_ENV { command.env_remove(name); }
+    let mut command = capture_command(&exe, repo, scratch_id, &share);
+    command.stdin(Stdio::null()).stdout(output.try_clone().map_err(|_| 1u8)?).stderr(output);
     eprintln!("xtask windows-setup: capture boot {scratch_id} (log {})", log.display());
     let mut child = command.spawn().map_err(|_| 1u8)?;
     let pidfile = crate::buildns::qemu_pidfile(repo, Some(scratch_id), ARCH);
@@ -169,6 +166,17 @@ fn capture_boot(repo: &Path, scratch_id: &str, iso: &Path, root: &Path) -> Resul
     }
     eprintln!("xtask windows-setup: capture boot done in {:.0}s", started.elapsed().as_secs_f64());
     Ok(share.join(units::ARCHIVE))
+}
+
+/// The capture boot's launch: headless, private, exporting `share` under the
+/// tag the capture unit mounts (an inherited `OXIDE_QEMU_9P_TAG` would export it
+/// under another name and the guest would never report). # C: O(1)
+fn capture_command(exe: &Path, repo: &Path, scratch_id: &str, share: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command.args(["grub", "--arch", ARCH, "--run-existing", "--id", scratch_id]).current_dir(repo)
+        .env("OXIDE_QEMU_HEADLESS", "1").env("OXIDE_QEMU_9P_SHARE", share).env("OXIDE_QEMU_9P_TAG", units::SHARE_TAG);
+    for name in UNSHARED_ENV { command.env_remove(name); }
+    command
 }
 
 #[cfg(test)]
