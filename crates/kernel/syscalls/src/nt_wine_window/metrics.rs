@@ -94,7 +94,7 @@ pub(crate) fn derived(index: i32, metric: &mut dyn FnMut(i32) -> i32, minimized:
 /// The current backend publishes one connected X screen. Multiple monitor
 /// records need an explicit primary identity; enumeration order is not one.
 /// # C: O(1)
-pub(super) fn primary(monitors: &[Monitor]) -> Option<Monitor> {
+pub(crate) fn primary(monitors: &[Monitor]) -> Option<Monitor> {
     match monitors { [monitor] => Some(*monitor), _ => None }
 }
 

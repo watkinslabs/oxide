@@ -161,6 +161,8 @@ pub mod a {
     pub const GET_GRID_GRANULARITY: u32 = 18;
     pub const SET_GRID_GRANULARITY: u32 = 19;
     pub const SET_DESK_WALLPAPER: u32 = 20;
+    pub const SET_WORK_AREA: u32 = 47;
+    pub const GET_WORK_AREA: u32 = 48;
     pub const GET_KEYBOARD_DELAY: u32 = 22;
     pub const SET_KEYBOARD_DELAY: u32 = 23;
     pub const ICON_VERTICAL_SPACING: u32 = 24;

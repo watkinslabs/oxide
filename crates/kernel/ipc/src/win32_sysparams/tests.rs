@@ -216,3 +216,14 @@ fn a_written_nonclient_record_is_read_at_its_own_offsets() {
     assert_eq!(decode_nonclient_record(&record[..crate::win32_gdi::NONCLIENT_LEGACY_BYTES]).map(|(w, _)| w), Some(words));
     assert_eq!(decode_nonclient_record(&record[..400]), None);
 }
+
+#[test]
+fn work_area_answers_the_monitor_until_a_client_sets_one() {
+    let mut store = SystemParameters::new();
+    let monitor = Some([0, 0, 1024, 740]);
+    assert_eq!(store.work_area(monitor), monitor);
+    assert_eq!(store.work_area(None), None);
+    store.set_work_area([10, 20, 500, 400]);
+    assert_eq!(store.work_area(monitor), Some([10, 20, 500, 400]));
+    assert_eq!((action::SET_WORK_AREA, action::GET_WORK_AREA), (47, 48));
+}
