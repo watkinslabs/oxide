@@ -58,7 +58,12 @@ fn body() -> Vec<u8> {
             n = (cpu::smp::online_count() as usize).clamp(1, cpu::MAX_CPUS));
         // Flags are the common capability record (`20§2.2`), in word order.
         for (f, name) in hal_x86_64::cpucaps::feature::FLAGS {
-            if hal_x86_64::cpucaps::has(*f) { out.push(b' '); out.extend_from_slice(name.as_bytes()); }
+            if hal_x86_64::cpucaps::has(*f) && !name.is_empty() { out.push(b' '); out.extend_from_slice(name.as_bytes()); }
+        }
+        // Bug bits follow the flags, named bits only (`20§2.4`).
+        out.extend_from_slice(b"\nbugs\t\t:");
+        for (b, name) in hal_x86_64::cpucaps::bugs::BUG_FLAGS {
+            if hal_x86_64::cpucaps::has(*b) && !name.is_empty() { out.push(b' '); out.extend_from_slice(name.as_bytes()); }
         }
         out.extend_from_slice(b"\n\n");
     }

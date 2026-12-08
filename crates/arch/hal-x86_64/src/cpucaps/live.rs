@@ -68,6 +68,49 @@ fn decode_local() -> CpuCaps {
     c
 }
 
+/// This CPU's hardware, for the identification pipeline.
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+struct LocalProbe;
+
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+impl super::probe::Probe for LocalProbe {
+    fn rdmsr(&mut self, msr: u32) -> Option<u64> {
+        // SAFETY: CPL=0 identification; an unimplemented MSR's #GP is recovered by the exception-table fixup.
+        unsafe { crate::cpuid_fault::rdmsr_safe(msr) }
+    }
+    fn wrmsr(&mut self, msr: u32, v: u64) -> bool {
+        // SAFETY: CPL=0 identification; the pipeline writes only the errata bits it owns, and a rejected write's #GP is recovered.
+        unsafe { crate::cpuid_fault::wrmsr_safe(msr, v) }
+    }
+    fn cpuid(&mut self, l: u32, s: u32) -> (u32, u32, u32, u32) {
+        // SAFETY: `cpuid` is unprivileged with no memory effects.
+        unsafe { crate::cpuid::cpuid_count(l, s) }
+    }
+    fn null_seg_clears_base(&mut self) -> bool {
+        use crate::msr::IA32_FS_BASE;
+        // SAFETY: CPU bring-up, before this CPU runs user code: FS is unused by the kernel; the base is saved and restored around the probe.
+        unsafe {
+            let old = crate::cpu::rdmsr(IA32_FS_BASE);
+            crate::cpu::wrmsr(IA32_FS_BASE, 1);
+            core::arch::asm!("mov fs, {z:e}", z = in(reg) 0u32, options(nostack, preserves_flags));
+            let now = crate::cpu::rdmsr(IA32_FS_BASE);
+            crate::cpu::wrmsr(IA32_FS_BASE, old);
+            now == 0
+        }
+    }
+}
+
+/// Run the post-decode identification steps on this CPU. # C: O(table rows)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+fn identify_local(c: &mut CpuCaps, boot: bool) {
+    let w = super::identify::identify(c, &mut LocalProbe, boot, false);
+    if let Some(rev) = w.deadline_min_microcode {
+        klog::write_raw(b"[cpu] TSC_DEADLINE disabled due to Errata; please update microcode to version: ");
+        klog::write_hex_u64(rev as u64);
+        klog::write_raw(b" (or later)\n");
+    }
+}
+
 /// Report missing floor features and stop this CPU. # C: diverges
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 fn floor_halt(missing: u32) -> ! {
@@ -90,6 +133,7 @@ pub unsafe fn init_boot() {
         let mut c = decode_local();
         let missing = super::sanitize::missing_floor(&c);
         if missing != 0 { floor_halt(missing); }
+        identify_local(&mut c, true);
         if c.has(super::feature::RDRAND) {
             let s: [Option<u64>; super::sanitize::RDRAND_SAMPLES] = core::array::from_fn(|_| rdrand_once());
             if !super::sanitize::rdrand_samples_sane(&s) {
@@ -109,9 +153,10 @@ pub unsafe fn init_boot() {
 pub unsafe fn init_secondary() {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
-        let c = decode_local();
+        let mut c = decode_local();
         let missing = super::sanitize::missing_floor(&c);
         if missing != 0 { floor_halt(missing); }
+        identify_local(&mut c, false);
         intersect(&super::sanitize::secondary_words(&c));
     }
 }
@@ -134,11 +179,18 @@ fn log_summary(c: &CpuCaps) {
     klog::write_raw(&c.id.vendor_id);
     klog::write_raw(b" family="); klog::write_hex_u64(c.id.family as u64);
     klog::write_raw(b" model="); klog::write_hex_u64(c.id.model as u64);
+    klog::write_raw(b" stepping="); klog::write_hex_u64(c.id.stepping as u64);
+    klog::write_raw(b" microcode="); klog::write_hex_u64(c.id.microcode as u64);
     klog::write_raw(b" optional:");
     for f in [X2APIC, TSC_DEADLINE_TIMER, CONSTANT_TSC, PCID, INVPCID, SMEP, SMAP, UMIP, RDRAND, RDSEED,
               XSAVE, AVX, AVX2, AVX512F, AMX_TILE, FSGSBASE, PKU, GBPAGES] {
         if !c.has(f) { continue; }
         let name = FLAGS.iter().find(|(g, _)| *g == f).map(|(_, n)| *n).unwrap_or("?");
+        klog::write_raw(b" "); klog::write_raw(name.as_bytes());
+    }
+    klog::write_raw(b"\n[cpu] bugs:");
+    for (b, name) in super::bugs::BUG_FLAGS {
+        if !c.has(*b) || name.is_empty() { continue; }
         klog::write_raw(b" "); klog::write_raw(name.as_bytes());
     }
     klog::write_raw(b"\n");
