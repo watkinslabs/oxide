@@ -204,6 +204,25 @@ pub fn encode_x64_wine_dispatcher_stub(selector: u64) -> Vec<u8> {
     code
 }
 
+/// Offset just past the Wine dispatcher stub's `syscall`: where a thread
+/// inside an NT service resumes. Two bytes earlier is the `syscall` itself,
+/// where a restarted service re-enters with the same stub frame.
+pub const X64_WINE_DISPATCHER_RETURN: u64 = 338;
+/// Stub frame bytes from the service-time RSP to the caller's stack pointer
+/// (just past the return address the caller's `call` pushed).
+pub const X64_WINE_DISPATCHER_FRAME_BYTES: usize = 0x100;
+/// Stub frame offset of the copied first Windows argument (the caller's RCX).
+pub const X64_WINE_DISPATCHER_ARG0: usize = 0x20;
+/// Stub frame offset of the saved caller registers, popped in this order
+/// (encoding numbers: rdi, rsi, r15, r14, r13, r12, rbp, rbx), then the
+/// caller's return address.
+pub const X64_WINE_DISPATCHER_SAVED: usize = 0xb8;
+/// Registers the stub saves, by encoding number, in stub-frame order from
+/// `X64_WINE_DISPATCHER_SAVED`.
+pub const X64_WINE_DISPATCHER_SAVED_ORDER: [u8; 8] = [7, 6, 15, 14, 13, 12, 5, 3];
+/// Stub frame offset of the caller's return address.
+pub const X64_WINE_DISPATCHER_CALLER_RIP: usize = X64_WINE_DISPATCHER_SAVED + 8 * X64_WINE_DISPATCHER_SAVED_ORDER.len();
+
 
 /// Return leg for a native x86-64 user APC.  The APC routine returns through
 /// this code with `rsp` pointing immediately after its return address; the

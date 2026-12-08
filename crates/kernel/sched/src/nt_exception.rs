@@ -8,6 +8,8 @@
 //! Module manifest:
 //!   `fault`   — hardware trap -> EXCEPTION_RECORD decode, both arches.
 //!   `context` — register image -> the dispatcher frame's CONTEXT.
+//!   `thread_context` — `NtGet/SetContextThread` group rules.
+//!   `service_frame` — the caller context of a thread inside an NT service.
 
 use alloc::boxed::Box;
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -18,6 +20,8 @@ pub mod fault;
 pub mod context;
 #[path = "nt_exception/thread_context.rs"]
 pub mod thread_context;
+#[path = "nt_exception/service_frame.rs"]
+pub mod service_frame;
 
 pub const EXCEPTION_RECORD_BYTES: usize = 0x98;
 pub use pe::nt_context::CONTEXT_BYTES;

@@ -57,3 +57,33 @@ fn rax_carries_the_value_the_interrupted_context_resumes_with() {
     let regs = run_continuation(&frame, cb, cb + 8);
     assert_eq!(regs[0], 0xc0, "STATUS_USER_APC survives the routine");
 }
+
+/// An APC delivered when an alertable service completes, after a caller
+/// context was set inside it: the delivery records the settled frame, so the
+/// continuation resumes the NEW context (not the dispatcher stub) with the
+/// service's status in Rax.
+#[test]
+fn an_apc_after_a_set_inside_a_service_resumes_the_new_context() {
+    use sched::nt_exception::context::X64Registers;
+    use sched::nt_exception::service_frame::{settle, Caller};
+    const DISPATCHER: u64 = 0x7ff0_0000_1000;
+    const STATUS_USER_APC: u64 = 0xc0;
+    let stub_rsp = 0x7000_0000_ef00u64;
+    let live = X64Registers { rax: STATUS_USER_APC, rsp: stub_rsp, rbx: 0x203,
+        rip: DISPATCHER + pe::nt_stub::X64_WINE_DISPATCHER_RETURN, rflags: 0x246, cs: 0x33, ss: 0x2b, ..Default::default() };
+    let new = X64Registers { rip: 0x5000_0000_000a, rsp: 0x5000_0000_8000, rbx: 102, r12: 111, rflags: 0x246, ..Default::default() };
+    let caller = Caller::new();
+    caller.set(stub_rsp, new);
+    // Not while the pass still owes a restart of the interrupted service.
+    assert_eq!(settle(&live, Some(DISPATCHER), true, &caller), None);
+    let frame = settle(&live, Some(DISPATCHER), false, &caller).expect("completed service settles");
+    let cb = callback_rsp(frame.rsp).unwrap();
+    let saved = [STATUS_USER_APC, frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi, frame.r8, frame.r9, frame.r10,
+        frame.r12, frame.r13, frame.r14, frame.r15, frame.rbp];
+    let bytes = image(1, saved, frame.rip, frame.rsp);
+    let regs = run_continuation(&bytes, cb, cb + 8);
+    assert_eq!(regs[11], 0x5000_0000_000a, "resumes the set Rip, not the stub");
+    assert_eq!(regs[4], 0x5000_0000_8000, "on the set stack");
+    assert_eq!((regs[3], regs[12]), (102, 111), "with the set nonvolatiles");
+    assert_eq!(regs[0], STATUS_USER_APC, "and the service's status");
+}

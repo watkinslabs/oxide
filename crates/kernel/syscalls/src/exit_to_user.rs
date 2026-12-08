@@ -116,6 +116,19 @@ unsafe fn deliver_nt_apc(regs: *mut UserRegs, rax: u64) -> bool {
 #[cfg(target_arch = "aarch64")]
 unsafe fn deliver_nt_apc(_regs: *mut UserRegs, _rax: u64) -> bool { false }
 
+/// Apply a caller context set inside the NT service `regs` returns from
+/// (`nt_service_frame::settle`).
+/// # SAFETY: `regs` is the live return-to-user frame this pass owns.
+#[cfg(target_arch = "x86_64")]
+unsafe fn settle_nt_service(task: Option<&sched::Task>, regs: *mut UserRegs, restarting: bool) {
+    let Some(task) = task.filter(|task| task.is_nt_personality()) else { return; };
+    // SAFETY: forwarded caller contract.
+    unsafe { crate::nt_service_frame::settle(task, regs, restarting) }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn settle_nt_service(_task: Option<&sched::Task>, _regs: *mut UserRegs, _restarting: bool) {}
+
 /// Deliver one pending Windows exception into the user dispatcher. The frame
 /// build lives in its own module; this loop only owns the decision to run it.
 /// # SAFETY: `regs` is the live return-to-user frame of the current task.
@@ -272,6 +285,12 @@ unsafe fn exit_to_user_mode_loop_slow(
             // released all syscall locks before entering the scheduler.
             unsafe { sched::live::nt_suspend::suspend_current_if_requested(); }
         }
+        if exception_pending || apc_pending {
+            // A delivery records the frame it interrupts: a caller context
+            // set inside a completed service takes effect first.
+            // SAFETY: this pass owns the live user frame.
+            unsafe { settle_nt_service(current, regs, syscall_pass && syscall::restart::is_restart_code(rv)) };
+        }
         if exception_pending {
             // SAFETY: the loop owns the live user frame and runs with the
             // current task's user address space active.
@@ -301,6 +320,10 @@ unsafe fn exit_to_user_mode_loop_slow(
     if passes >= sched::exit_to_user::MAX_PASSES {
         klog::write_raw(b"[BUG] exit_to_user_mode_loop: work never cleared\n");
     }
+    // Every restart decision is applied by now: a service that completed
+    // returns to the caller context set while it ran.
+    // SAFETY: this executor owns the live user frame until it returns.
+    unsafe { settle_nt_service(current, regs, false) };
     // Linux excludes `_TIF_RSEQ` from the repeat mask, then consumes the event
     // once after ordinary return work settles. Oxide's IRQ path performs the
     // actual PC fixup directly; this event publishes migrated CPU ids and must
