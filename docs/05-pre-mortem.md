@@ -92,7 +92,7 @@ Release exit no longer requires multi-machine reproduction. PR-time CI on GHA ho
 ## E Hardware reality
 
 ### E1 Modern HW floor cuts users
-`03§7` mandates x2APIC + TSC-deadline + invariant TSC + GICv3 + ECAM. ~2013 (Haswell, Cortex-A53) x86, ~2019 arm. Cloud meets bar; bare-metal users (older laptops, RPi 4 = GICv2!) don't. Pi 5 = GICv3.
+`03§7` mandates GICv3 + ECAM; x86 floor is x86-64-v1 with x2APIC, TSC-deadline and invariant TSC detected layers (`20§2`). Cloud meets bar; bare-metal arm users (RPi 4 = GICv2!) do not. Pi 5 = GICv3.
 Fix: explicit support matrix. Pi 4 not supported, Pi 5 yes. Don't be vague.
 
 ### E2 No AML cripples bare-metal laptop power

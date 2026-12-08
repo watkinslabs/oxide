@@ -9,11 +9,11 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `00-master-plan.md` | DRAFT | — | — |
 | `01-glossary-and-types.md` | FROZEN | 2026-05-02 | `02`,`08`,`09` |
 | `02-spec-discipline.md` | FROZEN | 2026-05-02 | — |
-| `03-modernity.md` | FROZEN | 2026-05-02 | `02`,`08` |
+| `03-modernity.md` | FROZEN | 2026-12-08 | `02`,`08` |
 | `04-performance.md` | FROZEN | 2026-05-02 | `02`,`08` |
 | `05-pre-mortem.md` | DRAFT | — | `00`,`03`,`04` |
 | `06-memory-model.md` | FROZEN | 2026-05-02 | `01`,`02`,`08`,`09` |
-| `07-toolchain-and-targets.md` | FROZEN | 2026-05-02 | `02`,`08` |
+| `07-toolchain-and-targets.md` | FROZEN | 2026-12-08 | `02`,`08` |
 | `08-ai-density.md` | FROZEN | 2026-05-02 | `02` |
 | `09-abbreviations.md` | FROZEN | 2026-05-02 | `08` |
 
@@ -32,7 +32,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `17-block-and-pagecache.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`10`,`11`,`12`,`16` |
 | `18-modules.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`08`,`09`,`11`,`15`,`27`,`31` |
 | `19-dev-proc-sysfs.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`16`,`18`,`35` |
-| `20-hal-x86_64.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`07`,`14`,`22`,`23`,`38` |
+| `20-hal-x86_64.md` | FROZEN | 2026-12-08 | `01`,`02`,`06`,`07`,`14`,`22`,`23`,`38` |
 | `21-hal-aarch64.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`07`,`14`,`22`,`23`,`38` |
 | `22-irq-and-exceptions.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`07`,`14`,`20`,`21` |
 | `23-time.md` | FROZEN | 2026-05-02 | `01`,`02`,`06`,`07`,`14`,`20`,`21`,`22` |
