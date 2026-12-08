@@ -103,6 +103,8 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     // may run procedures that destroy it first.
     hide(window);
     if owned_by_caller(window).is_none() { return STATUS_SUCCESS; }
+    destroy_owned(window);
+    if owned_by_caller(window).is_none() { return STATUS_SUCCESS; }
     match reserve(window) {
         Ok(true) => {}
         Ok(false) => return STATUS_SUCCESS,
@@ -120,6 +122,26 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     }
     finish(window);
     STATUS_SUCCESS
+}
+
+/// A top-level window's owned windows go before it hears `WM_DESTROY`: the
+/// calling thread's are destroyed, another thread's lose their owner. Each
+/// destruction runs procedures that may own or destroy more, so the scan
+/// repeats until it destroys nothing. # C: O(windows³) plus the procedures; # Sleeps: yes
+fn destroy_owned(window: WindowId) {
+    use ipc::win32_window::styles::WS_CHILD;
+    let Some(cur) = sched::live::current() else { return; };
+    let Some(style) = super::access::with_state(|state| state.get(window).map(|record| record.style)).flatten() else { return; };
+    if style & WS_CHILD != 0 { return; }
+    loop {
+        let Some(mine) = super::access::with_state_mut(|state| {
+            let (mine, other) = state.owned_for_destroy(window, cur.tid as u64);
+            for id in other { let _ = state.set_window_owner(id, None); }
+            mine
+        }) else { return; };
+        if mine.is_empty() { return; }
+        for id in mine { let _ = destroy_for_current(u64::from(id.raw())); }
+    }
 }
 
 /// Hide a visible window as its destruction begins. # Sleeps: yes
