@@ -44,7 +44,7 @@ for c in "${CASES[@]}"; do
     rc=$?
     secs=$(( $(date +%s) - start ))
     verdict="$(grep -aoE 'boot-smoke: (PASS|FAIL)[^(]*' "$out" | tail -n 1)"
-    xstate="$(grep -aoE '\[XSTATE\] [^\n]*' "$log" 2>/dev/null | head -n 1 | grep -oE 'xcr0=[0-9a-fx]+ area=[0-9]+')"
+    xstate="$(grep -a -m1 '\[XSTATE\]' "$log" 2>/dev/null | grep -oE 'xcr0=[0-9a-fx]+ area=[0-9]+')"
     if [ "$rc" -eq 0 ]; then res=PASS; else res="FAIL($rc)"; fail=1; fi
     rows+=("| $model | $smp | $accel | $res | ${secs}s | ${xstate:-fxsave/none} | ${verdict:-no verdict line} |")
 done
