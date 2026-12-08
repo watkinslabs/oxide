@@ -347,7 +347,7 @@ fn procfs_fsid_distinct_from_dev_and_sys() {
 fn pid_stat_projects_the_split_cpu_clocks_not_scheduler_runtime() {
     let source = include_str!("pid_stat.rs");
     assert!(source.contains("task.adjusted_cputime()"));
-    assert!(source.contains("else if f == 15"));
+    assert!(source.contains("15 => push_u64(&mut out, stime)"));
     assert!(!source.contains("ns_to_clk_tck(task.sum_exec_runtime_ns"));
 }
 
@@ -382,3 +382,5 @@ fn pid_stat_reads_job_control_from_the_canonical_pid_identities() {
 mod task_flags;
 #[path = "tests/stat_tty.rs"]
 mod stat_tty;
+#[path = "tests/stat_fields.rs"]
+mod stat_fields;

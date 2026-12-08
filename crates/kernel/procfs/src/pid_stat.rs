@@ -2,8 +2,18 @@
 // to keep that file under the 1000-line cap, mirroring `pid_status`.
 // Field 1 (pid) and field 4 (ppid) are namespace-visible PIDs, never the
 // internal kernel tid — `ps`/`top` read field 1 and must show 1 for init.
+// Fields printed 0 by value: 21 itrealvalue, 29/30 esp/eip (zero outside a
+// core dump), 36/37, 42 delayacct (no delay accounting), 43/44 guest time (no
+// guest vCPUs). Open: 8 tpgid, 52 exit_code (ledger).
 
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
+
+/// Fields 31-34 print only the first 31 signals (the obsolete decimal
+/// sigsets; `/proc/<pid>/status` carries the full masks).
+const LEGACY_SIGSET: u64 = 0x7fff_ffff;
+/// Field 38 for a thread that is not its group's leader.
+const NO_EXIT_SIGNAL: i64 = -1;
 
 /// # C: O(1) — fixed field set; two registry lookups for the vpids.
 pub fn body(tid: u32, whole: bool) -> Vec<u8> {
@@ -38,8 +48,11 @@ pub fn body(tid: u32, whole: bool) -> Vec<u8> {
     // task is a foreign task (arbitrary tid): clone_mm pins against a
     // concurrent exit/execve mm replacement on another CPU.
     let mm = task.clone_mm();
-    let mm_field = |f: u32| -> Option<u64> {
+    // An unpermitted reader sees 1 for start/end code and 0 for the rest
+    // (Linux hides the layout from it but still marks a user mm).
+    let mm_field = |f: u32, permitted: bool| -> Option<u64> {
         let m = mm.as_ref()?;
+        if !permitted { return matches!(f, 26 | 27).then_some(1); }
         Some(match f {
             26 => m.start_code(),  27 => m.end_code(),   28 => m.start_stack(),
             45 => m.start_data(),  46 => m.end_data(),   47 => m.start_brk(),
@@ -62,27 +75,80 @@ pub fn body(tid: u32, whole: bool) -> Vec<u8> {
     // parses it.
     let rsslim = task.rlimit(sched::rlimit::rlim::RSS).0;
     let (tty_nr, tpgid) = tty_fields(task.ctty().map(|t| t.rdev()));
+    // Linux `ptrace_may_access(PTRACE_MODE_READ_FSCREDS)` gates the mm layout,
+    // the wchan flag and the exit code. No current task = in-kernel reader.
+    let permitted = sched::live::current().is_none_or(|cur|
+        sched::ptrace_access::may_access_mode(cur, &task, sched::ptrace_access::Mode::FsCreds).is_ok());
+    let tgid = task.tgid.load(Ordering::Acquire);
+    let num_threads = sched::live::registry::thread_entries(tgid).len() as u64;
+    // Fields 10-13: whole-process faults are the group's own counters (every
+    // thread, live or exited); a thread's are its own. Children's are the
+    // reaped totals either way.
+    let (min_flt, maj_flt) = if whole {
+        let g = task.thread_group.group_acct().snapshot(); (g.minflt, g.majflt)
+    } else { (task.min_flt.load(Ordering::Relaxed), task.maj_flt.load(Ordering::Relaxed)) };
+    let children = task.thread_group.child_acct().snapshot();
+    // Fields 23/24: `task_vsize` (bytes) and `get_mm_rss` (pages).
+    let mem = crate::pid_mem::mem_status(&task);
+    let (vsize, rss) = mem.map_or((0, 0), |m| (m.total_vm_bytes, m.rss_pages()));
+    let (sig_ign, sig_cgt) = sigign_sigcatch(&task);
+    let running = matches!(task.state(), sched::TaskState::Runnable | sched::TaskState::Waking);
+    let wchan = permitted && (!whole || num_threads < 2) && !running;
+    // A CLONE_THREAD member has no exit signal (`-1`); a process reports its own.
+    let exit_signal = if task.tid == tgid { task.exit_signal.load(Ordering::Acquire) as i64 } else { NO_EXIT_SIGNAL };
+    let processor = match task.cpu.load(Ordering::Acquire) { u16::MAX => 0, c => c as u64 };
     for f in 5u32..=52 {
-        if f == 5 { push(&mut out, b" "); push_u64(&mut out, pgrp); }
-        else if f == 6 { push(&mut out, b" "); push_u64(&mut out, session); }
-        else if f == 7 { push(&mut out, b" "); push_u64(&mut out, tty_nr); }
-        else if f == 8 { push(&mut out, b" "); push_i64(&mut out, tpgid); }
-        else if f == 9 { push(&mut out, b" "); push_u64(&mut out, crate::task_flags::flags(&task)); }
-        else if f == 14 { push(&mut out, b" "); push_u64(&mut out, utime); }
-        else if f == 15 { push(&mut out, b" "); push_u64(&mut out, stime); }
-        else if f == 16 { push(&mut out, b" "); push_u64(&mut out, sched::clock::ns_to_clk_tck(cutime_ns)); }
-        else if f == 17 { push(&mut out, b" "); push_u64(&mut out, sched::clock::ns_to_clk_tck(cstime_ns)); }
-        else if f == 18 { push(&mut out, b" "); push_i64(&mut out, priority); }
-        else if f == 19 { push(&mut out, b" "); push_i64(&mut out, nice); }
-        else if f == 22 { push(&mut out, b" "); push_u64(&mut out, starttime); }
-        else if f == 25 { push(&mut out, b" "); push_u64(&mut out, rsslim); }
-        else if f == 40 { push(&mut out, b" "); push_u64(&mut out, rt_priority); }
-        else if f == 41 { push(&mut out, b" "); push_u64(&mut out, policy); }
-        else if let Some(v) = mm_field(f) { push(&mut out, b" "); push_u64(&mut out, v); }
-        else { push(&mut out, b" 0"); }
+        push(&mut out, b" ");
+        match f {
+            5 => push_u64(&mut out, pgrp),
+            6 => push_u64(&mut out, session),
+            7 => push_u64(&mut out, tty_nr),
+            8 => push_i64(&mut out, tpgid),
+            9 => push_u64(&mut out, crate::task_flags::flags(&task)),
+            10 => push_u64(&mut out, min_flt),
+            11 => push_u64(&mut out, children.minflt),
+            12 => push_u64(&mut out, maj_flt),
+            13 => push_u64(&mut out, children.majflt),
+            14 => push_u64(&mut out, utime),
+            15 => push_u64(&mut out, stime),
+            16 => push_u64(&mut out, sched::clock::ns_to_clk_tck(cutime_ns)),
+            17 => push_u64(&mut out, sched::clock::ns_to_clk_tck(cstime_ns)),
+            18 => push_i64(&mut out, priority),
+            19 => push_i64(&mut out, nice),
+            20 => push_u64(&mut out, num_threads),
+            22 => push_u64(&mut out, starttime),
+            23 => push_u64(&mut out, vsize),
+            24 => push_u64(&mut out, rss),
+            25 => push_u64(&mut out, rsslim),
+            31 => push_u64(&mut out, task.sigpending.load(Ordering::Acquire) & LEGACY_SIGSET),
+            32 => push_u64(&mut out, task.sigmask.load(Ordering::Acquire) & LEGACY_SIGSET),
+            33 => push_u64(&mut out, sig_ign & LEGACY_SIGSET),
+            34 => push_u64(&mut out, sig_cgt & LEGACY_SIGSET),
+            35 => push_u64(&mut out, wchan as u64),
+            38 => push_i64(&mut out, exit_signal),
+            39 => push_u64(&mut out, processor),
+            40 => push_u64(&mut out, rt_priority),
+            41 => push_u64(&mut out, policy),
+            _ => push_u64(&mut out, mm_field(f, permitted).unwrap_or(0)),
+        }
     }
     out.push(b'\n');
     out
+}
+
+/// Signals 1..=64 whose action is `SIG_IGN`, and those with a real handler
+/// (`collect_sigign_sigcatch`); shared with `/proc/<pid>/status`. # C: O(64)
+pub(crate) fn sigign_sigcatch(task: &sched::Task) -> (u64, u64) {
+    const NSIG: u32 = 64;
+    let (mut ign, mut cgt) = (0u64, 0u64);
+    let actions = task.sigactions_ref();
+    for sig in 1..=NSIG {
+        let act = actions.get(sig);
+        let bit = 1u64 << (sig - 1);
+        if act.is_ignored() { ign |= bit; }
+        else if act.is_caught() { cgt |= bit; }
+    }
+    (ign, cgt)
 }
 
 /// Fields 7 (`tty_nr`) and 8 (`tpgid`) from the controlling terminal's
