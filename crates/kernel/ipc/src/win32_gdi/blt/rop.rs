@@ -24,6 +24,17 @@ pub fn rop3(table: u8, pattern: u32, source: u32, destination: u32) -> u32 {
     out
 }
 
+/// Apply one binary raster mode (R2_BLACK = 1 .. R2_WHITE = 16) across two
+/// whole stored words, pen first. # C: O(1)
+pub fn rop2(mode: u16, source: u32, destination: u32) -> u32 {
+    let table = mode.wrapping_sub(1);
+    let mut result = 0;
+    for index in 0..4 { if table & (1 << index) != 0 {
+        result |= if index & 2 != 0 { source } else { !source } & if index & 1 != 0 { destination } else { !destination };
+    } }
+    result
+}
+
 /// A code reads its source when its truth table distinguishes the two source
 /// values. # C: O(1)
 pub fn rop_uses_source(code: u32) -> bool {

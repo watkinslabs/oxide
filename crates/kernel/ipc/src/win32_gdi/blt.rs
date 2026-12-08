@@ -15,7 +15,7 @@ mod blend;
 mod mask;
 #[path = "blt/mono.rs"]
 mod mono;
-pub use rop::{rop3, rop_uses_source, signed_span, StretchMode, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE};
+pub use rop::{rop2, rop3, rop_uses_source, signed_span, StretchMode, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE};
 pub use blend::{BlendFunction, TriVertex, GradientMode, AC_SRC_OVER, AC_SRC_ALPHA,
     GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_FILL_TRIANGLE};
 pub use pixel::{FLOODFILLBORDER, FLOODFILLSURFACE};

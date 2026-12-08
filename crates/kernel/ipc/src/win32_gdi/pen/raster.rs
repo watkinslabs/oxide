@@ -3,6 +3,7 @@ use super::{GdiManager,GdiError,Pen,PS_NULL,PS_SOLID,PS_INSIDEFRAME,coverage,wid
 use crate::win32_window::{PaintRegion,WindowRect};
 use crate::win32_gdi::{Rect,BrushStyle};
 use crate::win32_gdi::dc_lease::DcRaster;
+use crate::win32_gdi::blt::rop2;
 const RGB:u32=0xffffff;
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
@@ -213,12 +214,6 @@ fn dash_on(pen:Pen,step:u64)->bool{
     let mut phase=step%pattern.iter().sum::<u64>();
     for (index,length) in pattern.iter().enumerate(){if phase<*length{return index%2==0;}phase-=length;}
     false
-}
-fn rop2(mode:u16,source:u32,destination:u32)->u32{
-    let table=mode-1;let mut result=0;
-    for index in 0..4 {if table&(1<<index)!=0 {
-        result|=if index&2!=0{source}else{!source}&if index&1!=0{destination}else{!destination};
-    }}result
 }
 
 #[cfg(test)]

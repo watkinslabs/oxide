@@ -57,6 +57,13 @@ impl RasterTarget<'_> {
             Self::Bitmap{table,bpp,masks,..}=>super::super::bitmap::encode(*bpp,color,table,*masks),
         }
     }
+    /// XRGB colour one stored value resolves to. # C: O(1)
+    fn decode(&self, raw: u32) -> u32 {
+        match self {
+            Self::Surface{..}=>raw,
+            Self::Bitmap{table,bpp,masks,..}=>super::super::bitmap::resolve(*bpp,raw,table,*masks),
+        }
+    }
     /// Store one raw value at an admitted position. # C: O(1)
     fn put_raw(&mut self, x: i32, y: i32, raw: u32) {
         match self {
@@ -100,6 +107,8 @@ impl DcRaster<'_> {
     /// the destination's stored pixel words, every stored bit included.
     /// # C: O(colour table)
     pub fn pixel_value(&self, color: u32) -> u32 { self.target.encode(color) }
+    /// XRGB colour one stored value of this destination names. # C: O(1)
+    pub fn value_color(&self, raw: u32) -> u32 { self.target.decode(raw) }
     /// Combine one admitted position's stored value through `operation`, whose
     /// operands are stored values (`pixel_value`); the result is stored as
     /// the depth holds it. Admission as `update`. # C: O(region rectangles)

@@ -16,11 +16,13 @@ impl GdiManager {
         Ok(target.read(x, y).map_or(CLR_INVALID, |color| color & RGB_MASK))
     }
 
-    /// Store one clipped device pixel of a COLORREF resolved for this
-    /// destination (`bitmap/pixel_color.rs`; no monochrome foreground rule),
-    /// answering the XRGB colour actually stored. A position the clip excludes
-    /// stores nothing. # C: O(DCs + region rectangles + palette)
+    /// Combine one clipped device pixel with a COLORREF resolved for this
+    /// destination (`bitmap/pixel_color.rs`; no monochrome foreground rule)
+    /// through the context's binary raster mode, answering the XRGB colour of
+    /// the value combined, as the reference does whether or not the clip
+    /// admits the position. # C: O(DCs + region rectangles + palette)
     pub fn set_pixel(&mut self, dc: u32, x: i32, y: i32, colorref: u32) -> Result<u32, GdiError> {
+        let rop = self.dc_attr(dc)?.page.rop_mode as u16;
         // A raw value lands unconverted only in a bitmap's own storage.
         let resolved = self.dc_colorref(dc, colorref);
         let raw = match resolved { DcColor::Pixel(raw) if self.dc_bitmap(dc).is_some() => Some(raw), _ => None };
@@ -29,9 +31,9 @@ impl GdiManager {
             self.add_clipped_bounds(dc, Rect { left: x, top: y, right, bottom })?;
         }
         let mut target = self.raster_dc(dc)?;
-        let stored = match raw { Some(raw) => target.update_raw(x, y, raw), None => target.update(x, y, |_| color) };
-        if !stored { return Ok(CLR_INVALID); }
-        Ok(target.read(x, y).map_or(CLR_INVALID, |stored| stored & RGB_MASK))
+        let value = raw.unwrap_or_else(|| target.pixel_value(color));
+        target.update_stored(x, y, |old| super::rop2(rop, value, old));
+        Ok(target.value_color(value) & RGB_MASK)
     }
 
     /// Spread the selected brush colour from one seed. A border fill stops at
