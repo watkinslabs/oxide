@@ -3,6 +3,8 @@
  * (rbx, rbp, rsi, rdi, r12-r15) intact. Each call goes through `checked`,
  * which loads sentinels, calls, and records what came back; the first call
  * that returns a changed register is reported with the register and value.
+ * The cycle repeats for ten seconds with the queue pumped between rounds, so
+ * work the kernel delivers asynchronously lands inside the checked calls.
  *
  *   nonvolatile.exe [unit]       exit status: number of failing calls
  */
@@ -99,7 +101,8 @@ int main(void)
     HBITMAP bmp;
     HENHMETAFILE emf;
     HDC dc;
-    DWORD type, written;
+    DWORD type, written, start, rounds = 0;
+    MSG msg;
     ACTCTXA ctx = { sizeof(ctx) };
     HANDLE file, actctx;
     ULONG_PTR cookie = 0;
@@ -117,6 +120,8 @@ int main(void)
     printf("nonvolatile: comctl32=%p\n", (void *)LoadLibraryA("comctl32.dll"));
 
     wc.lpfnWndProc = parent_proc;
+    wc.hIcon = LoadIconA(NULL, (LPCSTR)IDI_APPLICATION);
+    wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
     wc.hInstance = GetModuleHandleA(NULL);
     wc.hbrBackground = GetStockObject(WHITE_BRUSH);
     wc.lpszClassName = "nonvolatile_parent";
@@ -130,8 +135,11 @@ int main(void)
     LineTo(dc, 1, 1);
     emf = CloseEnhMetaFile(dc);
 
-    for (type = SS_LEFT; type < SS_ETCHEDFRAME; type++)
+    start = GetTickCount();
+    do
+    for (rounds++, type = SS_LEFT; type < SS_ETCHEDFRAME; type++)
     {
+        while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
         hwnd = (HWND)call("CreateWindowA", type, CreateWindowExA, 12, 0, "Static", "Test", WS_VISIBLE | WS_CHILD | type,
                           5, 5, 100, 100, main_wnd, 0, 0, 0);
         call("STM_SETIMAGE icon", type, SendMessageW, 4, hwnd, STM_SETIMAGE, IMAGE_ICON, icon);
@@ -144,8 +152,9 @@ int main(void)
         call("UpdateWindow", type, UpdateWindow, 1, hwnd);
         call("DestroyWindow", type, DestroyWindow, 1, hwnd);
     }
+    while (!failures && GetTickCount() - start < 10000);
     DestroyWindow(main_wnd);
-    printf("nonvolatile: %d calls, %d failures, %u WM_CTLCOLORSTATIC\n", calls, failures, ctlcolor);
+    printf("nonvolatile: %lu rounds, %d calls, %d failures, %u WM_CTLCOLORSTATIC\n", rounds, calls, failures, ctlcolor);
     if (cookie) DeactivateActCtx(0, cookie);
     DeleteFileA("nonvolatile.manifest");
     return failures;

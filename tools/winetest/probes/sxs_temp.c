@@ -45,10 +45,20 @@ int main(void)
     DWORD written;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+    {
+        static const WCHAR *const names[] = { L"USER", L"USERNAME", L"USERPROFILE", L"APPDATA", L"LOCALAPPDATA", L"WINEUSERNAME", L"HOME" };
+        DWORD size = MAX_PATH;
+        unsigned i;
+        for (i = 0; i < ARRAYSIZE(names); i++)
+            if (GetEnvironmentVariableW(names[i], env, MAX_PATH)) printf("sxs_temp: %ls=%ls\n", names[i], env);
+            else printf("sxs_temp: %ls unset\n", names[i]);
+        if (GetUserNameW(env, &size)) printf("sxs_temp: GetUserNameW=%ls\n", env);
+        printf("sxs_temp: C:\\users attributes 0x%lx\n", GetFileAttributesW(L"C:\\users"));
+    }
     if (GetEnvironmentVariableW(L"TEMP", env, MAX_PATH)) printf("sxs_temp: TEMP=%ls\n", env); else printf("sxs_temp: TEMP unset\n");
     if (GetEnvironmentVariableW(L"TMP", env, MAX_PATH)) printf("sxs_temp: TMP=%ls\n", env); else printf("sxs_temp: TMP unset\n");
     step("GetTempPathW", GetTempPathW(MAX_PATH, temp) != 0);
-    printf("sxs_temp: temp path %ls\n", temp);
+    printf("sxs_temp: temp path %ls attributes 0x%lx\n", temp, GetFileAttributesW(temp));
     swprintf(file, MAX_PATH, L"%lsoxide_probe_%lu.tmp", temp, GetCurrentProcessId());
     step("CREATE_ALWAYS new file in temp", create_always(file, 0));
     step("CREATE_ALWAYS existing file in temp", create_always(file, 0));

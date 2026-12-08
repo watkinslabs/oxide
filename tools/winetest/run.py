@@ -95,7 +95,7 @@ def build_probes():
     for name in PROBES:
         src = ROOT / "tools/winetest/probes" / f"{name}.c"
         if subprocess.run([MINGW_CC, "-O2", "-o", str(OUT / "probes" / f"{name}.exe"), str(src),
-                           "-lcomctl32", "-lgdi32", "-luser32"]).returncode:
+                           "-lcomctl32", "-lgdi32", "-luser32", "-ladvapi32"]).returncode:
             die(f"cannot build probe {src}")
         rows.append(f"{PROBE}\t{name}.exe\t{name}\n")
     return "".join(rows)
