@@ -67,6 +67,7 @@ pub mod ipv6_ext;
 pub mod icmp;
 pub mod igmp;
 pub mod icmpv6;
+pub mod icmpv6_error;
 pub mod mib;
 pub mod mib6;
 pub mod neigh;
