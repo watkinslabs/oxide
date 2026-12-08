@@ -73,6 +73,8 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
         }
         None => (blob, None),
     };
+    // A foreign-machine image is refused as its image section would be.
+    if crate::nt_process_policy::foreign_machine(&blob) { return Err(crate::nt_section_image::STATUS_INVALID_IMAGE_FORMAT); }
     let tid = sched::live::next_tid();
     // The PEB/TEB carry NT client ids reserved before the child exists and
     // bound to it once built (`31f§4`).

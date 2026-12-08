@@ -24,6 +24,24 @@ pub fn thread_stack_size(reserve: u64, commit: u64, image: ImageStack) -> Option
     (rounded <= NT_THREAD_MAX_STACK).then_some(rounded)
 }
 
+/// COFF machine of the one architecture this system runs.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
+
+/// Whether a PE image names a machine this system has no subsystem for
+/// (there is no 32-bit layer): process creation answers such an image with
+/// `STATUS_INVALID_IMAGE_FORMAT`, the status an image section of it gets.
+/// Anything that is not a PE header is left to the image loader. # C: O(1)
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn foreign_machine(blob: &[u8]) -> bool {
+    const E_LFANEW: usize = 0x3c;
+    const PE_SIGNATURE: &[u8] = b"PE\0\0";
+    let read = |at: usize, len: usize| blob.get(at..at.checked_add(len)?);
+    let Some(pe) = read(E_LFANEW, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) else { return false };
+    if !blob.starts_with(b"MZ") || read(pe, 4) != Some(PE_SIGNATURE) { return false; }
+    read(pe + 4, 2).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) != IMAGE_FILE_MACHINE_AMD64)
+}
+
 /// Validate the process-scoped CLIENT_ID shape used by NtOpenProcess. # C: O(1)
 pub fn valid_process_client_id(process_id: u64, thread_id: u64) -> bool {
     process_id != 0 && process_id <= u32::MAX as u64 && thread_id == 0
@@ -162,6 +180,28 @@ mod tests {
     /// 2 MiB image gives 2 MiB threads, the observable `reserved` size of a
     /// default thread); a named commit alone keeps the image reservation when
     /// that is larger, and a named reservation wins over the image.
+    fn pe_with_machine(machine: u16) -> alloc::vec::Vec<u8> {
+        let mut blob = alloc::vec![0u8; 0x100];
+        blob[..2].copy_from_slice(b"MZ");
+        blob[0x3c] = 0x80;
+        blob[0x80..0x84].copy_from_slice(b"PE\0\0");
+        blob[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        blob
+    }
+
+    /// An i386 image (the 32-bit helpers an installer ships) is a foreign
+    /// machine; an AMD64 image and anything that is not a PE are not decided here.
+    #[test]
+    fn a_non_amd64_image_is_a_foreign_machine() {
+        const IMAGE_FILE_MACHINE_I386: u16 = 0x014c;
+        assert!(foreign_machine(&pe_with_machine(IMAGE_FILE_MACHINE_I386)));
+        assert!(!foreign_machine(&pe_with_machine(IMAGE_FILE_MACHINE_AMD64)));
+        assert!(!foreign_machine(b"#!/bin/sh\n"));
+        let mut truncated = pe_with_machine(IMAGE_FILE_MACHINE_I386);
+        truncated.truncate(0x85);
+        assert!(!foreign_machine(&truncated));
+    }
+
     #[test]
     fn unnamed_sizes_come_from_the_image_header() {
         let image = ImageStack { reserve: 0x20_0000, commit: 0x1000 };
