@@ -220,3 +220,23 @@ fn callback_install_publication_is_atomic() {
     while !slot.installed() { core::hint::spin_loop(); }
     installer.join().unwrap();
 }
+
+std::thread_local! {
+    static BH_DISABLES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    static BH_ENABLES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+unsafe fn count_bh_disable() { BH_DISABLES.with(|c| c.set(c.get() + 1)); }
+unsafe fn count_bh_enable() { BH_ENABLES.with(|c| c.set(c.get() + 1)); }
+static COUNTING_BH: sync::BhHooks = sync::BhHooks { disable: count_bh_disable, enable: count_bh_enable };
+
+/// NET_RX resolves stored namespace IDs through `lookup_u64`, so the registry
+/// holder must exclude local bottom halves: one disable/enable pair per lookup.
+#[test]
+fn registry_lookup_excludes_local_bottom_halves() {
+    // SAFETY: counting hooks only touch this thread's counters.
+    unsafe { sync::install_bh_hooks(&COUNTING_BH); }
+    let before = (BH_DISABLES.with(|c| c.get()), BH_ENABLES.with(|c| c.get()));
+    let _ = lookup_u64(u64::MAX - 7);
+    let after = (BH_DISABLES.with(|c| c.get()), BH_ENABLES.with(|c| c.get()));
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+}
