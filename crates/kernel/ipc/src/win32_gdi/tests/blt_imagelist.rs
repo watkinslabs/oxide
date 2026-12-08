@@ -91,7 +91,7 @@ fn an_alpha_toolbar_entry_blends_over_the_toolbar_instead_of_a_black_square() {
 }
 
 #[test]
-fn the_background_key_ignores_the_alpha_byte_of_a_colour_source() {
+fn the_background_key_compares_the_whole_word_of_an_alpha_source() {
     let mut gdi = GdiManager::new();
     let image = [0xff00_0000 | FACE, GREEN];
     let section = gdi.create_dib_section(header(INFO_HEADER_BYTES, 2, 1, BI_RGB), DIB_RGB_COLORS, &[], [0; 3]).unwrap();
@@ -102,6 +102,10 @@ fn the_background_key_ignores_the_alpha_byte_of_a_colour_source() {
     let mask_dc = gdi.create_dc(64, 64).unwrap();
     gdi.select_bitmap(mask_dc, mask).unwrap();
     gdi.bit_blt(mask_dc, 0, 0, 2, 1, src, 0, 0, SRCCOPY, colors(), FACE).unwrap();
-    // A face-coloured pixel sets its mask bit whatever its alpha byte holds.
-    assert_eq!(gdi.bitmap(mask).unwrap().bits()[0] & 0xc0, 0x80);
+    // The key carries a zero alpha byte, so a face-coloured pixel with alpha
+    // clears its mask bit: a masked add keeps an alpha image's colours.
+    assert_eq!(gdi.bitmap(mask).unwrap().bits()[0] & 0xc0, 0x00);
+    gdi.blit_pixels(src, 0, 0, 2, 1, 2, &[FACE, GREEN]).unwrap();
+    gdi.bit_blt(mask_dc, 0, 0, 2, 1, src, 0, 0, SRCCOPY, colors(), FACE).unwrap();
+    assert_eq!(gdi.bitmap(mask).unwrap().bits()[0] & 0xc0, 0x80, "an opaque-word face pixel still keys");
 }

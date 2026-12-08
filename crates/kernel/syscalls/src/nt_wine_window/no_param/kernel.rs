@@ -25,7 +25,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     Some(match code {
         Code::GetDesktopWindow => builtin_classes::kernel::get_desktop_window(),
         Code::GetDialogBaseUnits => {
-            let Some((width, height)) = crate::nt_gdi::dialog_base_units() else { return Some(STATUS_INVALID_PARAMETER); };
+            let Some((width, height)) = crate::nt_native_gdi::dialog_char_size() else { return Some(0); };
             dialog_base_units(width, height, drm::primary_system_dpi() as i32)
         }
         Code::GetLastInputTime => u64::from(crate::nt_window::last_input_time()),

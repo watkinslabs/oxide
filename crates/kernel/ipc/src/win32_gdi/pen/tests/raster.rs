@@ -10,8 +10,8 @@ fn line_commits_position_only_on_success_and_rop_truth_tables_are_exact(){
     g.pen_line_to(dc,(4,0),None).unwrap();assert_eq!(&g.pixels(dc).unwrap()[..5],&[0x123456,0x123456,0x123456,0x123456,0]);
     assert_eq!(g.text_state(dc).unwrap().attributes.current_position,(4,0));
     let wide=g.create_pen(0,3,0).unwrap();g.select_pen(dc,wide).unwrap();
-    let before=g.pixels(dc).unwrap().to_vec();assert!(g.pen_line_to(dc,(0,3),None).is_err());
-    assert_eq!(g.pixels(dc).unwrap(),before);assert_eq!(g.text_state(dc).unwrap().attributes.current_position,(4,0));
+    // A wide pen strokes through its coverage region and commits the position.
+    g.pen_line_to(dc,(0,3),None).unwrap();assert_eq!(g.text_state(dc).unwrap().attributes.current_position,(0,3));
     let p=0x123456;let d=0x654321;
     let expected=[0,!(p|d),!p&d,!p,p&!d,!d,p^d,!(p&d),p&d,!(p^d),d,!p|d,p,p|!d,p|d,RGB];
     for (index,value) in expected.into_iter().enumerate(){assert_eq!(rop2(index as u16+1,p,d),value&RGB);}
@@ -107,4 +107,24 @@ fn translated_point_runs_validate_all_coordinates_before_painting(){
     g.brush_polygon(dc,&[Point{x:0,y:0},Point{x:3,y:0},Point{x:3,y:3},Point{x:0,y:3}],ALTERNATE,Some(state)).unwrap();
     assert_eq!(g.pixels(dc).unwrap()[2*8+3],RGB);
     assert_eq!(g.pixels(dc).unwrap()[0],0);
+}
+
+/// A three-pixel round-capped plain pen strokes a horizontal run three rows
+/// thick, its round caps reaching past both ends, and fills a rectangle's
+/// interior inside the wide outline.
+#[test]
+fn wide_plain_pen_strokes_three_rows_and_frames_rectangles(){
+    let mut g=GdiManager::new();let dc=g.create_dc(16,9).unwrap();
+    let pen=g.create_pen(0,3,0x123456).unwrap();g.select_pen(dc,pen).unwrap();
+    g.set_text_position(dc,(3,4)).unwrap();g.pen_line_to(dc,(10,4),None).unwrap();
+    let px=|g:&GdiManager,x:usize,y:usize|g.pixels(dc).unwrap()[y*16+x];
+    for x in 3..10 {for y in 3..6 {assert_eq!(px(&g,x,y),0x123456,"body ({x},{y})");}}
+    assert_eq!(px(&g,5,2),0);assert_eq!(px(&g,5,6),0);
+    assert_eq!(px(&g,2,4),0x123456,"round cap before the start");assert_eq!(px(&g,11,4),0x123456,"round cap past the end");
+    assert_eq!(px(&g,14,4),0);
+    let frame=g.create_dc(16,10).unwrap();let pen=g.create_pen(0,3,0x123456).unwrap();g.select_pen(frame,pen).unwrap();
+    g.pen_rectangle(frame,Rect{left:2,top:2,right:12,bottom:8},None).unwrap();
+    let at=|g:&GdiManager,x:usize,y:usize|g.pixels(frame).unwrap()[y*16+x];
+    assert_eq!(at(&g,2,4),0x123456,"left edge");assert_eq!(at(&g,7,2),0x123456,"top edge");
+    assert_eq!(at(&g,7,5),RGB,"interior keeps the white stock brush");assert_eq!(at(&g,14,5),0);
 }

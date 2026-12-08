@@ -25,6 +25,14 @@ pub(crate) fn menu_metrics_for_current() -> Option<ipc::win32_gdi::MenuMetrics> 
     realize_face(ipc::win32_gdi::menu_font()?).map(ipc::win32_gdi::MenuMetrics::from_face)
 }
 
+/// Dialog base units at the default density: the character size of the face
+/// a screen device context selects, realized first. # C: O(N_cells), plus one
+/// backend round trip on first use
+/// # Sleeps: yes, on first use; # Ctx: NT syscall work fn, no lock held
+pub(crate) fn dialog_char_size() -> Option<(i32, i32)> {
+    realize_face(ipc::win32_gdi::screen_dc_font()?).map(|cells| cells.char_size())
+}
+
 /// Take one answer into the realized-face table. The face is the one the
 /// request named, so an answer is kept against that face and no other.
 /// # C: O(N_cells)

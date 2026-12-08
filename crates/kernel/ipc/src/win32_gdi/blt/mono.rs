@@ -3,9 +3,11 @@
 //! A monochrome device-dependent bitmap carries no colour table of its own:
 //! read into a colour destination, index 0 takes the destination's text
 //! colour and index 1 its background colour; written from a colour source,
-//! a pixel whose colour channels equal the source's background colour sets
-//! the bit whatever its alpha byte holds, and every other pixel clears it. A monochrome DIB section carries a table and
-//! converts through it like any other indexed image.
+//! a pixel whose whole stored word equals the source's background colour sets
+//! the bit and every other pixel clears it. The background colour carries a
+//! zero alpha byte, so an A8R8G8B8 pixel of that colour with nonzero alpha
+//! clears its bit and keeps its colour through a masked add. A monochrome DIB
+//! section carries a table and converts through it like any other indexed image.
 use alloc::vec::Vec;
 use super::super::{GdiManager, SharedDcColors};
 use super::super::bitmap::pixels;
@@ -46,7 +48,7 @@ impl GdiManager {
         let (width, height, mut raster) = self.dc_pixel_snapshot(src)?;
         if dst_mono && !src_mono {
             let key = source_background & RGB_MASK;
-            for pixel in &mut raster { *pixel = if *pixel & RGB_MASK == key { MONO_SET } else { MONO_CLEAR }; }
+            for pixel in &mut raster { *pixel = if *pixel == key { MONO_SET } else { MONO_CLEAR }; }
         }
         Some((width, height, raster))
     }

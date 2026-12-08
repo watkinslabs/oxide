@@ -1,5 +1,6 @@
 //! Stroke coverage consumes the canonical lease-aware raster target; 31fk§8.
-use super::{GdiManager,GdiError,Pen,PS_NULL,PS_SOLID,PS_INSIDEFRAME,coverage};
+use super::{GdiManager,GdiError,Pen,PS_NULL,PS_SOLID,PS_INSIDEFRAME,coverage,wide};
+use crate::win32_window::{PaintRegion,WindowRect};
 use crate::win32_gdi::{Rect,BrushStyle};
 use crate::win32_gdi::dc_lease::DcRaster;
 const RGB:u32=0xffffff;
@@ -42,8 +43,16 @@ impl GdiManager {
     }
     fn stroke_line(&mut self,dc:u32,state:PenRasterState,start:(i32,i32),end:(i32,i32))->Result<(),GdiError>{
         let pen=self.stroke_pen(dc,state)?;
+        let plan=self.wide_plan(dc,&pen)?;
         let mut target=self.raster_dc(dc)?;
+        if let Some(plan)=plan{return paint_wide(&mut target,&pen,state,plan,&[start,end],false);}
         stroke(&mut target,pen,state,start,end,0)
+    }
+    /// The wide stroke the selected pen draws in this context, if it is wide. # C: O(DCs)
+    fn wide_plan(&self,dc:u32,pen:&Pen)->Result<Option<wide::WideStroke>,GdiError>{
+        if pen.style==PS_NULL{return Ok(None);}
+        let attr=self.dc_attr(dc)?;
+        Ok(wide::plan(pen,wide::device_width(&attr,pen.width),attr.page.miter_limit))
     }
     /// Add a stroked run's reach, clipped to the visible raster, to the DC's
     /// accumulated bounds. # C: O(DCs + pens + N_points)
@@ -63,6 +72,7 @@ impl GdiManager {
         if self.path_recording(dc)? {self.path_rectangle(dc,rect.left,rect.top,rect.right,rect.bottom)?;return Ok(());}
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
         let pen=self.stroke_pen(dc,state)?;
+        let plan=self.wide_plan(dc,&pen)?;
         let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         let brush=self.brush_style(dc_state.brush.unwrap_or(self.stock_object(0).ok_or(GdiError::NoSuchObject)?.handle),state.brush_color)?;
         let (left,top)=state.device_point((rect.left,rect.top))?;
@@ -72,6 +82,7 @@ impl GdiManager {
         let (top,bottom)=(rect.top.min(rect.bottom),rect.top.max(rect.bottom));
         let mut target=self.raster_dc(dc)?;
         if left==right||top==bottom{return Ok(());}
+        if let Some(plan)=plan{return wide_rectangle(&mut target,&pen,state,plan,brush,Rect{left,top,right,bottom});}
         let (right,bottom)=(right-1,bottom-1);
         let points=if state.clockwise{[(right,bottom),(left,bottom),(left,top),(right,top)]}
             else{[(right,top),(left,top),(left,bottom),(right,bottom)]};
@@ -96,8 +107,15 @@ impl GdiManager {
         if points.len()<2 {return Ok(());}
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
         let pen=self.stroke_pen(dc,state)?;
+        let plan=self.wide_plan(dc,&pen)?;
         let mut target=self.raster_dc(dc)?;
         for point in points {state.device_point(*point)?;}
+        if let Some(plan)=plan{
+            let mut device=alloc::vec::Vec::new();
+            device.try_reserve_exact(points.len()).map_err(|_|GdiError::HandleLimit)?;
+            for point in points {device.push(state.device_point(*point)?);}
+            return paint_wide(&mut target,&pen,state,plan,&device,close);
+        }
         let segments=if close{points.len()}else{points.len()-1};
         let mut phase=0;
         for index in 0..segments {
@@ -130,9 +148,41 @@ impl GdiManager {
         if !(1..=16).contains(&state.rop)||state.pen_color>RGB||state.brush_color>RGB||state.background>RGB{return Err(GdiError::InvalidDimensions);}
         let dc=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         dc.ensure_active()?;
-        let pen=self.pen_description(dc.pen,state.pen_color)?;
-        if pen.style!=PS_NULL&&pen.width>1{return Err(GdiError::InvalidDimensions);}
-        Ok(pen)
+        self.pen_description(dc.pen,state.pen_color)
+    }
+}
+/// Paint one wide stroke's coverage once with the pen colour. # C: O(N_points * region rectangles + area)
+fn paint_wide(target:&mut DcRaster<'_>,pen:&Pen,state:PenRasterState,plan:wide::WideStroke,points:&[(i32,i32)],close:bool)->Result<(),GdiError>{
+    let region=wide::wide_lines(plan,points,close,window_rect(target.bounds()))?;
+    paint_region(target,&region,state,pen.color);Ok(())
+}
+/// A wide-pen rectangle: an inside-frame pen shrinks the frame to keep its
+/// stroke within the bounds, the brush fills the frame's interior the outline
+/// does not cover, and the outline is painted over it. # C: O(region rectangles + area)
+fn wide_rectangle(target:&mut DcRaster<'_>,pen:&Pen,state:PenRasterState,plan:wide::WideStroke,brush:BrushStyle,rect:Rect)->Result<(),GdiError>{
+    let width=plan.width;
+    let mut rect=rect;
+    if pen.style==PS_INSIDEFRAME{rect.left+=width/2;rect.top+=width/2;rect.right-=(width-1)/2;rect.bottom-=(width-1)/2;}
+    let (right,bottom)=(rect.right-1,rect.bottom-1);
+    let points=if state.clockwise{[(right,bottom),(rect.left,bottom),(rect.left,rect.top),(right,rect.top)]}
+        else{[(right,rect.top),(rect.left,rect.top),(rect.left,bottom),(right,bottom)]};
+    let outline=wide::wide_lines(plan,&points,true,window_rect(target.bounds()))?;
+    if let BrushStyle::Solid(color)=brush{
+        if rect.left<right&&rect.top<bottom{
+            let mut interior=PaintRegion::from_rect(WindowRect{left:rect.left,top:rect.top,right,bottom}).map_err(|_|GdiError::HandleLimit)?;
+            interior.subtract(&outline).map_err(|_|GdiError::HandleLimit)?;
+            paint_region(target,&interior,state,color);
+        }
+    }
+    paint_region(target,&outline,state,pen.color);Ok(())
+}
+fn window_rect(rect:Rect)->WindowRect{WindowRect{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}}
+fn paint_region(target:&mut DcRaster<'_>,region:&PaintRegion,state:PenRasterState,color:u32){
+    let clip=target.bounds();
+    for rect in region.rects(){
+        for y in rect.top.max(clip.top)..rect.bottom.min(clip.bottom){
+            for x in rect.left.max(clip.left)..rect.right.min(clip.right){target.update(x,y,|old|rop2(state.rop,color,old));}
+        }
     }
 }
 fn stroke(target:&mut DcRaster<'_>,pen:Pen,state:PenRasterState,start:(i32,i32),end:(i32,i32),phase:u64)->Result<(),GdiError>{
