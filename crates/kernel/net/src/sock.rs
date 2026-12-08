@@ -156,6 +156,8 @@ mod shutdown_tests;
 mod types_tests;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod udp_refused_tests;
 
 pub use globals::*;
 pub use types::*;

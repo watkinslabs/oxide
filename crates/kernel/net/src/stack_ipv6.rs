@@ -5,6 +5,7 @@
 // - control.rs: canonical IPv6 address/route events and expiry.
 // - udp.rs:   IPv6 UDP bind/queue/send/recv operations.
 // - rx.rs:    IPv6 receive path and protocol demux (ICMPv6/TCP/UDP/NDP).
+// - icmp_error.rs: the ICMPv6 error sender (source, route, emit).
 // - tx.rs:    IPv6 L4 transmit helpers and fragmentation/MTU helpers.
 // - ra.rs:    router-advertisement route and SLAAC transactions.
 // - raw.rs:   raw IPv6 routing, extension headers, and fragmentation.
@@ -17,6 +18,7 @@ mod control;
 mod udp;
 mod rx;
 mod rx_udp;
+mod icmp_error;
 mod tx;
 mod ra;
 mod raw;

@@ -36,8 +36,18 @@ impl NetStack {
         }).unwrap_or((dst, udp.dst_port));
         let endpoints = self.udp6_demux_in(net_ns, src, udp.src_port, demux_dst, demux_port, iface,
             datagram_body);
+        // No unicast owner: a zero checksum is a checksum error, anything
+        // else is answered with port unreachable quoting the whole datagram.
         if endpoints.is_empty() && !dst.is_multicast() {
-            crate::mib6::bump_udp(net_ns, crate::mib6::Udp6Mib::NoPorts);
+            if udp.checksum == 0 {
+                crate::mib6::bump_udp(net_ns, crate::mib6::Udp6Mib::InCsumErrors);
+                crate::mib6::bump_udp(net_ns, crate::mib6::Udp6Mib::InErrors);
+            } else {
+                crate::mib6::bump_udp(net_ns, crate::mib6::Udp6Mib::NoPorts);
+                self.send_ipv6_error(net_ns, iface, crate::icmpv6_error::ICMPV6_TYPE_DEST_UNREACH,
+                    crate::icmpv6_error::ICMPV6_PORT_UNREACH, 0, packet);
+            }
+            return;
         }
         let gro_offered = crate::udp_gro::device_offers_gro(
             self.ifaces.lookup_in_ns(iface, net_ns).map_or(0, |dev| dev.hardware_type()));
