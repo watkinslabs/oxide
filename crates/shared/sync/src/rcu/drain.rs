@@ -3,7 +3,10 @@ use super::batch::{self, Batch, CoreEnv};
 
 /// Advance the grace-period state machine one step (caller holds STATE).
 /// Completes an in-flight period only after every online CPU quiesces, then
-/// opens another when callbacks or a synchronous waiter require one.
+/// opens another only when a future period is needed: a waiting callback
+/// whose target is past the completed sequence, unsorted published
+/// callbacks, or a synchronous waiter's request. Callbacks whose period has
+/// already elapsed need invocation, not another period.
 fn advance_locked(st: &mut DrainState) -> bool {
     let mask = online();
     let mut advanced = false;
@@ -14,13 +17,15 @@ fn advance_locked(st: &mut DrainState) -> bool {
             advanced = true;
         }
     }
-    if !st.active && (!st.waiting.is_empty() || incoming_queued()
-        || GP_SEQ.load(Ordering::Acquire) < GP_REQUESTED.load(Ordering::Acquire)) {
+    let seq = GP_SEQ.load(Ordering::Acquire);
+    if !st.active && (st.waiting.iter().any(|(target, _)| *target > seq) || incoming_queued()
+        || seq < GP_REQUESTED.load(Ordering::Acquire)) {
         for c in 0..MAX_CPUS {
             st.snap[c] = CPU_QS[c].0.load(Ordering::Acquire);
         }
         st.active = true;
     }
+    GP_ACTIVE.store(st.active, Ordering::Release);
     advanced
 }
 
