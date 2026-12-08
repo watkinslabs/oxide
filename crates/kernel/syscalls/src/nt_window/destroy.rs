@@ -96,6 +96,11 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     // it; the parent's procedure may destroy it first.
     parent_notify::notify_for_current(window, Lifetime::Destroy);
     if owned_by_caller(window).is_none() { return STATUS_SUCCESS; }
+    // A visible window is hidden before anything is destroyed: a child as
+    // ShowWindow hides it, anything else by a hiding position change. Either
+    // may run procedures that destroy it first.
+    hide(window);
+    if owned_by_caller(window).is_none() { return STATUS_SUCCESS; }
     match reserve(window) {
         Ok(true) => {}
         Ok(false) => return STATUS_SUCCESS,
@@ -113,6 +118,18 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     }
     finish(window);
     STATUS_SUCCESS
+}
+
+/// Hide a visible window as its destruction begins. # Sleeps: yes
+fn hide(window: WindowId) {
+    use ipc::win32_window::destroy_hide::{destroy_hide, DestroyHide};
+    let Some(style) = super::access::with_state(|state| state.get(window).map(|record| record.style)).flatten() else { return; };
+    let hwnd = u64::from(window.raw());
+    match destroy_hide(style) {
+        DestroyHide::None => {}
+        DestroyHide::Show(command) => { let _ = super::show_window::show_for_current(hwnd, command); }
+        DestroyHide::Position(flags) => { let _ = crate::nt_wine_window::position::set(&[hwnd, 0, 0, 0, 0, 0, u64::from(flags)]); }
+    }
 }
 
 /// Destroy a window whose creation failed: no `WM_DESTROY`, only

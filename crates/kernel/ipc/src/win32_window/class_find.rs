@@ -29,6 +29,12 @@ pub const fn registration_is_local(style: u32, builtin: bool) -> bool {
     !builtin && style & CS_GLOBALCLASS == 0
 }
 
+/// Whether a registration naming `module` may proceed: only a builtin
+/// registration may name the window-manager module. # C: O(1)
+pub const fn module_may_register(builtin: bool, module: u64, user_module: Option<u64>) -> bool {
+    match user_module { Some(user) if !builtin => module != user, _ => true }
+}
+
 /// Whether an extra-byte request is one a registration may make. # C: O(1)
 pub const fn extra_size_admitted(size: i32) -> bool { size >= 0 && size <= MAX_CLASS_EXTRA }
 

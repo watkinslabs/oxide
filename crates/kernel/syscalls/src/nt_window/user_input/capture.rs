@@ -11,21 +11,32 @@ fn optional_window(hwnd: u64) -> Option<Option<WindowId>> {
 }
 
 /// # C: O(N_nt_processes + N_windows + N_queues)
+/// # Sleeps: yes (WM_CAPTURECHANGED to the previous window)
 pub(crate) fn set_capture_for_current(hwnd: u64, flags: u32) -> Option<u64> {
     let window = optional_window(hwnd)?;
-    let tid = current_tid()?;
-    let answer = with_state_mut(|state| state.set_capture_window(tid, window, flags).ok())?
-        .map(|previous| previous.map_or(0, |id| id.raw() as u64));
+    let previous = change_capture_for_current(window, flags)?;
+    let answer = Some(previous.map_or(0, |id| id.raw() as u64));
     super::super::position::dropdown_trace::capture(hwnd, answer);
     answer
 }
 
-/// # C: O(N_nt_processes + N_windows + N_queues)
+/// # C: O(N_nt_processes + N_windows); # Sleeps: yes
 pub(crate) fn release_capture_for_current() -> bool {
-    let Some(tid) = current_tid() else { return false; };
-    let done = with_state_mut(|state| state.set_capture_window(tid, None, 0).is_ok()).unwrap_or(false);
+    let done = change_capture_for_current(None, 0).is_some();
     super::super::position::dropdown_trace::release_capture(done);
     done
+}
+
+/// Install or clear the calling thread's capture, then send WM_CAPTURECHANGED
+/// to the window that held it, outside the state. `None` when refused.
+/// # C: O(N_nt_processes + N_windows) plus the procedure; # Sleeps: yes
+pub(crate) fn change_capture_for_current(window: Option<WindowId>, flags: u32) -> Option<Option<WindowId>> {
+    let tid = current_tid()?;
+    let previous = with_state_mut(|state| state.set_capture_window(tid, window, flags).ok())??;
+    if let Some((old, lparam)) = ipc::win32_window::capture_changed(previous, window) {
+        let _ = crate::nt_window::send::send_for_current(u64::from(old.raw()), ipc::win32_window::WM_CAPTURECHANGED, 0, lparam as u64);
+    }
+    Some(previous)
 }
 
 /// # C: O(N_nt_processes)

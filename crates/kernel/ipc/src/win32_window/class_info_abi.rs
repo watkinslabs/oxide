@@ -17,17 +17,28 @@ pub const MENU_NAME: usize = 56;
 pub const CLASS_NAME: usize = 64;
 pub const ICON_SM: usize = 72;
 
+/// First byte the class-information query writes: `cbSize` stays whatever
+/// the caller put there, valid or not.
+pub const REPLY_START: usize = STYLE;
+
+/// `hInstance` the query reports for a lookup made by `instance`: a lookup
+/// on behalf of the window-manager module itself (what a zero instance
+/// becomes) reports zero. # C: O(1)
+pub const fn reply_instance(instance: u64, user_module: Option<u64>) -> u64 {
+    match user_module { Some(module) if module == instance => 0, _ => instance }
+}
+
 /// What one class-information reply reports beyond the class's own record.
 pub struct ClassInfoReply { pub wndproc: u64, pub cb_wnd_extra: u32, pub instance: u64, pub class_name: u64 }
 
-/// Encode one registered class as `WNDCLASSEXW`. Window creation loads the
+/// Encode one registered class as `WNDCLASSEXW` from `REPLY_START` on; the
+/// `cbSize` word is left zero and never copied out. Window creation loads the
 /// class's menu from `lpszMenuName`, so a class registered with a menu name
 /// and reported without one leaves every window of that class with no menu
 /// bar. # C: O(1)
 pub fn encode(class: &ClassDescription, reply: &ClassInfoReply) -> [u8; BYTES] {
     let mut bytes = [0u8; BYTES];
     let mut field = |offset: usize, value: &[u8]| bytes[offset..offset + value.len()].copy_from_slice(value);
-    field(SIZE, &(BYTES as u32).to_le_bytes());
     field(STYLE, &class.style.to_le_bytes());
     field(WNDPROC, &reply.wndproc.to_le_bytes());
     field(CLS_EXTRA, &(class.cb_cls_extra as u32).to_le_bytes());

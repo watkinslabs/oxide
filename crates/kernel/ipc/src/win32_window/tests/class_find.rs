@@ -165,3 +165,15 @@ fn a_class_name_is_found_in_the_user_atom_table_without_adding_it() {
     atoms.release_class_atom(atom);
     assert_eq!(atoms.find(&NAME), None, "find took no reference");
 }
+
+/// No application class may be registered for the window-manager module;
+/// its own builtin registrations may, and before that module is known every
+/// registration may.
+#[test]
+fn only_a_builtin_registration_may_name_the_window_manager_module() {
+    const USER: u64 = 0x1_8000_0000;
+    assert!(!module_may_register(false, USER, Some(USER)));
+    assert!(module_may_register(true, USER, Some(USER)));
+    assert!(module_may_register(false, 0x1_4000_0000, Some(USER)));
+    assert!(module_may_register(false, USER, None));
+}

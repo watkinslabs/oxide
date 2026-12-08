@@ -79,7 +79,7 @@ impl WindowManager {
         let wndproc = self.alloc_winproc(desc.wndproc, !desc.unicode);
         let class = WindowClass { name: owned_name, wndproc, atom, name_offset, info_atom, cb_wnd_extra, unicode: desc.unicode,
             style: desc.style, background: desc.background, cursor: desc.cursor, icon: desc.icon, icon_sm: desc.icon_sm,
-            module: desc.module, menu_name: desc.menu_name, extra: class_extra, local };
+            icon_internal: desc.icon_internal, module: desc.module, menu_name: desc.menu_name, extra: class_extra, local };
         // A local class precedes every global one of the same name, so a
         // lookup from its own module reaches it first.
         if local { self.classes.insert(0, class); } else { self.classes.push(class); }
@@ -112,7 +112,7 @@ impl WindowManager {
     pub fn class_description_by_atom(&self, atom: u16) -> Option<ClassDescription> {
         let class = self.classes.iter().find(|class| class.atom == atom)?;
         Some(ClassDescription { atom: class.info_atom, style: class.style, cb_wnd_extra: class.cb_wnd_extra, cb_cls_extra: class.extra.len(),
-            background: class.background, cursor: class.cursor, icon: class.icon, icon_sm: class.icon_sm,
+            background: class.background, cursor: class.cursor, icon: class.icon, icon_sm: class.reported_icon_sm(),
             module: class.module, menu_name: class.menu_name })
     }
     /// Resolve a registered class name from its atom. # C: O(N_classes)

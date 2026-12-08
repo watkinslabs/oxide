@@ -14,6 +14,8 @@ mod compositor_queue;
 mod keyboard;
 #[path = "win32_window/key_target.rs"]
 mod key_target;
+#[path = "win32_window/destroy_hide.rs"]
+pub mod destroy_hide;
 use keyboard::{KeyboardState, QueuedMessage};
 #[path = "win32_window/focus.rs"]
 mod focus;
@@ -129,7 +131,7 @@ pub mod cursor_pos;
 pub use cursor_pos::{clip_within, move_points_from, CursorPos, CURSOR_HISTORY};
 #[path = "win32_window/capture.rs"]
 pub mod capture;
-pub use capture::{CAPTURE_MENU, CAPTURE_MOVESIZE};
+pub use capture::{capture_changed, CAPTURE_MENU, CAPTURE_MOVESIZE, WM_CAPTURECHANGED};
 #[path = "win32_window/hotkey.rs"]
 pub mod hotkey;
 pub use hotkey::{Hotkey, HotkeyError, Hotkeys, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
@@ -432,12 +434,12 @@ pub mod class_info_abi;
 
 #[path = "win32_window/class_find.rs"]
 mod class_find;
-pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted};
+pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted, module_may_register};
 pub use class::{integral_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
 
 #[path = "win32_window/class_types.rs"]
 mod class_types;
-pub use class_types::{ClassDescription, ClassRegistration, WindowClass};
+pub use class_types::{small_icon_source, ClassDescription, ClassRegistration, WindowClass};
 #[path = "win32_window/handle_space.rs"]
 pub mod handle_space;
 #[path = "win32_window/state.rs"]

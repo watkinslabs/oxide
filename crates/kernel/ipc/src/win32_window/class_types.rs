@@ -20,6 +20,10 @@ pub struct WindowClass { pub name: Vec<u16>, pub wndproc: u64, pub unicode: bool
     /// over HTCLIENT with it, and a class registered without one declines.
     pub cursor: u64,
     pub icon: u64, pub icon_sm: u64, pub module: u64,
+    /// Small icon the class derived from `icon` because none was registered:
+    /// the class owns it, reports it wherever `icon_sm` is zero, and the
+    /// caller destroys it when it is replaced or the class goes.
+    pub icon_internal: u64,
     /// The client's own menu-name handle, exactly the value the registration
     /// handed over: an opaque client pointer, or an integer resource id, which
     /// is a value below 0x10000. It is never dereferenced here; window
@@ -40,6 +44,8 @@ pub struct ClassDescription { pub atom: u16, pub style: u32, pub cb_wnd_extra: u
 pub struct ClassRegistration<'a> { pub name: &'a [u16], pub wndproc: u64, pub cb_cls_extra: i32, pub cb_wnd_extra: i32,
     pub unicode: bool, pub style: u32, pub background: u64, pub cursor: u64, pub icon: u64, pub icon_sm: u64, pub module: u64,
     pub menu_name: u64,
+    /// Small icon derived from `icon` when `icon_sm` is zero; zero otherwise.
+    pub icon_internal: u64,
     /// A builtin registration is global whatever its style says.
     pub builtin: bool,
     /// Version-prefix length of `name` and the unprefixed name's atom (zero:
@@ -49,11 +55,21 @@ pub struct ClassRegistration<'a> { pub name: &'a [u16], pub wndproc: u64, pub cb
     /// ("#32770") is its own atom and carries zero here.
     pub atom: u16 }
 
+/// The icon a class's small icon is derived from: its large icon, when no
+/// small one was given. Zero derives nothing. # C: O(1)
+pub const fn small_icon_source(icon: u64, icon_sm: u64) -> u64 { if icon_sm == 0 { icon } else { 0 } }
+
+impl WindowClass {
+    /// The small icon the class reports: the registered one, else the one
+    /// derived from its large icon. # C: O(1)
+    pub const fn reported_icon_sm(&self) -> u64 { if self.icon_sm != 0 { self.icon_sm } else { self.icon_internal } }
+}
+
 impl<'a> ClassRegistration<'a> {
     /// # C: O(1)
     pub const fn new(name: &'a [u16], wndproc: u64) -> Self {
         Self { name, wndproc, cb_cls_extra: 0, cb_wnd_extra: 0, unicode: true, style: 0, background: 0,
-            cursor: 0, icon: 0, icon_sm: 0, module: 0, menu_name: 0,
+            cursor: 0, icon: 0, icon_sm: 0, module: 0, menu_name: 0, icon_internal: 0,
             builtin: false, name_offset: 0, info_atom: 0, atom: 0 }
     }
 }

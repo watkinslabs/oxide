@@ -6,13 +6,16 @@ extern crate alloc;
 /// Register the builtins `which` names from the published W array.
 /// # C: O(builtins) plus bounded usercopy
 pub(crate) fn register_for_current(which: u32, procs_w: u64) -> usize {
+    // The builtin classes belong to the window-manager module, as GCLP_HMODULE
+    // of every builtin window reports.
+    let module = sched::live::current().and_then(|cur| *cur.thread_group.nt_user_module.lock()).unwrap_or(0);
     register_reporting(which,
         &mut |index| procs_w.checked_add(index as u64 * PROC_ENTRY_BYTES).and_then(|address| uaccess::get_user_u64(address).ok()),
         &mut crate::nt_window::shared_oem_cursor_for_current,
         &mut |builtin, wndproc, cursor| {
             let name: alloc::vec::Vec<u16> = builtin.name.encode_utf16().collect();
             crate::nt_window::register_class_desc_for_current(ipc::win32_window::ClassRegistration {
-                cb_wnd_extra: builtin.extra, style: builtin.style, background: builtin.brush, cursor, builtin: true,
+                cb_wnd_extra: builtin.extra, style: builtin.style, background: builtin.brush, cursor, builtin: true, module,
                 ..ipc::win32_window::ClassRegistration::new(&name, wndproc) }).is_ok()
         },
         &mut |name| {

@@ -3,7 +3,6 @@ use crate::win32_window::{MessageFilter, WindowManager};
 
 const OWNER: u64 = 7;
 const OTHER: u64 = 9;
-const WM_CAPTURECHANGED: u32 = 0x0215;
 
 fn manager() -> (WindowManager, crate::win32_window::WindowId, crate::win32_window::WindowId) {
     let mut manager = WindowManager::new();
@@ -18,10 +17,31 @@ fn capture_installs_and_answers_the_previous_window() {
     assert_eq!(manager.set_capture_window(OWNER, Some(first), 0), Ok(None));
     assert_eq!(manager.capture_window(), Some(first));
     assert_eq!(manager.set_capture_window(OWNER, Some(second), 0), Ok(Some(first)));
-    let filter = MessageFilter { hwnd: Some(first), first: 0, last: 0 };
-    let notified = manager.peek_for_thread(OWNER, filter, true).unwrap();
-    assert_eq!(notified.message, WM_CAPTURECHANGED);
-    assert_eq!(notified.lparam, second.raw() as i64);
+    assert_eq!(capture_changed(Some(first), Some(second)), Some((first, second.raw() as i64)));
+}
+
+/// WM_CAPTURECHANGED is sent by the caller, never queued: a menu loop that
+/// takes the capture must have the loser's procedure run (it may end the
+/// menu) before the loop pumps anything.
+#[test]
+fn a_capture_change_queues_nothing() {
+    let (mut manager, first, second) = manager();
+    manager.set_capture_window(OWNER, Some(first), 0).unwrap();
+    manager.set_capture_window(OWNER, Some(second), 0).unwrap();
+    manager.set_capture_window(OWNER, None, 0).unwrap();
+    let filter = MessageFilter { hwnd: None, first: 0, last: 0 };
+    assert!(manager.peek_for_thread(OWNER, filter, true).is_none());
+}
+
+/// Releasing names no new window; with no previous window nothing is sent;
+/// the same window taking the capture again still hears it.
+#[test]
+fn the_notice_names_the_previous_window_and_the_new_one() {
+    let (_, first, _) = manager();
+    assert_eq!(capture_changed(Some(first), None), Some((first, 0)));
+    assert_eq!(capture_changed(None, Some(first)), None);
+    assert_eq!(capture_changed(Some(first), Some(first)), Some((first, first.raw() as i64)));
+    assert_eq!(WM_CAPTURECHANGED, 0x0215);
 }
 
 #[test]

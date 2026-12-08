@@ -156,6 +156,10 @@ pub(crate) fn set_window_icon_for_current(hwnd: u64, kind: u64, icon: u64) -> Op
     Some(previous)
 }
 
+/// The small icon a class derives from its large one; zero derives nothing.
+/// # C: O(1) plus the callback; # Sleeps: yes
+pub(crate) fn derive_small_icon_for_current(icon: u64) -> u64 { if icon == 0 { 0 } else { copy_small_icon(icon) } }
+
 /// The client's CopyImage of one icon at the small-icon size, or 0.
 /// # C: O(1) plus the callback; # Sleeps: yes
 fn copy_small_icon(icon: u64) -> u64 {

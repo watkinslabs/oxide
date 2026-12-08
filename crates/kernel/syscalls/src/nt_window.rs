@@ -342,6 +342,7 @@ pub(crate) fn unregister_class_for_current(name: &[u16], instance: u64) -> Resul
     let class = entries[index].windows.lock().unregister_class_from(name, instance)?;
     drop(entries);
     release_class_atoms(&class);
+    if class.icon_internal != 0 { let _ = user_input::destroy_cursor_for_current(class.icon_internal); }
     Ok(())
 }
 

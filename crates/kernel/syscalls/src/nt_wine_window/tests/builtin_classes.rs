@@ -89,3 +89,25 @@ fn the_desktop_and_message_classes_register_first_and_the_rest_later_once_each()
     assert!(!later.contains(&"Message") && !later.contains(&"#32769") && later.contains(&"Button"));
     assert_eq!(ALL_BUILTINS.count_ones() as usize, BUILTINS.len());
 }
+
+/// A window a builtin control's procedure claimed reports that control's
+/// class as its real class; an identity with no class reports none.
+#[test]
+fn a_window_identity_names_its_real_builtin_class() {
+    use ipc::win32_window::make_fnid;
+    assert_eq!(real_class_name(make_fnid(PROC_BUTTON as u16)), Some("Button"));
+    assert_eq!(real_class_name(make_fnid(PROC_MDICLIENT as u16)), Some("MDIClient"));
+    assert_eq!(real_class_name(make_fnid(PROC_DIALOG as u16)), Some("#32770"));
+    assert_eq!(real_class_name(make_fnid(4)), None, "the default procedure has no class");
+    assert_eq!(real_class_name(0), None);
+    assert_eq!(real_class_name(PROC_BUTTON as u16), None, "an identity without its valid bit");
+}
+
+/// A class-name buffer must hold one unit beside its terminator.
+#[test]
+fn a_class_name_buffer_of_one_unit_or_less_is_insufficient() {
+    assert_eq!(class_name_capacity(0), None);
+    assert_eq!(class_name_capacity(2), None);
+    assert_eq!(class_name_capacity(4), Some(1));
+    assert_eq!(class_name_capacity(512), Some(255));
+}
