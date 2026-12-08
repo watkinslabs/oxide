@@ -393,8 +393,12 @@ impl NsNet {
     }
 }
 
-pub(super) static NET_NS: Spinlock<BTreeMap<u64, Arc<NsNet>>, SockLockClass> =
-    Spinlock::new(BTreeMap::new());
+/// Per-namespace state map. NET_RX resolves namespace state through it
+/// (`sysctl::value_in` from TCP receive), so every holder excludes local bottom
+/// halves: a receive softirq interrupting a process-context holder on the same
+/// CPU would otherwise spin on this lock forever.
+pub(super) static NET_NS: crate::sock::SockBhLock<BTreeMap<u64, Arc<NsNet>>> =
+    crate::sock::SockBhLock::new(BTreeMap::new());
 
 /// Materialize canonical state from a retained namespace owner. # C: O(log N)
 pub fn materialize_state(namespace: &NetworkNamespaceRef) -> NsNetRef {

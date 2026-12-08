@@ -3,11 +3,16 @@
 // Module manifest:
 //   stubs    — per-vector entry stubs + the regular/paranoid common paths.
 //   paranoid — which vectors take the paranoid entry and their IST slots.
+//   nmi_bt   — debug-watchdog NMI backtrace: registers + kernel frame chain.
 // This file is the manifest and public dispatch surface for x86_64
 // exception handling.
 
 pub mod paranoid;
 mod stubs;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel", feature = "debug-watchdog"))]
+mod nmi_bt;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel", feature = "debug-watchdog"))]
+use nmi_bt::nmi_backtrace;
 #[path = "fault_labels.rs"]
 mod labels;
 
@@ -134,53 +139,6 @@ fn dispatch(regs: &mut PtRegs, cr2: u64) -> bool {
     // SAFETY: non-null by initialisation; written only by `install_fault_handler` with valid `FaultHandler` values.
     let handler = unsafe { core::mem::transmute::<*mut (), FaultHandler>(p) };
     handler(regs, cr2)
-}
-
-/// NMI backtrace: dump this CPU's id + RIP/RSP/RFLAGS + GPRs. Called from
-/// the vector-2 path on a backtrace poke; stored only, the tick prints it (the
-/// UART lock may be held here). hal-x86_64 can't read the sched task (cycle),
-/// so the cross-CPU detector prints the task; this adds the exact RIP.
-/// # C: O(1)
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel", feature = "debug-watchdog"))]
-fn nmi_backtrace(f: &PtRegs) {
-    use hal::CpuOps; klog::printk_nmi_enter();
-    klog::write_primary_raw(b"[NMI-BT] cpu=");
-    klog::write_primary_hex_u64(crate::X86CpuOps::current_cpu() as u64);
-    klog::write_primary_raw(b" rip=");
-    klog::write_primary_hex_u64(f.rip);
-    klog::write_primary_raw(b" rsp=");
-    klog::write_primary_hex_u64(f.rsp);
-    klog::write_primary_raw(b" rflags=");
-    klog::write_primary_hex_u64(f.rflags);
-    klog::write_primary_raw(b" cs=");
-    klog::write_primary_hex_u64(f.cs);
-    klog::write_primary_raw(b"\n[NMI-BT] rbp="); klog::write_primary_hex_u64(f.rbp);
-    klog::write_primary_raw(b" rbx=");           klog::write_primary_hex_u64(f.rbx);
-    klog::write_primary_raw(b" r12=");           klog::write_primary_hex_u64(f.r12);
-    klog::write_primary_raw(b" r13=");           klog::write_primary_hex_u64(f.r13);
-    klog::write_primary_raw(b" r14=");           klog::write_primary_hex_u64(f.r14);
-    klog::write_primary_raw(b" r15=");           klog::write_primary_hex_u64(f.r15);
-    // When the poke lands with the CPU already in the kernel, the interrupted
-    // RIP only ever names the syscall entry path — true of any task that is
-    // spinning on a syscall, which is exactly the case worth diagnosing. The
-    // frame the entry saved is this CPU's, at a fixed offset below its armed
-    // syscall stack top, and it carries the USER instruction pointer: the
-    // address of the `syscall` in the loop, which is what names the caller.
-    if !f.from_user() {
-        let regs = crate::current_pt_regs();
-        if !regs.is_null() {
-            // SAFETY: nmi_backtrace runs on the CPU whose per-CPU syscall
-            // stack top this frame is derived from, and the interrupted task
-            // owns that stack until it returns to user mode.
-            let u = unsafe { &*regs };
-            if u.from_user() {
-                klog::write_primary_raw(b"\n[NMI-BT] user rip="); klog::write_primary_hex_u64(u.rip);
-                klog::write_primary_raw(b" rsp=");                klog::write_primary_hex_u64(u.rsp);
-                klog::write_primary_raw(b" nr=");                 klog::write_primary_hex_u64(u.rax);
-            }
-        }
-    }
-    klog::write_primary_raw(b"\n"); klog::printk_nmi_exit();
 }
 
 /// Snapshot the page-fault linear address while entry still masks IRQs.
