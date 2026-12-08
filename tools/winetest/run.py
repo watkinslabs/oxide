@@ -62,6 +62,11 @@ MEM = ENV.get("WINETEST_MEM", "6G")
 SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
 BOOT_TIMEOUT = int(ENV.get("WINETEST_BOOT_TIMEOUT", "900"))
 SHUTDOWN_TIMEOUT = 60
+# Debug-shell command run after the units and before system_powerdown, its
+# output kept in uart.log: guest state the shutdown depends on.
+PRE_POWERDOWN = ENV.get("WINETEST_PRE_POWERDOWN", "")
+PRE_POWERDOWN_TIMEOUT = 60.0
+PRE_POWERDOWN_DONE = b"PRE-POWERDOWN-DONE"
 MINGW_CC = ENV.get("WINETEST_MINGW_CC", "x86_64-w64-mingw32-gcc")
 TAG = "winetest"
 PROMPT = b"sh-5.2#"
@@ -318,6 +323,22 @@ def drain_after_fault(read, now=time.monotonic, quiet=FAULT_DRAIN_QUIET, cap=FAU
             last = now()
 
 
+def pre_powerdown(read, send, buf, cmd, now=time.monotonic, timeout=PRE_POWERDOWN_TIMEOUT):
+    """Run `cmd` in the debug shell and read until its end marker or the
+    timeout. The marker is split in the sent line so the echo never matches."""
+    if not cmd:
+        return False
+    start = len(buf)
+    half = len(PRE_POWERDOWN_DONE) // 2
+    send(cmd.encode() + b"; echo " + PRE_POWERDOWN_DONE[:half] + b"''" + PRE_POWERDOWN_DONE[half:])
+    t0 = now()
+    while PRE_POWERDOWN_DONE not in buf[start:]:
+        if now() - t0 > timeout:
+            return False
+        read()
+    return True
+
+
 def drive(qemu, uart_p, uart_log, share):
     """Boot to the debug shell, run the guest runner, and return the serial
     reader so the caller keeps logging through shutdown."""
@@ -392,6 +413,8 @@ def drive(qemu, uart_p, uart_log, share):
             log(f"progress {n}/{units}")
         last = n
     log("runner done")
+    if PRE_POWERDOWN:
+        log(f"pre-powerdown: {'done' if pre_powerdown(read, send, buf, PRE_POWERDOWN) else 'timed out'}")
     return read
 
 
