@@ -15,6 +15,17 @@ pub const PS_ALTERNATE: u32 = 8;
 /// Inside-frame line style; geometric pens only.
 pub const PS_INSIDEFRAME: u32 = 6;
 
+/// End cap style bits of a geometric pen: round, square or flat.
+pub const PS_ENDCAP_MASK: u32 = 0x0000_0f00;
+pub const PS_ENDCAP_ROUND: u32 = 0x0000_0000;
+pub const PS_ENDCAP_SQUARE: u32 = 0x0000_0100;
+pub const PS_ENDCAP_FLAT: u32 = 0x0000_0200;
+/// Join style bits of a geometric pen: round, bevel or mitre.
+pub const PS_JOIN_MASK: u32 = 0x0000_f000;
+pub const PS_JOIN_ROUND: u32 = 0x0000_0000;
+pub const PS_JOIN_BEVEL: u32 = 0x0000_1000;
+pub const PS_JOIN_MITER: u32 = 0x0000_2000;
+
 /// Solid brush fill.
 pub const BS_SOLID: u32 = 0;
 /// No brush fill at all.

@@ -98,7 +98,7 @@ impl FaceCells {
         for unit in (b'a'..=b'z').chain(b'A'..=b'Z') { sample += i64::from(self.advance(u16::from(unit))); }
         let pixels = (sample + i64::from(CELL_SCALE) - 1) / i64::from(CELL_SCALE);
         let width = (i32::try_from(pixels).unwrap_or(i32::MAX) / SAMPLE_DIVISOR + 1) / 2;
-        (width.max(1), self.metrics.height)
+        (width, self.metrics.height)
     }
 }
 

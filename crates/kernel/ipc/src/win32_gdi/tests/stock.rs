@@ -114,3 +114,17 @@ fn default_bitmap_is_the_stock_slot_after_the_last_public_index_and_is_projected
     assert_eq!(owner.delete_object(DEFAULT_BITMAP_HANDLE), Ok(()));
     assert!(owner.contains_object(DEFAULT_BITMAP_HANDLE));
 }
+
+#[test]
+fn dialog_base_units_come_from_the_realized_face_a_fresh_dc_selects() {
+    let mut owner = GdiManager::new();
+    let dc = owner.create_dc(8, 8).unwrap();
+    // The screen DC face is the stock system font a fresh DC selects.
+    let font = screen_dc_font().unwrap();
+    assert_eq!(Some(font), owner.selected_font(dc).ok());
+    assert_eq!((font.height, font.width, font.weight), (16, 7, 700));
+    // Its realization, not a constant, answers the pair: a 7-pixel face with a
+    // 15-row cell is 7x15, never the old fixed 8x16.
+    super::super::publish_realized_face(font, super::super::FaceCells::uniform(7, 15, 12));
+    assert_eq!(super::super::realized_face(font).map(|cells| cells.char_size()), Some((7, 15)));
+}

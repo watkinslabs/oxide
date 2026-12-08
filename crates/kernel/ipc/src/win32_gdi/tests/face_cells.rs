@@ -98,3 +98,9 @@ fn an_answer_no_face_could_give_is_refused() {
     assert_eq!(cells_from_answer(&answer(15, 12, 3, 7, 6)), None, "the widest advance is not narrower than the mean");
     assert_eq!(cells_from_answer(&answer(15, 12, 3, 7, 11)[..CELL_ANSWER_BYTES - 2]), None);
 }
+
+#[test]
+fn a_letter_sample_under_one_pixel_per_pair_quotes_zero_width() {
+    // (52 * 0 / 26 + 1) / 2 = 0: the sample's quotient stands, unclamped.
+    assert_eq!(FaceCells::uniform(0, 10, 8).char_size(), (0, 10));
+}

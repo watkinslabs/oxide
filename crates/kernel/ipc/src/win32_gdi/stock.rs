@@ -77,6 +77,12 @@ pub fn stock_by_handle(handle: u32) -> Option<StockObject> {
     stock_object(index).filter(|object| object.handle == handle)
 }
 
+/// The face a fresh screen device context selects: the stock system font. Its
+/// realized character size is the dialog base unit pair. # C: O(1)
+pub fn screen_dc_font() -> Option<Font> {
+    match stock_by_handle(DEFAULT_DC_FONT_HANDLE)?.description { StockDescription::Font(font) => Some(font.logical), _ => None }
+}
+
 impl GdiManager {
     /// Immutable stock lookup shares this owner without allocating a second object table. # C: O(1)
     pub fn stock_object(&self, index: u32) -> Option<StockObject> { stock_object(index) }

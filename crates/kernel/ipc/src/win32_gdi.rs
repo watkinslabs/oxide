@@ -106,7 +106,7 @@ pub use projection::{ObjectQuery, OBJECT_QUERY_BYTES};
 #[cfg(test)]
 #[path = "win32_gdi/tests/font_lifetime.rs"]
 mod font_lifetime_tests;
-pub use stock::{stock_object, stock_by_handle, StockDescription, StockObject, StockFont, StockBrush, StockPen, StockStyle, DEFAULT_DC_FONT_HANDLE, DEFAULT_PALETTE, DEFAULT_PALETTE_HANDLE, DEFAULT_BITMAP, DEFAULT_BITMAP_HANDLE};
+pub use stock::{stock_object, stock_by_handle, screen_dc_font, StockDescription, StockObject, StockFont, StockBrush, StockPen, StockStyle, DEFAULT_DC_FONT_HANDLE, DEFAULT_PALETTE, DEFAULT_PALETTE_HANDLE, DEFAULT_BITMAP, DEFAULT_BITMAP_HANDLE};
 pub use brush::{Brush, BrushStyle, SharedDcColors, TYPE_BRUSH, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE, LogBrush, LOGBRUSH_BYTES};
 #[path = "win32_gdi/pen.rs"]
 mod pen;
@@ -116,8 +116,6 @@ pub use pen::{Pen, PenRasterState, DashPattern, TYPE_PEN, DEFAULT_DC_PEN_HANDLE,
 pub use handles::{FIRST_DYNAMIC_SLOT, HANDLE_TYPE_MASK, SLOT_LIMIT, SLOT_MASK, TYPE_DC, TYPE_ENHMETADC, TYPE_FONT, TYPE_MEMDC};
 pub use text_state::{TextAttribute, TextAttributes, TextState};
 
-const DEFAULT_HEIGHT: i32 = 16;
-const DEFAULT_WIDTH: i32 = 8;
 const MAX_SURFACE_PIXELS: usize = 16 * 1024 * 1024;
 /// Every device-context surface word is one 32-bit XRGB pixel, so that is the
 /// colour depth a Win32 client reads back from any device context here.
@@ -224,9 +222,6 @@ impl GdiManager {
         if self.palettes.iter().any(|(candidate, _)| *candidate == handle) { return self.delete_palette(handle); }
         Err(GdiError::NoSuchObject)
     }
-
-    /// Return the stock dialog base units used by the native GUI owner. # C: O(1)
-    pub fn dialog_base_units(&self) -> (i32, i32) { (DEFAULT_WIDTH, DEFAULT_HEIGHT) }
 
     /// Fill a clipped device-context rectangle with one XRGB color. # C: O(width*height)
     pub fn fill_rect(&mut self, dc: u32, rect: Rect, color: u32) -> Result<(), GdiError> {

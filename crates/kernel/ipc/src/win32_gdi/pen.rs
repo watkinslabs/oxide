@@ -1,4 +1,6 @@
-//! Canonical pen metadata and selection lifetime; 31fk§8.
+//! Canonical pen metadata and selection lifetime; 31fk§8. Children: coverage
+//! (thin line steps), raster (stroke dispatch), wide (wide-pen coverage regions),
+//! ext (extended pen admission and style bits), bounds, logical (object records).
 use super::{GdiManager,GdiError};
 use super::stock::{stock_object,StockDescription,StockStyle};
 pub const TYPE_PEN:u32=0x300000;
@@ -16,6 +18,8 @@ mod ext;
 mod bounds;
 #[path="pen/logical.rs"]
 mod logical;
+#[path="pen/wide.rs"]
+mod wide;
 pub use logical::{PenLog, TYPE_EXTPEN, LOGPEN_BYTES, EXTLOGPEN_BYTES};
 pub use ext::{admit_ext_pen, ExtPenRequest, PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, MAX_STYLE_ENTRIES};
 pub use raster::PenRasterState;
