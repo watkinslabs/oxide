@@ -2,7 +2,8 @@
 //
 // This is a manifest. The shared boot cmdline, shared path/QEMU helpers, the
 // sound devices' host audio backend, the virtio-gpu device/display plan,
-// root-disk attachment + vCPU defaults (`root_media`),
+// root-disk attachment + vCPU defaults (`root_media`), the x86 `-cpu` policy
+// (`x86_64/x86_cpu`, also served as `xtask qemu-cpu`),
 // serial-log placement, command dispatch, aarch64 GRUB booting, and x86_64
 // GRUB booting live in separate modules.
 
@@ -18,6 +19,7 @@ mod x86_64;
 
 pub(crate) use aarch64::build_arm_image;
 pub(crate) use commands::{cmd_grub, cmd_image};
+pub(crate) use x86_64::cmd_qemu_cpu;
 pub(crate) use common::repo_root;
 
 /// Linux device name for the UART QEMU wires on `arch`. Every path-valued

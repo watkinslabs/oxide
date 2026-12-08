@@ -508,6 +508,13 @@ smoke-debug:
 smoke-x86:
 	./tools/boot-smoke.sh x86 $(SMOKE_TIMEOUT)
 
+# x86 CPU-model boot matrix (`20§2.4`): models × SMP × KVM + TCG control, one
+# boot-smoke per case, summary table at the end. CPU_MATRIX_CASES narrows it
+# (`model:smp:kvm|tcg`, space-separated).
+CPU_MATRIX_CASES ?=
+cpu-matrix-x86:
+	./tools/cpu-matrix-x86.sh $(CPU_MATRIX_CASES)
+
 # Q35 with the PCIe Intel e1000e model, AHCI-root disks, NVMe, xHCI USB HID,
 # VT-d interrupt remapping and a physical framebuffer handoff. This contains
 # no virtio device on the boot path.

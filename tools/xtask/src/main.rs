@@ -33,6 +33,7 @@ fn main() -> ExitCode {
         "rootfs"    => cmd_rootfs(rest),
         "image"     => image_qemu::cmd_image(rest),
         "grub"      => image_qemu::cmd_grub(rest),
+        "qemu-cpu"  => image_qemu::cmd_qemu_cpu(rest),
         "doc-check" => cmd_doc_check(rest),
         "stats"     => stats::cmd_stats(rest),
         "gc"        => gc::cmd_gc(rest),
@@ -50,6 +51,6 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: xtask <kernel|image|grub|rootfs|artifacts|test|conformance|winetest-units|winetest-report|gc|path|spec-lint|doc-check|stats> [args]");
+    eprintln!("usage: xtask <kernel|image|grub|qemu-cpu|rootfs|artifacts|test|conformance|winetest-units|winetest-report|gc|path|spec-lint|doc-check|stats> [args]");
     ExitCode::from(2)
 }

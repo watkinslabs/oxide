@@ -86,15 +86,7 @@ pub fn reset_on_exec(task: &Task) {
     write_live(init);
     }
     #[cfg(target_arch = "x86_64")]
-    {
-        // SAFETY: exec resets its running task before user return; no other
-        // CPU may access this task's single-mutator xstate buffer.
-        unsafe {
-            let fpu = &mut *task.security.fpu_state.get();
-            fpu.reset_initial();
-            hal_x86_64::fpu_restore(fpu.as_ptr() as *const hal_x86_64::FpuStateX86_64);
-        }
-    }
+    crate::fpu_user::clear_user_states(task);
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     { let _ = task; }
 }

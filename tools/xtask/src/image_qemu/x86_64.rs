@@ -6,6 +6,7 @@ use super::common::{ensure_ahci_extra_img, ensure_ahci_img, ensure_nvme_extra_im
 #[path = "x86_display.rs"] mod x86_display;
 use x86_display::display_plan;
 #[path = "x86_cpu.rs"] mod x86_cpu;
+pub(crate) use x86_cpu::cmd_qemu_cpu;
 
 const X86_OVMF_CODE: &str = "/usr/share/OVMF/OVMF_CODE.fd";
 const X86_OVMF_VARS: &str = "/usr/share/OVMF/OVMF_VARS.fd";
@@ -212,12 +213,9 @@ pub(super) fn qemu_run_grub_x86_64(
     let usb_scsi_img = ensure_usb_storage_img(repo, id, "x86_64");
     let usb_scsi_drive = format!("id=usb0,if=none,format=raw,file={}", usb_scsi_img.display());
     let smp_str = smp.to_string();
-    // KVM by default when /dev/kvm exists (a heavy glibc GNOME root is
-    // impractically slow under TCG). Force TCG with OXIDE_QEMU_TCG=1 for the
-    // timing-sensitive bugs that only repro under emulation.
-    let accel = if std::env::var("OXIDE_QEMU_TCG").is_err()
-        && std::path::Path::new("/dev/kvm").exists()
-    { "kvm" } else { "tcg" };
+    // KVM by default; OXIDE_QEMU_TCG=1 forces TCG for the timing-sensitive
+    // bugs that only repro under emulation.
+    let accel = x86_cpu::default_accel();
     let cpu = x86_cpu::x86_cpu_model(std::env::var(x86_cpu::CPU_ENV).ok().as_deref(), accel);
     // Headless (CI / boot-smoke / login-smoke): a `stdio,signal=off`
     // chardev so piped stdin reaches the guest UART RX byte-for-byte (the
