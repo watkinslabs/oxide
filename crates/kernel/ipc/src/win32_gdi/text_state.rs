@@ -19,7 +19,7 @@ impl Default for TextAttributes {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextState { pub font: Option<Font>, pub attributes: TextAttributes, pub width: i32, pub height: i32,
+pub struct TextState { pub font: Font, pub attributes: TextAttributes, pub width: i32, pub height: i32,
     /// Justification amount per break character and the remainder distributed
     /// one unit at a time over the leading break characters.
     pub break_extra: i32, pub break_rem: i32,
@@ -35,7 +35,7 @@ impl GdiManager {
     pub fn text_state(&self, dc: u32) -> Result<TextState, GdiError> {
         let (_, state) = self.dcs.iter().find(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
         state.ensure_active()?;
-        Ok(TextState { font: self.font_for(dc)?, attributes: state.text, width: state.width, height: state.height,
+        Ok(TextState { font: self.selected_font(dc)?, attributes: state.text, width: state.width, height: state.height,
             break_extra: state.justification.0, break_rem: state.justification.1, origin: (0, 0) })
     }
 
@@ -89,10 +89,10 @@ mod tests {
         let font = Font { height: 22, width: 11, weight: 700, italic: true };
         let handle = gdi.create_font(font).unwrap();
         gdi.select_font(dc, handle).unwrap();
-        assert_eq!(gdi.text_state(dc).unwrap().font, Some(font));
-        assert_eq!(old.font, gdi.stock_font(super::super::DEFAULT_DC_FONT_HANDLE));
+        assert_eq!(gdi.text_state(dc).unwrap().font, font);
+        assert_eq!(Some(old.font), gdi.stock_font(super::super::DEFAULT_DC_FONT_HANDLE));
         gdi.delete_object(handle).unwrap();
-        assert_eq!(gdi.text_state(dc).unwrap().font, Some(font));
+        assert_eq!(gdi.text_state(dc).unwrap().font, font);
         gdi.select_font(dc, super::super::DEFAULT_DC_FONT_HANDLE).unwrap();
         assert_eq!(gdi.text_state(dc).unwrap().font, old.font);
     }

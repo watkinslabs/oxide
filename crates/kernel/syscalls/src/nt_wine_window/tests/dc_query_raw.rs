@@ -64,15 +64,12 @@ fn wine_10_20_selector_matrix_exposes_only_notepad_backed_attributes() {
 }
 
 #[test]
-fn empty_dc_metrics_resolve_the_canonical_stock_font() {
+fn an_empty_dc_selects_the_canonical_stock_font_its_metrics_are_realized_from() {
     let mut g = GdiManager::new();
     let dc = g.create_dc(1, 1).unwrap();
     let state = g.text_state(dc).unwrap();
-    assert_eq!(state.font, g.stock_font(DEFAULT_DC_FONT_HANDLE));
-    let metrics = g.text_metrics(dc).unwrap();
-    assert!(metrics.height > 0 && metrics.ascent > 0 && metrics.descent > 0);
-    assert_eq!(metrics.average_width, metrics.max_width);
-    assert_eq!(metrics.average_width, metrics.character_width);
+    assert_eq!(Some(state.font), g.stock_font(DEFAULT_DC_FONT_HANDLE));
+    assert_eq!(g.selected_font(dc), Ok(state.font));
 }
 
 #[test]

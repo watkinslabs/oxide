@@ -20,7 +20,7 @@ fn lease_pixels_mark_parent_backing_once_per_operation_and_release_does_not_clea
 #[test]
 fn queries_and_clipped_writes_do_not_create_output(){
     let mut g=GdiManager::new();let dc=g.acquire_window_dc(7,4,4).unwrap();let alias=lease(&mut g,dc);
-    assert!(g.text_metrics(alias).is_ok());
+    assert!(g.selected_font(alias).is_ok());
     g.fill_rect(alias,Rect{left:4,top:4,right:8,bottom:8},0xabcdef).unwrap();
     g.release_dc_lease(alias).unwrap();assert!(g.pending_outputs().unwrap().is_empty());
 }
@@ -107,7 +107,7 @@ fn exact_zero_window_backing_acquires_font_query_lease_without_output(){
         let mut g=GdiManager::new();let backing=g.acquire_window_dc(7,width,height).unwrap();
         let dc=g.acquire_dc_lease(DcLeaseRequest{hwnd:7,backing_hwnd:7,backing,origin:(0,0),screen_origin:(0,0),
             width,height,visible:PaintRegion::default(),flags:DCX_CACHE,owner:LeaseOwner::Cached,clip_handle:0}).unwrap();
-        assert!(g.text_metrics(dc).is_ok());assert_eq!((g.text_state(dc).unwrap().width,g.text_state(dc).unwrap().height),(width,height));
+        assert!(g.selected_font(dc).is_ok());assert_eq!((g.text_state(dc).unwrap().width,g.text_state(dc).unwrap().height),(width,height));
         assert!(g.dc_backing_surface(dc).unwrap().2.is_empty());
         g.fill_rect(dc,Rect{left:0,top:0,right:4,bottom:4},0x123456).unwrap();
         g.release_dc_lease(dc).unwrap();assert!(g.pending_outputs().unwrap().is_empty());

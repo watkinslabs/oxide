@@ -130,6 +130,6 @@ fn a_desktop_get_dc_is_backed_at_the_desktop_extent_and_measures_text() {
         origin: context.origin, screen_origin: context.screen_origin, width: context.logical_width,
         height: context.logical_height, visible: context.visible.clone(), flags: context.flags, owner: context.owner,
         clip_handle: 0 }).unwrap();
-    assert!(gdi.text_metrics(dc).unwrap().height > 0);
+    assert!(gdi.selected_font(dc).unwrap().height != 0);
     assert!(gdi.text_state(dc).is_ok());
 }

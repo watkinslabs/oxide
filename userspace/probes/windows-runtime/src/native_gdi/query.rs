@@ -29,16 +29,16 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
             }
             Some((1, output))
         }
-        abi::QUERY_MENU_CELLS => {
-            // The face's own tmHeight and tmAscent, then one advance per
+        abi::QUERY_FACE_CELLS => {
+            // The face's leading TEXTMETRICW fields, then one advance per
             // character of the printable block, in the sub-pixel units the
             // kernel sums.
             let metrics = font.text_metrics_w(request.weight, request.italic).ok()?;
-            let mut output = Vec::with_capacity(abi::MENU_CELL_BYTES as usize);
-            output.extend_from_slice(&metrics[..abi::MENU_CELL_METRIC_BYTES as usize]);
-            for index in 0..abi::MENU_CELL_COUNT {
-                let character = char::from_u32(abi::MENU_CELL_FIRST + index)?;
-                output.extend_from_slice(&font.scaled_advance(character, abi::MENU_CELL_SCALE).to_le_bytes());
+            let mut output = Vec::with_capacity(abi::FACE_CELL_BYTES as usize);
+            output.extend_from_slice(&metrics[..abi::FACE_CELL_METRIC_BYTES as usize]);
+            for index in 0..abi::FACE_CELL_COUNT {
+                let character = char::from_u32(abi::FACE_CELL_FIRST + index)?;
+                output.extend_from_slice(&font.scaled_advance(character, abi::FACE_CELL_SCALE).to_le_bytes());
             }
             Some((1, output))
         }

@@ -158,11 +158,11 @@ fn selected_font_metrics_reach_every_device_bound_query() {
     let mut owner = GdiManager::new();
     let dc = owner.create_dc(80, 40).unwrap();
     let seen = raw::route(raw::GET_FONT_UNICODE_RANGES, &[dc as u64, 0x2000],
-        |_| None, |handle| owner.text_state(handle as u32).ok()?.font,
+        |_| None, |handle| Some(owner.text_state(handle as u32).ok()?.font),
         |request| { assert_eq!((request.height, request.weight), (16, 700)); 40 }, |_| panic!("immediate"));
     assert_eq!(seen, Some(40));
     assert_eq!(raw::route(raw::GET_FONT_UNICODE_RANGES, &[0xdead_beef, 0x2000], |_| None,
-        |handle| owner.text_state(handle as u32).ok()?.font, |_| panic!("dead DC callback"), |_| panic!("immediate")), Some(0));
+        |handle| Some(owner.text_state(handle as u32).ok()?.font), |_| panic!("dead DC callback"), |_| panic!("immediate")), Some(0));
 }
 
 #[test]

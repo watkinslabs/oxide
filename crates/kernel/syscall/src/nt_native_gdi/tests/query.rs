@@ -24,7 +24,7 @@ fn a_payload_carrying_input_points_the_backend_at_it() {
 
 #[test]
 fn a_payload_of_only_the_header_carries_no_input() {
-    let request = QueryRequest { kind: QUERY_MENU_CELLS, count: 0, capacity: MENU_CELL_BYTES, height: 12, dc: 0, ..metric_request(0) };
+    let request = QueryRequest { kind: QUERY_FACE_CELLS, count: 0, capacity: FACE_CELL_BYTES, height: 12, dc: 0, ..metric_request(0) };
     assert_eq!(request.placed(0x7000, HEAD, HEAD).input, 0);
     assert_eq!(QueryRequest { input: 0x5000, ..request }.placed(0x7000, HEAD, HEAD).input, 0);
 }

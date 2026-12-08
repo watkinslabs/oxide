@@ -48,10 +48,13 @@ fn write_text(dc: u64, rect: [i32; 4], font: u64, text: u64, flags: u32) {
     let foreground = crate::nt_gdi::system_color_value(text_color(flags));
     let saved = crate::nt_gdi::set_text_attribute_for_current(dc, TextAttribute::Foreground, foreground).ok();
     let saved_mode = crate::nt_gdi::set_text_attribute_for_current(dc, TextAttribute::BackgroundMode, TRANSPARENT).ok();
-    let height = crate::nt_gdi::text_metrics_for_current(dc).map(|metrics| metrics.height).unwrap_or(0);
-    let top = rect[1] + ((rect[3] - rect[1]) - height).max(0) / 2;
-    let count = count_utf16(text);
-    let _ = crate::nt_wine_window::gdi_raw::kernel::ext_text_out(dc, rect[0] + TEXT_INSET, top, 0, 0, text, count, 0, 0);
+    // Centred on the realized face's own cell height; a face the backend
+    // cannot realize draws no run.
+    if let Ok(metrics) = crate::nt_gdi::text_metrics_for_current(dc) {
+        let top = rect[1] + ((rect[3] - rect[1]) - metrics.height).max(0) / 2;
+        let count = count_utf16(text);
+        let _ = crate::nt_wine_window::gdi_raw::kernel::ext_text_out(dc, rect[0] + TEXT_INSET, top, 0, 0, text, count, 0, 0);
+    }
     if let Some(value) = saved { let _ = crate::nt_gdi::set_text_attribute_for_current(dc, TextAttribute::Foreground, value); }
     if let Some(value) = saved_mode { let _ = crate::nt_gdi::set_text_attribute_for_current(dc, TextAttribute::BackgroundMode, value); }
     if let Some(previous) = previous_font { let _ = crate::nt_gdi::select_font_current(dc, previous); }

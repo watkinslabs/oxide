@@ -19,14 +19,17 @@ pub use dc_lease::{DcLease, DcLeaseRequest, LeaseOwner, dc_lease_flags, DCX_WIND
 #[path = "win32_gdi/nonclient.rs"]
 mod nonclient;
 pub use nonclient::{nonclient_defaults, system_metric_default, menu_font, logfont, NonclientFont, MENU_HEIGHT, NONCLIENT_BYTES, NONCLIENT_LEGACY_BYTES};
-#[path = "win32_gdi/menu_cells.rs"]
-mod menu_cells;
-pub use menu_cells::{cells_from_answer, MenuCells, CELL_ANSWER_BYTES, CELL_FIRST, CELL_COUNT, CELL_SCALE, CELL_TABLE_BYTES};
+#[path = "win32_gdi/face_cells.rs"]
+mod face_cells;
+pub use face_cells::{cells_from_answer, FaceCells, FaceMetrics, CELL_ANSWER_BYTES, CELL_FIRST, CELL_COUNT, CELL_SCALE, CELL_TABLE_BYTES};
+#[path = "win32_gdi/realized.rs"]
+mod realized;
+pub use realized::{publish_realized_face, realized_face, REALIZED_FACES};
 #[path = "win32_gdi/menu_metrics.rs"]
 mod menu_metrics;
-pub use menu_metrics::{MenuMetrics, menu_metrics, menu_bar_metrics, measured_cells, menu_cells_wanted, publish_measured_cells};
+pub use menu_metrics::{MenuMetrics, menu_bar_metrics};
 #[cfg(test)]
-pub use menu_metrics::face_test_lock;
+pub use menu_metrics::{face_test_lock, fixture_menu_face};
 #[path = "win32_gdi/visibility.rs"]
 mod visibility;
 pub use visibility::rect_visible_in_clip;
@@ -114,7 +117,6 @@ pub use handles::{FIRST_DYNAMIC_SLOT, HANDLE_TYPE_MASK, SLOT_LIMIT, SLOT_MASK, T
 pub use text_state::{TextAttribute, TextAttributes, TextState};
 
 const DEFAULT_HEIGHT: i32 = 16;
-const DEFAULT_DESCENT: i32 = 4;
 const DEFAULT_WIDTH: i32 = 8;
 const MAX_SURFACE_PIXELS: usize = 16 * 1024 * 1024;
 /// Every device-context surface word is one 32-bit XRGB pixel, so that is the
@@ -127,9 +129,6 @@ pub struct Font { pub height: i32, pub width: i32, pub weight: i32, pub italic: 
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TextMetrics { pub height: i32, pub ascent: i32, pub descent: i32, pub average_width: i32, pub max_width: i32, pub character_width: i32 }
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct TextExtent { pub width: i32, pub height: i32 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
@@ -226,21 +225,8 @@ impl GdiManager {
         Err(GdiError::NoSuchObject)
     }
 
-    /// Return text metrics for the selected font or the stock font. # C: O(N_objects)
-    pub fn text_metrics(&self, dc: u32) -> Result<TextMetrics, GdiError> {
-        Ok(font_text_metrics(self.font_for(dc)?))
-    }
-
     /// Return the stock dialog base units used by the native GUI owner. # C: O(1)
     pub fn dialog_base_units(&self) -> (i32, i32) { (DEFAULT_WIDTH, DEFAULT_HEIGHT) }
-
-    /// Measure UTF-16 code units using the selected logical font. # C: O(N_text)
-    pub fn text_extent(&self, dc: u32, count: u32) -> Result<TextExtent, GdiError> {
-        if count > i32::MAX as u32 { return Err(GdiError::InvalidText); }
-        let metrics = font_text_metrics(self.font_for(dc)?);
-        let width = metrics.character_width.checked_mul(count as i32).ok_or(GdiError::InvalidText)?;
-        Ok(TextExtent { width, height: metrics.height })
-    }
 
     /// Fill a clipped device-context rectangle with one XRGB color. # C: O(width*height)
     pub fn fill_rect(&mut self, dc: u32, rect: Rect, color: u32) -> Result<(), GdiError> {
@@ -267,49 +253,31 @@ impl GdiManager {
 
 }
 
-fn metric_height(font: Option<Font>) -> i32 { font.map(|font| font.height.abs().max(1)).unwrap_or(DEFAULT_HEIGHT) }
-/// A logical width of zero leaves the face free to choose its own aspect
-/// ratio, which reports the same half-of-cell average width the absent-font
-/// case does; only a width the caller asked for overrides it.
-fn metric_width(font: Option<Font>, height: i32) -> i32 {
-    match font { Some(font) if font.width != 0 => font.width.abs(), _ => (height / 2).max(1) }
-}
-
-/// Metrics one logical font reports, whether it is selected into a device
-/// context or named by the nonclient profile. Every measurement in this crate
-/// reads the face through here, so a caller's `GetTextExtentPoint32W` and the
-/// layout of anything the kernel measures for it cannot disagree.
-/// # C: O(1)
-pub fn font_text_metrics(font: Option<Font>) -> TextMetrics {
-    let height = metric_height(font);
-    let width = metric_width(font, height);
-    TextMetrics { height, ascent: height - DEFAULT_DESCENT, descent: DEFAULT_DESCENT, average_width: width, max_width: width, character_width: width }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn dc_font_selection_and_metrics_share_one_owner() {
+    fn dc_font_selection_names_the_face_its_metrics_are_realized_from() {
         let mut gdi = GdiManager::new();
         let dc = gdi.create_dc(800, 600).unwrap();
-        let font = gdi.create_font(Font { height: 20, width: 10, weight: 400, italic: false }).unwrap();
+        let face = Font { height: 20, width: 10, weight: 400, italic: false };
+        let font = gdi.create_font(face).unwrap();
         assert_eq!(gdi.select_font(dc, font), Ok(DEFAULT_DC_FONT_HANDLE));
-        assert_eq!(gdi.text_metrics(dc).unwrap().height, 20);
-        assert_eq!(gdi.text_extent(dc, 4), Ok(TextExtent { width: 40, height: 20 }));
+        assert_eq!(gdi.selected_font(dc), Ok(face));
     }
 
     #[test]
-    fn deleting_selected_font_preserves_metrics_until_deselection() {
+    fn deleting_selected_font_preserves_the_face_until_deselection() {
         let mut gdi = GdiManager::new();
         let dc = gdi.create_dc(10, 10).unwrap();
-        let font = gdi.create_font(Font { height: 12, width: 0, weight: 400, italic: false }).unwrap();
+        let face = Font { height: 12, width: 0, weight: 400, italic: false };
+        let font = gdi.create_font(face).unwrap();
         gdi.select_font(dc, font).unwrap();
         gdi.delete_object(font).unwrap();
-        assert_eq!(gdi.text_metrics(dc).unwrap().height, 12);
+        assert_eq!(gdi.selected_font(dc), Ok(face));
         assert_eq!(gdi.select_font(dc, DEFAULT_DC_FONT_HANDLE), Ok(font));
-        assert_eq!(gdi.text_metrics(dc).unwrap().height, DEFAULT_HEIGHT);
+        assert_eq!(Some(gdi.selected_font(dc).unwrap()), gdi.stock_font(DEFAULT_DC_FONT_HANDLE));
         assert!(!gdi.contains_object(font));
     }
 
