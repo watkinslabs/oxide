@@ -30,7 +30,7 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | DONE | B4089 | `run-smokes.sh` and qemu-mcp ask `xtask qemu-cpu` (the one `-cpu` policy; honours `OXIDE_QEMU_CPU`) | — | KI-2198 |
 | DONE | B4089 | CPU-model regression matrix: `make cpu-matrix-x86` / `tools/cpu-matrix-x86.sh` (models × SMP × KVM + TCG control); results `§2` | — | KI-2199 |
 | DONE | B4089 | Signal-handler entry resets user xstate to init, PKRU to default (`sched::fpu_user`) | `fpu__clear_user_states` in signal delivery | KI-2208 |
-| OPEN | — | Firefox crash on `-cpu host` (KI-2138 on B4075): not reproduced; xstate preserved (probe); open leads KI-2209 forkserver-clone IPI wedge, KI-2210 #DF on released kstack, one unexplained parent SIGSEGV | — | KI-2212 |
+| OPEN | — | Firefox crash on `-cpu host` (KI-2138 on B4075): not reproduced; xstate preserved (probe); KI-2209 FIXED B4090 (clone(CLONE_NEWNET) held the netns state map, NET_RX on the same CPU spun on it; both netns locks now BH-safe); open: KI-2210 #DF on released kstack, startup SIGSEGV in libxul (2/5 launches, B4090 v3) | B4090 | KI-2212 |
 
 ## 2 Matrix
 
@@ -50,7 +50,7 @@ Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM
 | host, SMP 1 | PASS 11 s | xcr0=0x2e7 area=2440 |
 | host, SMP 8 | PASS 11 s | xcr0=0x2e7 area=2440 |
 | qemu64, SMP 2, TCG | PASS 19 s | userspace alive probe answered on serial; FXSAVE path |
-| host, SMP 4 (GNOME + Firefox) | 6 boots reached GNOME | `tools/guest-xstate-check.py`; xstate probe PASS; Firefox: KI-2212, wedge KI-2209, #DF KI-2210 |
+| host, SMP 4 (GNOME + Firefox) | 6 boots reached GNOME | `tools/guest-xstate-check.py`; xstate probe PASS; Firefox: KI-2212, #DF KI-2210; wedge KI-2209 fixed (B4090 v3: 5 launches, no wedge) |
 | qemu64 SMP 4 | NOT RUN | boot budget; host SMP 4 covered by the GNOME runs |
 
 R1557 rows at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
