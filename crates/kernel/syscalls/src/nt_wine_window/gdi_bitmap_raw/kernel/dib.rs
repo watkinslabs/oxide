@@ -291,7 +291,9 @@ fn stretch_dibits(dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u3
     // The destination is logical in the context; the image's own rows are not.
     let Some(target) = ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height }
         .translated(raster.origin) else { return 0; };
+    let Some((target, source_rect, answer)) = ipc::win32_gdi::stretch_dib_geometry(target, source_rect,
+        request.header.width, request.header.height, code & !ipc::win32_gdi::NOMIRRORBITMAP) else { return 0; };
     let lines = request.header.height.unsigned_abs();
-    crate::nt_gdi::with_gdi(|state| state.draw_dib(handle, target, source_rect, &request.header, &request.table,
-        request.masks, &source, 0, lines, code, raster.colors, raster.mode)).unwrap_or(0) as u64
+    match crate::nt_gdi::with_gdi(|state| state.draw_dib(handle, target, source_rect, &request.header, &request.table,
+        request.masks, &source, 0, lines, code, raster.colors, raster.mode)) { Ok(_) => answer as u32 as u64, Err(_) => 0 }
 }
