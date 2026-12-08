@@ -103,13 +103,31 @@ fn as_system_work<R>(task: &Task, work: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Whether `task` can still run a creation for its process: a user NT
+/// thread that will return to its own user mode, where the native factory
+/// runs. Not a system thread, not one its native side is still starting,
+/// and not a dying one: reaped, in its exit path, past its PE part (native
+/// teardown), terminated, with an NT termination or a fatal signal pending,
+/// or of an exiting process. A dying thread holds no suspension either
+/// (`Task::nt_suspend_requested`), so it must be refused here, not taken as
+/// the unsuspended runner. # C: O(1)
+pub fn hosts_creation(task: &Task) -> bool {
+    use core::sync::atomic::Ordering::Acquire;
+    let dying = task.reaped.load(Acquire) || task.exiting.load(Acquire) || task.thread_group.group_exit_status().is_some()
+        || task.nt_termination.is_complete() || task.nt_native_thread.pending_termination().is_some()
+        || task.nt_fatal_signal_pending();
+    if dying || task.kernel_thread.load(Acquire) || task.nt_native_thread.starting() { return false; }
+    let native = task.nt_native_thread.lock();
+    !native.system_thread() && !native.returning()
+}
+
 /// The thread of a process that runs a creation on its behalf (a thread
-/// created by another process): an NT thread (not a system thread, not one
-/// its native side is still starting) that no suspension holds, else the
-/// first NT thread, which runs it as system work while suspended; `live`
-/// in thread order. `None` when the process has no NT thread. # C: O(N)
+/// created by another process): one that `hosts_creation` and no
+/// suspension holds, else the first that hosts it, which runs it as system
+/// work while suspended; `live` in thread order. `None` when no thread of
+/// the process can. # C: O(N)
 pub fn creation_runner(live: &[Arc<Task>]) -> Option<Arc<Task>> {
-    let mut threads = live.iter().filter(|task| !task.nt_native_thread.lock().system_thread() && !task.nt_native_thread.starting());
+    let mut threads = live.iter().filter(|task| hosts_creation(task));
     let first = threads.clone().next();
     threads.find(|task| !task.nt_suspend_requested()).or(first).cloned()
 }
@@ -222,7 +240,12 @@ mod tests {
         assert_eq!(suspend_process_threads(leader.tid, true), Err(()), "a member at its limit reports the overflow");
     }
 
-    fn task(tid: u32, name: &'static str) -> Arc<Task> { Arc::new(Task::new(tid, name, crate::SchedClass::Normal { weight: 1024 })) }
+    /// A user thread: `Task::new` makes a kernel thread.
+    fn task(tid: u32, name: &'static str) -> Arc<Task> {
+        let task = Arc::new(Task::new(tid, name, crate::SchedClass::Normal { weight: 1024 }));
+        task.kernel_thread.store(false, core::sync::atomic::Ordering::Release);
+        task
+    }
 
     /// A thread its native side is starting is held by no suspension, own
     /// or process, and its wakes go through: the native start runs to the
@@ -270,6 +293,33 @@ mod tests {
         let _ = other.nt_resume();
         assert_eq!(pick(&[&helper, &system, &main, &other]), Some(other.tid), "an unsuspended NT thread first");
         assert_eq!(pick(&[&helper, &system]), None, "no NT thread");
+    }
+
+    /// A dying thread holds no suspension, so it must not be taken as the
+    /// unsuspended runner while its frozen siblings are passed by: it never
+    /// returns to user mode, where the native factory runs.
+    #[test]
+    fn a_creation_never_runs_on_a_dying_thread() {
+        let main = task(98_446, "nt-frozen-main");
+        let dying = task(98_447, "nt-dying");
+        for thread in [&main, &dying] { assert_eq!(thread.nt_suspend(), Ok(0)); }
+        let pick = |live: &[&Arc<Task>]| creation_runner(&live.iter().map(|t| Arc::clone(t)).collect::<alloc::vec::Vec<_>>()).map(|t| t.tid);
+        dying.exiting.store(true, core::sync::atomic::Ordering::Release);
+        assert!(!dying.nt_suspend_requested(), "an exiting thread owes no checkpoint");
+        assert_eq!(pick(&[&main, &dying]), Some(main.tid), "in its exit path: the frozen sibling runs it");
+        assert_eq!(pick(&[&dying]), None, "no thread left to run it");
+        dying.exiting.store(false, core::sync::atomic::Ordering::Release);
+        dying.reaped.store(true, core::sync::atomic::Ordering::Release);
+        assert_eq!(pick(&[&dying, &main]), Some(main.tid), "reaped");
+        dying.reaped.store(false, core::sync::atomic::Ordering::Release);
+        let _ = dying.nt_termination.complete();
+        assert_eq!(pick(&[&dying, &main]), Some(main.tid), "terminated");
+        let returning = task(98_448, "nt-returning");
+        returning.nt_native_thread.lock().child = Some(crate::nt_native_thread::Child { creator: 1, generation: 1,
+            phase: crate::nt_native_thread::Phase::Returning, stack: 0, size: 0, start: 0, parameter: 0, system: false });
+        assert_eq!(pick(&[&returning, &main]), Some(main.tid), "past its PE part");
+        let _ = main.nt_resume();
+        assert_eq!(pick(&[&returning, &main]), Some(main.tid), "an unsuspended live thread");
     }
 
     #[test]
