@@ -364,3 +364,34 @@ fn withdrawing_frames_takes_only_unsent_drawings_of_that_window_and_frees_their_
     for _ in 0..wire::MAX_QUEUED_RECORDS - 3 { queue.enqueue(Opcode::Destroy, 1, vec![]).unwrap(); }
     assert_eq!(queue.enqueue(Opcode::Destroy, 1, vec![]), Err(TransportError::Full));
 }
+
+/// A full queue is back pressure: an awaited control (a window creation's
+/// Create record, here any awaited control) waits for the desktop to drain the queue and is admitted
+/// once one record settles, instead of failing CreateWindowEx.
+#[test]
+fn full_queue_waits_for_room_and_admits_after_a_settle() {
+    let mut queue = Queue::new();
+    for _ in 0..wire::MAX_QUEUED_RECORDS {
+        queue.enqueue_unawaited(Record::new(Opcode::Destroy, 1, 1, vec![]).unwrap()).unwrap();
+    }
+    let mut prepared = Some(super::queue::Prepared::new(Opcode::Destroy, 2, vec![]).unwrap());
+    let charge = prepared.as_ref().unwrap().charge();
+    let refused = queue.enqueue_prepared(&mut prepared, true);
+    assert_eq!(refused, Err(TransportError::Full));
+    assert!(super::queue::waits_for_room(&refused, charge), "a full queue must wait for room, not fail the creation");
+    assert!(!queue.has_room(charge));
+    let (first, _) = queue.take_send().unwrap(); queue.sent(first).unwrap(); queue.acknowledge(first, 1, 0).unwrap();
+    assert!(queue.has_room(charge), "an unawaited record's settle frees the slot the waiter rechecks");
+    assert!(queue.enqueue_prepared(&mut prepared, true).is_ok());
+}
+
+/// Errors other than a full queue, and a record larger than any queue, are
+/// answered at once.
+#[test]
+fn only_an_admissible_full_refusal_waits() {
+    assert!(!super::queue::waits_for_room(&Err(TransportError::Disconnected), 0));
+    assert!(!super::queue::waits_for_room(&Err(TransportError::NoMemory), 0));
+    assert!(!super::queue::waits_for_room(&Ok(1), 0));
+    assert!(!super::queue::waits_for_room(&Err(TransportError::Full), wire::MAX_QUEUED_BYTES + 1));
+    assert!(super::queue::waits_for_room(&Err(TransportError::Full), wire::MAX_QUEUED_BYTES));
+}

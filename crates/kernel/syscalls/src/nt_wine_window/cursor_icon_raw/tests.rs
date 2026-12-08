@@ -36,3 +36,13 @@ fn a_small_resource_buffer_names_an_integer_resource() {
     assert_eq!(integer_resource(0), Some(0));
     assert_eq!(integer_resource(0x1_0000), None);
 }
+
+/// GetIconInfo on a handle naming no object fails with
+/// ERROR_INVALID_CURSOR_HANDLE (1402); a caller deriving an HRESULT from the
+/// last error (the imaging factory's CreateBitmapFromHICON) otherwise reads 0.
+#[test]
+fn an_icon_query_without_an_object_fails_with_the_cursor_handle_error() {
+    assert_eq!(icon_info_object::<IconInfo>(None), Err(1402));
+    let info = IconInfo { is_icon: true, hotspot_x: 0, hotspot_y: 0, color: 0, mask: 7 };
+    assert_eq!(icon_info_object(Some(info)), Ok(info));
+}

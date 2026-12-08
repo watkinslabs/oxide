@@ -85,7 +85,10 @@ fn set_cursor_icon_data(args: &[u64]) -> u64 {
 fn get_icon_info(args: &[u64]) -> u64 {
     let (icon, info, module, res_name) = (args[0], args[1], args[2], args[3]);
     if info == 0 { return FALSE; }
-    let Some(mut record) = owner::icon_info_for_current(icon) else { return FALSE; };
+    let mut record = match icon_info_object(owner::icon_info_for_current(icon)) {
+        Ok(record) => record,
+        Err(error) => { let _ = crate::nt_rtl::set_last_win32_error(error); return FALSE; }
+    };
     // The caller owns and deletes the bitmaps a query answers, so hand back
     // copies rather than the object's own.
     let Some(mask) = copy_bitmap(record.mask) else { return FALSE; };
