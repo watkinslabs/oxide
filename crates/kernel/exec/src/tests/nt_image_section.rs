@@ -5,6 +5,7 @@ use vmm::MmapPlacement;
 
 #[path = "nt_image_section/frames.rs"] mod frames;
 #[path = "nt_image_section/sharing.rs"] mod sharing;
+#[path = "nt_image_section/debugger_write.rs"] mod debugger_write;
 
 const OPT: usize = 0x98;
 const SEC: usize = 0x188;

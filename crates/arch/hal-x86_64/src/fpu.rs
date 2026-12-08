@@ -382,6 +382,28 @@ pub fn fpu_enable() {
     }
 }
 
+/// The running thread's live x87 control/status words and `MXCSR`, read
+/// without waiting so a pending x87 exception is neither raised nor cleared.
+/// Defaults off the kernel target. # Ctx: the user FPU image is live on this CPU.
+/// # C: O(1)
+pub fn fpu_status() -> hal::fault_class::x86_64::FpStatus {
+    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+    {
+        let (mut cwd, mut swd, mut mxcsr) = (0u16, 0u16, 0u32);
+        // SAFETY: `fnstcw`/`fnstsw`/`stmxcsr` store the live control and
+        // status words into these stack locals and change no FPU state.
+        unsafe {
+            core::arch::asm!("fnstcw word ptr [{c}]", "fnstsw word ptr [{s}]", "stmxcsr dword ptr [{m}]",
+                c = in(reg) core::ptr::addr_of_mut!(cwd), s = in(reg) core::ptr::addr_of_mut!(swd),
+                m = in(reg) core::ptr::addr_of_mut!(mxcsr),
+                options(nostack, preserves_flags));
+        }
+        hal::fault_class::x86_64::FpStatus { cwd, swd, mxcsr }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
+    { hal::fault_class::x86_64::FpStatus::default() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

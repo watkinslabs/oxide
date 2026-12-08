@@ -84,6 +84,37 @@ mod x86 {
         }
     }
 
+    fn simd(mxcsr: u32) -> FpStatus { FpStatus { cwd: 0x37f, swd: 0, mxcsr } }
+
+    #[test]
+    fn a_simd_trap_names_the_first_unmasked_raised_flag() {
+        // MXCSR images of a divide-by-zero, invalid and overflow trap with
+        // the matching mask bit cleared and other flags already sticky.
+        assert_eq!(fp_exception_code(TRAP_XF, simd(0x1d87)), code::FPE_FLTDIV);
+        assert_eq!(fp_exception_code(TRAP_XF, simd(0x1f03)), code::FPE_FLTINV);
+        assert_eq!(fp_exception_code(TRAP_XF, simd(0x1baa)), code::FPE_FLTOVF);
+        assert_eq!(fp_exception_code(TRAP_XF, simd(0x1790)), code::FPE_FLTUND);
+        assert_eq!(fp_exception_code(TRAP_XF, simd(0x0fa0)), code::FPE_FLTRES);
+        assert_eq!(math_error(TRAP_XF, simd(0x1d87)), Some(FaultSignal { signo: SIGFPE_, code: code::FPE_FLTDIV }));
+    }
+
+    #[test]
+    fn an_x87_trap_decodes_the_status_word_against_the_control_word() {
+        let x87 = |cwd, swd| FpStatus { cwd, swd, mxcsr: 0x1f80 };
+        // Divide-by-zero unmasked (0x37b) and raised; a masked precision
+        // flag alongside it does not win.
+        assert_eq!(fp_exception_code(TRAP_MF, x87(0x37b, 0x0084 | FP_ZERO_DIVIDE | FP_PRECISION)), code::FPE_FLTDIV);
+        assert_eq!(fp_exception_code(TRAP_MF, x87(0x37e, FSW_STACK_FAULT | FP_INVALID)), code::FPE_FLTINV);
+        // The MXCSR is not consulted for an x87 trap.
+        assert_eq!(fp_exception_code(TRAP_MF, FpStatus { cwd: 0x37f, swd: 0x01, mxcsr: 0x1f03 & !0x80 }), 0);
+    }
+
+    #[test]
+    fn a_trap_with_no_unmasked_raised_flag_is_spurious_and_raises_nothing() {
+        assert_eq!(fp_exception_code(TRAP_XF, simd(0x1f80 | 0x3f)), 0);
+        assert_eq!(math_error(TRAP_MF, FpStatus { cwd: 0x37f, swd: 0x3f, mxcsr: 0 }), None);
+    }
+
     #[test]
     fn an_unmodelled_vector_still_produces_a_fatal_signal_never_nothing() {
         // A trap we do not name must not fall through silently; that is how a

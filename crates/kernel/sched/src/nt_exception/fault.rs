@@ -45,7 +45,12 @@ pub const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
 pub const STATUS_ACCESS_VIOLATION: u32 = 0xc000_0005;
 pub const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xc000_001d;
 pub const STATUS_ARRAY_BOUNDS_EXCEEDED: u32 = 0xc000_008c;
+pub const STATUS_FLOAT_DIVIDE_BY_ZERO: u32 = 0xc000_008e;
+pub const STATUS_FLOAT_INEXACT_RESULT: u32 = 0xc000_008f;
 pub const STATUS_FLOAT_INVALID_OPERATION: u32 = 0xc000_0090;
+pub const STATUS_FLOAT_OVERFLOW: u32 = 0xc000_0091;
+pub const STATUS_FLOAT_STACK_CHECK: u32 = 0xc000_0092;
+pub const STATUS_FLOAT_UNDERFLOW: u32 = 0xc000_0093;
 pub const STATUS_INTEGER_DIVIDE_BY_ZERO: u32 = 0xc000_0094;
 pub const STATUS_INTEGER_OVERFLOW: u32 = 0xc000_0095;
 pub const STATUS_PRIVILEGED_INSTRUCTION: u32 = 0xc000_0096;
@@ -143,13 +148,32 @@ pub mod x86_64 {
             // A segment-not-present or protection fault needs its error
             // code, registers and instruction bytes: `protection::decode`.
             fc::TRAP_AC => Raised::simple(STATUS_DATATYPE_MISALIGNMENT, pc),
-            // Naming the specific x87/SSE condition needs the status word;
-            // the invalid-operation code is the reference's own default when
-            // the stack-check bit is clear.
-            fc::TRAP_MF | fc::TRAP_XF => Raised::simple(STATUS_FLOAT_INVALID_OPERATION, pc),
+            // `#MF`/`#XM` name their condition in the FPU status: `math_error`.
             _ => return None,
         };
         Some(raised)
+    }
+
+    /// A user `#MF` (x87) or `#XM` (SIMD) with the FPU status read at the
+    /// trap. The status names the condition the same way the signal path's
+    /// `si_code` does; an invalid operation that was a register-stack fault
+    /// is a stack check. A SIMD record carries two parameters, zero and the
+    /// faulting `MXCSR`; an x87 record none. `None` for a spurious trap,
+    /// which raises nothing and retries the instruction.
+    /// # C: O(1)
+    pub fn math_error(vec: u64, st: fc::FpStatus, pc: u64) -> Option<Raised> {
+        use hal::siginfo::code;
+        let code = match fc::fp_exception_code(vec, st) {
+            0 => return None,
+            code::FPE_FLTDIV => STATUS_FLOAT_DIVIDE_BY_ZERO,
+            code::FPE_FLTOVF => STATUS_FLOAT_OVERFLOW,
+            code::FPE_FLTUND => STATUS_FLOAT_UNDERFLOW,
+            code::FPE_FLTRES => STATUS_FLOAT_INEXACT_RESULT,
+            _ if st.swd & fc::FSW_STACK_FAULT != 0 => STATUS_FLOAT_STACK_CHECK,
+            _ => STATUS_FLOAT_INVALID_OPERATION,
+        };
+        if vec != fc::TRAP_XF { return Some(Raised::simple(code, pc)); }
+        Some(Raised { code, flags: 0, address: pc, parameters: [0, u64::from(st.mxcsr), 0], count: 2 })
     }
 
     /// A user-mode `#DB` (trap flag or debug-register hit), `pc` the
