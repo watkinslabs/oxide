@@ -116,8 +116,21 @@ unsafe fn deliver_nt_apc(regs: *mut UserRegs, rax: u64) -> bool {
 #[cfg(target_arch = "aarch64")]
 unsafe fn deliver_nt_apc(_regs: *mut UserRegs, _rax: u64) -> bool { false }
 
-/// Apply a caller context set inside the NT service `regs` returns from
-/// (`nt_service_frame::settle`).
+/// Record the NT service `regs` returns from as interrupted for a restart
+/// (`nt_service_frame::interrupt`).
+/// # SAFETY: `regs` is the live return-to-user frame this pass owns.
+#[cfg(target_arch = "x86_64")]
+unsafe fn interrupt_nt_service(task: Option<&sched::Task>, regs: *mut UserRegs) {
+    let Some(task) = task.filter(|task| task.is_nt_personality()) else { return; };
+    // SAFETY: forwarded caller contract.
+    unsafe { crate::nt_service_frame::interrupt(task, regs) }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn interrupt_nt_service(_task: Option<&sched::Task>, _regs: *mut UserRegs) {}
+
+/// Apply a context set while the NT service `regs` returns from was
+/// interrupted (`nt_service_frame::settle`).
 /// # SAFETY: `regs` is the live return-to-user frame this pass owns.
 #[cfg(target_arch = "x86_64")]
 unsafe fn settle_nt_service(task: Option<&sched::Task>, regs: *mut UserRegs, restarting: bool) {
@@ -219,6 +232,10 @@ unsafe fn exit_to_user_mode_loop_slow(
     // number, and `rt_sigreturn` already lets the process choose its own PC
     // outright.
     let mut owe_signal_arm = from_syscall && syscall::restart::is_restart_code(rv);
+    // An NT service leaving to be restarted is recorded before any work of
+    // this return can read or set the thread's context.
+    // SAFETY: this executor owns the live user frame until it returns.
+    if owe_signal_arm { unsafe { interrupt_nt_service(current, regs) }; }
     // Set once a delivery rewrote the frame to re-enter a syscall, or seeded
     // the aarch64 handler's first argument: that word must reach the
     // dispatcher's return slot unmodified.
@@ -286,8 +303,8 @@ unsafe fn exit_to_user_mode_loop_slow(
             unsafe { sched::live::nt_suspend::suspend_current_if_requested(); }
         }
         if exception_pending || apc_pending {
-            // A delivery records the frame it interrupts: a caller context
-            // set inside a completed service takes effect first.
+            // A delivery records the frame it interrupts: a context set
+            // while a now completed service was interrupted applies first.
             // SAFETY: this pass owns the live user frame.
             unsafe { settle_nt_service(current, regs, syscall_pass && syscall::restart::is_restart_code(rv)) };
         }
@@ -321,7 +338,7 @@ unsafe fn exit_to_user_mode_loop_slow(
         klog::write_raw(b"[BUG] exit_to_user_mode_loop: work never cleared\n");
     }
     // Every restart decision is applied by now: a service that completed
-    // returns to the caller context set while it ran.
+    // returns to the context set while it was interrupted.
     // SAFETY: this executor owns the live user frame until it returns.
     unsafe { settle_nt_service(current, regs, false) };
     // Linux excludes `_TIF_RSEQ` from the repeat mask, then consumes the event

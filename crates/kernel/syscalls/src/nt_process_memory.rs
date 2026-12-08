@@ -65,16 +65,51 @@ pub(crate) fn write_remote(target: &vmm::AddressSpace, va: u64, bytes: &[u8]) ->
         let Some(dst) = va.checked_add(written as u64) else { break; };
         let count = (bytes.len() - written).min((PAGE - (dst & (PAGE - 1))) as usize);
         let Some(page) = hal::UserVirtAddr::new(dst & !(PAGE - 1)) else { break; };
-        let Some(vma) = target.find_vma(page) else { break; };
-        if !vma.prot.contains(vmm::VmaProt::WRITE) { break; }
-        if pmm::user_as::prefault_user_range_with_access(target, dst & !(PAGE - 1), count as u64, vmm::FaultAccess::Write).is_err() { break; }
+        let Some(vma) = target.find_vma(page) else { short_write(dst, SHORT_UNMAPPED, None); break; };
+        if !vma.prot.contains(vmm::VmaProt::WRITE) { short_write(dst, SHORT_NOT_WRITABLE, Some(&vma)); break; }
+        if pmm::user_as::prefault_user_range_with_access(target, dst & !(PAGE - 1), count as u64, vmm::FaultAccess::Write).is_err() {
+            short_write(dst, SHORT_FAULT, Some(&vma));
+            break;
+        }
         // SAFETY: the target range was just faulted writable; the source is
         // a kernel buffer distinct from the target's user pages.
         let n = unsafe { pmm::user_as::write_foreign_user(target, dst, &bytes[written..written + count], false) };
         written += n;
-        if n != count { break; }
+        if n != count { short_write(dst, SHORT_COPY, Some(&vma)); break; }
     }
     written
+}
+
+/// Why a remote write stopped short: no mapping, no write right, the write
+/// fault refused, or the copy itself stopped.
+const SHORT_UNMAPPED: u64 = 1;
+const SHORT_NOT_WRITABLE: u64 = 2;
+const SHORT_FAULT: u64 = 3;
+const SHORT_COPY: u64 = 4;
+
+/// Name a remote write that stopped short and the mapping it stopped in. The
+/// caller sees only a partial-copy warning, which the refusal trace does not
+/// report. # C: O(1)
+fn short_write(va: u64, reason: u64, vma: Option<&vmm::Vma>) {
+    klog::write_raw(b"[WINDOWS-NT-REMOTE-WRITE-SHORT] va=");
+    klog::write_hex_u64(va);
+    klog::write_raw(b" reason=");
+    klog::write_hex_u64(reason);
+    if let Some(vma) = vma {
+        klog::write_raw(b" vma=");
+        klog::write_hex_u64(vma.start.as_u64());
+        klog::write_raw(b"-");
+        klog::write_hex_u64(vma.end.as_u64());
+        klog::write_raw(b" prot=");
+        klog::write_hex_u64(vma.prot.bits() as u64);
+        klog::write_raw(b" may=");
+        klog::write_hex_u64(vma.may_prot.bits() as u64);
+        klog::write_raw(b" flags=");
+        klog::write_hex_u64(vma.flags.bits() as u64);
+        klog::write_raw(b" kernel-bytes=");
+        klog::write_hex_u64(u64::from(matches!(vma.backing, vmm::VmaBacking::KernelBytes { .. })));
+    }
+    klog::write_raw(b"\n");
 }
 
 /// Read `out.len()` bytes at `va` of another process's address space, page

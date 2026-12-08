@@ -1,12 +1,11 @@
 //! Live-frame side of `sched::nt_exception::service_frame`: the one place a
 //! thread's saved entry frame becomes the user context a caller reads or
-//! writes, and where a caller context set inside a service is applied when
-//! the service completes.
+//! writes, and where a context set while an interrupted NT service ran is
+//! applied when that service completes.
 
 #![cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 
 use sched::nt_exception::context::X64Registers;
-use sched::nt_exception::service_frame::{self, StubFrame};
 use sched::Task;
 
 /// The register record of an entry frame. # C: O(1)
@@ -30,54 +29,43 @@ pub(crate) fn store(frame: &mut hal_x86_64::PtRegs, regs: &X64Registers) {
     frame.rflags = hal::uregs::x86_64::sigreturn_eflags(frame.rflags, regs.rflags);
 }
 
-/// The dispatcher stub address of `task`'s process, when it has the NT
-/// runtime support region. # C: O(log N_address_spaces)
-pub(crate) fn dispatcher(task: &Task) -> Option<u64> {
-    let mm = task.clone_mm()?;
-    elf_load::elf_modules::nt_support(mm.root_pa()).map(|support| support.wine_dispatcher)
+/// `task`'s user context for its resume `frame`. # C: O(1)
+pub(crate) fn context(task: &Task, frame: &hal_x86_64::PtRegs) -> X64Registers {
+    task.nt_service.context_of(&regs_of(frame))
 }
 
-/// The stub frame at `rsp` in `task`'s address space, which need not be the
-/// current one (a debugger reading a stopped thread). # C: O(frame bytes)
-pub(crate) fn read_stub(task: &Task, rsp: u64) -> Option<StubFrame> {
-    let mm = task.clone_mm()?;
-    let mut stub = [0u8; pe::nt_stub::X64_WINE_DISPATCHER_FRAME_BYTES];
-    (pmm::user_as::access_remote_read(&mm, rsp, &mut stub, false) == stub.len()).then_some(stub)
-}
-
-/// `task`'s user context for resume `frame`: the frame, or its service
-/// caller's context. `None` when that caller's stub frame is unreadable.
-/// # C: O(frame bytes)
-pub(crate) fn context(task: &Task, frame: &hal_x86_64::PtRegs) -> Option<X64Registers> {
-    service_frame::context_of(&regs_of(frame), dispatcher(task), &task.nt_service_caller, |rsp| read_stub(task, rsp))
-}
-
-/// Make `regs` (already a complete, validated user context) `task`'s
-/// context: written into `frame`, or, when `frame` is in a service, held for
-/// that service's completion with the frame left the stub's.
-/// `Some(frame)` when the frame changed and must be written back. # C: O(1)
+/// Make `regs` (a complete, validated user context) `task`'s context:
+/// held while `frame` is an interrupted service, else written into the
+/// frame. `Some(frame)` when the frame changed and must be written back.
+/// # C: O(1)
 pub(crate) fn set_context(task: &Task, frame: &hal_x86_64::PtRegs, regs: &X64Registers) -> Option<hal_x86_64::PtRegs> {
-    match service_frame::set_target(&regs_of(frame), dispatcher(task)) {
-        service_frame::SetTarget::Frame => { let mut next = *frame; store(&mut next, regs); Some(next) }
-        service_frame::SetTarget::Service(key) => {
-            let mut sanitized = *regs;
-            sanitized.rflags = hal::uregs::x86_64::sigreturn_eflags(frame.rflags, regs.rflags);
-            task.nt_service_caller.set(key, sanitized);
-            None
-        }
-    }
+    let mut sanitized = *regs;
+    sanitized.rflags = hal::uregs::x86_64::sigreturn_eflags(frame.rflags, regs.rflags);
+    if task.nt_service.set(&regs_of(frame), sanitized) { return None; }
+    let mut next = *frame;
+    store(&mut next, &sanitized);
+    Some(next)
 }
 
-/// Apply a caller context held for the service `regs` returns from:
-/// `restarting` when this pass has not yet rewound an interrupted service.
-/// The status in `Rax` stays the service's.
+/// Record the interrupted service `regs` returns from with a restart code,
+/// before any system work of this return can read or set the context.
 /// # SAFETY: `regs` is the live return-to-user frame this pass owns.
-/// # C: O(1) with nothing held
+/// # C: O(1)
+pub(crate) unsafe fn interrupt(task: &Task, regs: *const hal_x86_64::PtRegs) {
+    // SAFETY: caller's contract — this pass exclusively owns the live frame.
+    task.nt_service.interrupt(&regs_of(unsafe { &*regs }));
+}
+
+/// Apply a context held for the interrupted service `regs` completes:
+/// `restarting` when this pass has not yet rewound it. The status in `Rax`
+/// stays the service's.
+/// # SAFETY: `regs` is the live return-to-user frame this pass owns.
+/// # C: O(1) with nothing recorded
 pub(crate) unsafe fn settle(task: &Task, regs: *mut hal_x86_64::PtRegs, restarting: bool) {
-    if !task.nt_service_caller.armed() { return; }
+    if !task.nt_service.armed() { return; }
     // SAFETY: caller's contract — this pass exclusively owns the live frame.
     let frame = unsafe { &mut *regs };
-    if let Some(next) = service_frame::settle(&regs_of(frame), dispatcher(task), restarting, &task.nt_service_caller) {
+    if let Some(next) = task.nt_service.settle(&regs_of(frame), restarting) {
         let rax = frame.rax;
         store(frame, &next);
         frame.rax = rax;

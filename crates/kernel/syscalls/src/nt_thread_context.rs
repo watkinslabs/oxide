@@ -13,8 +13,9 @@
 //!   runtime's thunk resumes, as the reference reports a new thread's
 //!   initial context and takes a set of it before the thread starts.
 //!
-//! A thread inside an NT service reports and takes its service caller's
-//! context, as a native trap frame does (`nt_service_frame`).
+//! A set while the thread's NT service is interrupted for a restart is held
+//! until that service completes, never written into the frame the restart
+//! rewinds (`nt_service_frame`).
 //!
 //! The group rules are `sched::nt_exception::thread_context`'s.
 
@@ -89,9 +90,9 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
     if running && task.thread_group.nt_thread_start().is_some_and(|start| at_start_entry(frame.rip, frame.rsp, frame.rcx, start.init_thunk)) {
         return on_start_record(task, &mut frame, op, record);
     }
-    // Outside a service the frame is the context; inside one, the service
-    // caller's (`nt_service_frame`).
-    let regs = crate::nt_service_frame::context(task, &frame).ok_or(STATUS_ACCESS_DENIED)?;
+    // The frame is the context, unless it is an interrupted service a set
+    // context is held for (`nt_service_frame`).
+    let regs = crate::nt_service_frame::context(task, &frame);
     match op {
         Op::Get => {
             // SAFETY: perform's own contract — `task` is current or quiescent.

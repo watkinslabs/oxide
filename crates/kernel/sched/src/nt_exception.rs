@@ -9,7 +9,7 @@
 //!   `fault`   — hardware trap -> EXCEPTION_RECORD decode, both arches.
 //!   `context` — register image -> the dispatcher frame's CONTEXT.
 //!   `thread_context` — `NtGet/SetContextThread` group rules.
-//!   `service_frame` — the caller context of a thread inside an NT service.
+//!   `service_frame` — a context set on a thread whose service was interrupted.
 
 use alloc::boxed::Box;
 use sync::{Spinlock, TaskList as TaskListClass};
