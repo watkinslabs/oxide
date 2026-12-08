@@ -2,6 +2,9 @@
 // `vfs::Inode` into the `vmm::FileBacking` trait the demand-page
 // handler dispatches on. Ext4 regular files and shmem use the inode's
 // address space. A backing supplies a read cache for inodes without one.
+// A stacking filesystem's file is mapped through the backing file its
+// `FileOps::mmap_backing_file` names (Linux `backing_file_mmap`): pages come
+// from that file, while name and identity stay the mapper's file.
 
 use alloc::sync::Arc;
 
@@ -13,7 +16,12 @@ use vmm::{FileBacking, FileBackingError, SharedFrame};
 
 /// File backing for `VmaBacking::File`.
 pub struct InodeFileBacking {
+    /// The open file whose pages this mapping is made of (Linux `vm_file`).
     file: vfs::FileRef,
+    /// The file the mapper named (Linux `file_user_inode`): what
+    /// `/proc/<pid>/maps`, a core dump and `mprotect` see. Same as `file`
+    /// unless that is a stacking filesystem's backing file.
+    user: vfs::FileRef,
     /// Read fallback for an inode without an address space.
     cache: PageCache,
     /// Path this backing was established from, for the mapping table a core
@@ -26,11 +34,18 @@ pub struct InodeFileBacking {
 }
 
 impl InodeFileBacking {
-    /// Retain the open file description until the last mapping releases this backing.
+    /// Map `file`, through its backing file when it has one. Retains both
+    /// open descriptions until the last mapping releases this backing.
+    /// # Ctx: process # Sleeps: y # C: O(1) + backing-file resolution
+    pub fn new(file: vfs::FileRef, path: alloc::vec::Vec<u8>) -> Result<Arc<Self>, vfs::VfsError> {
+        let data = file.f_op().mmap_backing_file(&file)?.unwrap_or_else(|| file.clone());
+        Ok(Self::over(data, file, path))
+    }
+
     /// # C: O(1)
-    pub fn new(file: vfs::FileRef, path: alloc::vec::Vec<u8>) -> Arc<Self> {
-        let noreuse = file.f_mode().contains(vfs::Fmode::NOREUSE);
-        Arc::new(Self { file, cache: PageCache::new(), path, noreuse })
+    fn over(file: vfs::FileRef, user: vfs::FileRef, path: alloc::vec::Vec<u8>) -> Arc<Self> {
+        let noreuse = user.f_mode().contains(vfs::Fmode::NOREUSE);
+        Arc::new(Self { file, user, cache: PageCache::new(), path, noreuse })
     }
 }
 
@@ -57,17 +72,17 @@ pub fn anonymous_file(created: vfs::InodeHold, name: &str) -> vfs::FileRef {
 pub fn anonymous_backing(created: vfs::InodeHold, name: &str) -> Arc<InodeFileBacking> {
     let file = anonymous_file(created, name);
     let path = file.dentry().dentry_path(None).into_bytes();
-    InodeFileBacking::new(file, path)
+    InodeFileBacking::over(file.clone(), file, path)
 }
 
 const PAGE: usize = 4096;
 
 impl FileBacking for InodeFileBacking {
     fn mprotect(&self, shared_write: bool, executable: bool, execmod: bool) -> Result<(), FileBackingError> {
-        ::fs::selinux::perm::mprotect_file(self.file.inode(), shared_write, executable, execmod)
+        ::fs::selinux::perm::mprotect_file(self.user.inode(), shared_write, executable, execmod)
             .map_err(vfs_error)
     }
-    fn dev(&self) -> u64 { u64::from(self.file.inode().stat_dev().raw()) }
+    fn dev(&self) -> u64 { u64::from(self.user.inode().stat_dev().raw()) }
 
     /// `hstate_file` — the huge-page granule this file's pages ARE, or 0 for a
     /// file of ordinary base pages. Read from the inode's own filesystem, so a
@@ -178,9 +193,9 @@ impl FileBacking for InodeFileBacking {
     }
 
     fn size_hint(&self) -> u64 { self.file.inode().size() }
-    fn ino(&self) -> u64 { self.file.inode().ino() }
-    fn i_nlink(&self) -> u32 { self.file.inode().nlink() }
-    fn i_mode(&self) -> u16 { self.file.inode().i_mode() }
+    fn ino(&self) -> u64 { self.user.inode().ino() }
+    fn i_nlink(&self) -> u32 { self.user.inode().nlink() }
+    fn i_mode(&self) -> u16 { self.user.inode().i_mode() }
 
     /// # C: O(1)
     fn map_path(&self) -> Option<&[u8]> {

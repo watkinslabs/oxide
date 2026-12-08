@@ -71,8 +71,10 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
     let protection = if access & SERVER_MAPPING_ACCESS_WRITE != 0 { vmm::VmaProt::READ | vmm::VmaProt::WRITE } else { vmm::VmaProt::READ };
     let Some(source) = crate::nt_section_memory::view_source(&section, start, false) else { return STATUS_INVALID_PARAMETER; };
     let (backing, sharing) = match source {
-        crate::nt_section_memory::ViewSource::File(file) =>
-            (vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: start }, vmm::VmaFlags::PRIVATE),
+        crate::nt_section_memory::ViewSource::File(file) => match crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()) {
+            Ok(backing) => (vmm::VmaBacking::File { backing, off: start }, vmm::VmaFlags::PRIVATE),
+            Err(e) => return crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e)),
+        },
         crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
     };
     let placement = match base { 0 => vmm::MmapPlacement::Advisory(None), value => { let Some(address) = hal::UserVirtAddr::new(value) else { return STATUS_INVALID_PARAMETER; }; vmm::MmapPlacement::FixedNoReplace(address) } };

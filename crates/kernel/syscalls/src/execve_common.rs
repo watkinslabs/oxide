@@ -307,7 +307,7 @@ pub(crate) fn install_execfd(cur: &sched::Task, file: Option<vfs::FileRef>) -> R
 pub(crate) fn image_backing(vp: &vfs::VfsPath) -> Result<alloc::sync::Arc<dyn vmm::FileBacking>, i64> {
     let file = image_file(vp)?;
     let path = file.dentry().dentry_path(None);
-    Ok(crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()))
+    Ok(crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()).map_err(crate::namei_common::errno_from_vfs)?)
 }
 
 /// A read-only open of an image file under the caller's credentials.

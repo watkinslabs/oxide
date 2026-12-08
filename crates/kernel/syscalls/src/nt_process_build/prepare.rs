@@ -88,8 +88,9 @@ pub(crate) fn prepare(cur: &sched::Task, request: ImageRequest<'_>, runtime: &su
     let catalog = &*runtime.catalog;
     let bootstrap = &*runtime.bootstrap;
     let files = elf_load::pe_runtime_loader::ImageFiles { image: file, runtime: runtime.runtime_file.clone(),
-        image_pages: pages.as_ref().map(crate::nt_image_section::image_pages),
-        runtime_pages: runtime.runtime_pages.as_ref().map(crate::nt_image_section::image_pages) };
+        image_pages: pages.as_ref().map(crate::nt_image_section::image_pages).transpose().map_err(crate::namei_common::errno_from_vfs)?,
+        runtime_pages: runtime.runtime_pages.as_ref().map(crate::nt_image_section::image_pages).transpose()
+            .map_err(crate::namei_common::errno_from_vfs)? };
     // The initial thread's stack is sized like every other thread's: from the
     // image header's reservation and commit (`thread_stack_size`, whose floor
     // carries the extent the runtime's thread-start path scrubs).

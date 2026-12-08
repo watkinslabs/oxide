@@ -153,7 +153,10 @@ fn map_named(cur: &sched::Task, name: alloc::string::String, pointer: u64, size:
         Ok(file) => file,
         Err(e) => return crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e)),
     };
-    let backing = crate::mmap_file::InodeFileBacking::new(file, path.into_bytes());
+    let backing = match crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()) {
+        Ok(backing) => backing,
+        Err(e) => return crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e)),
+    };
     let address = match mm.mmap(None, mapped as usize, vmm::VmaProt::READ, vmm::VmaFlags::PRIVATE,
         vmm::VmaBacking::File { backing, off: 0 }, false) {
         Ok(address) => address.as_u64(),
