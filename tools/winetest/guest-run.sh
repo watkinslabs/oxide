@@ -9,6 +9,9 @@ W=/windows/c/winetest
 O=$S/out
 mkdir -p "$W" "$O"
 cp "$S"/bin/*.exe "$W"/ || { echo copy-failed > "$O/ERROR"; exit 1; }
+# Side-by-side store as machine setup left it: the common-controls 6.0
+# manifest and assembly directory decide whether v6 binds at run time.
+ls -laR /windows/c/windows/winsxs > "$O/winsxs.txt" 2>&1
 . "$S/guest-config.sh"
 i=0
 while [ "$i" -lt "$SESSION_WAIT" ]; do
