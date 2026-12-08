@@ -19,3 +19,19 @@ fn the_script_stops_both_registry_owners_before_archiving_every_output() {
     for output in OUTPUTS { assert!(script[archive..].contains(output)); }
     assert!(script.contains("mount -t 9p") && script.contains(SHARE_TAG));
 }
+
+#[test]
+fn the_script_keeps_the_setup_journal_before_reporting() {
+    let script = script_text();
+    let journal = script.find(&format!("-u oxide-windows-setup.service > \"$share/{SETUP_JOURNAL}\"")).unwrap();
+    let done = script.find("> \"$share/DONE\"").unwrap();
+    assert!(journal < done);
+}
+
+#[test]
+fn the_debug_dropin_carries_only_a_plain_channel_spec() {
+    assert_eq!(debug_dropin_text("+msi,fixme-all").as_deref(), Some("[Service]\nEnvironment=WINEDEBUG=+msi,fixme-all\n"));
+    assert_eq!(debug_dropin_text(""), None);
+    assert_eq!(debug_dropin_text("+msi\nExecStart=/bin/sh"), None);
+    assert_eq!(debug_dropin_text("+msi \"x\""), None);
+}
