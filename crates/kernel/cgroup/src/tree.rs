@@ -4,7 +4,7 @@
 // - `bpf_types`: attach-neutral cgroup-BPF state and pinned runtime handles.
 // - `bpf_attach`: per-type direct mutation and effective-list publication.
 // - `hierarchy`: mount/lookup/create/remove and directory surface helpers.
-// - `accounting`: proc/thread/memory/io/cpu accounting and freezer state.
+// - `accounting`: proc/thread/io/cpu accounting, memory readers over `memcg`, freezer.
 // - `hugetlb_types`: huge-page granule identity, counter pair, file tables.
 // - `hugetlb`: hugetlb charge/uncharge, limits, dying CSS lifetime and files.
 // - `files`: cgroup control-file read/write handling.

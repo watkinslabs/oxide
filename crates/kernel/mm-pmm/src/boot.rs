@@ -9,6 +9,13 @@ use core::sync::atomic::Ordering;
 #[cfg(target_os = "oxide-kernel")]
 const MIB: usize = 1024 * 1024;
 
+/// Memcg a kernel-heap growth is charged to (Linux `active_memcg`): the
+/// CPU's allocation context in task context; the root in hard-IRQ or softirq
+/// context, never the interrupted task's cgroup. # C: O(1)
+pub fn heap_growth_memcg(context_memcg: u64, in_task: bool) -> u64 {
+    if in_task { context_memcg } else { cgroup::ROOT_CGROUP }
+}
+
 /// kalloc grow callback (matches `kalloc::GrowFn`): allocate a
 /// power-of-two run (≥1 MiB) from the buddy allocator, return its HHDM VA
 /// + size, else None. Mirrors Linux `__get_free_pages(GFP_KERNEL)`.
@@ -26,8 +33,11 @@ pub fn kalloc_grow(min_extra: usize, memcg: u64) -> Option<(usize, usize)> {
     if pages < PAGES_PER_MIB { pages = PAGES_PER_MIB; }
     let order = pages.trailing_zeros() as u8;
     let bytes = (pages * PAGE_SIZE) as u64;
+    let memcg = heap_growth_memcg(memcg, sched::preempt::in_task());
+    // Growth runs with IRQs off, possibly inside a TREE or other spinlock
+    // section: it charges atomically (no reclaim, no hierarchy lock).
     if memcg != cgroup::NO_MEMCG
-        && !cgroup::try_charge_memory(memcg, cgroup::MemoryKind::SlabUnreclaimable, bytes) {
+        && !cgroup::try_charge_memory_atomic(memcg, cgroup::MemoryKind::SlabUnreclaimable, bytes) {
         return None;
     }
     let pfn = match pmm.alloc(Order(order)) {
@@ -243,3 +253,6 @@ pub fn log_memmap(regions: &[boot_info::BootMemRegion]) {
     klog::write_dec_u64(bootloader / MIB as u64); klog::write_raw(b" MiB bootloader-reclaim, ");
     klog::write_dec_u64(reserved / MIB as u64); klog::write_raw(b" MiB reserved\n");
 }
+
+#[cfg(test)]
+mod tests;

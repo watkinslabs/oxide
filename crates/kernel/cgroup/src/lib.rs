@@ -21,6 +21,7 @@ pub mod policy;
 pub mod root_flags;
 pub mod state;
 pub mod tree;
+pub mod memcg;
 mod fork;
 mod fork_lock;
 mod membership;
@@ -46,7 +47,7 @@ pub use state::{
 };
 use state::{
     SIGKILL, TREE, cpuset_hook, freeze_hook, migrate_task, notify_events_chain,
-    notify_events_self, group_release_hook, memory_pressure_hook, signal_hook, weight_hook,
+    notify_events_self, group_release_hook, signal_hook, weight_hook,
 };
 
 /// Mount-point of the unified hierarchy.
@@ -64,6 +65,10 @@ pub const NO_MEMCG: u64 = 0;
 static KERNEL_CONTEXT_MEMCG: AtomicU64 = AtomicU64::new(ROOT_CGROUP);
 
 pub use hugetlb::{try_charge_hugetlb, uncharge_hugetlb};
+pub use memcg::{
+    record_memory_event, try_charge_memcg, try_charge_memory, try_charge_memory_atomic, try_charge_swap,
+    uncharge_memcg, uncharge_memory, uncharge_swap,
+};
 pub use tree::{
     BpfAttachAnchor, BpfAttachError, BpfAttachMode, BpfAttachOrder, BpfAttachPosition, BpfAttachQuery,
     BpfDeviceError, BpfDeviceMode, BpfDeviceQuery, CgroupBpfAttachType, CgroupBpfRuntime,
@@ -296,68 +301,6 @@ pub fn rmdir_child(parent_cgid: u64, name: &str) -> KResult<()> {
 }
 // --- sched glue ----------------------------------------------------
 
-/// Try to charge resident bytes to an allocating memcg. Page allocation and
-/// COW paths store this `cgid` in PageMeta and use it again on final release.
-/// # C: O(depth · subtree)
-pub fn try_charge_memcg(cgid: u64, bytes: u64) -> bool {
-    try_charge_memory(cgid, MemoryKind::Anon, bytes)
-}
-
-/// Charge a concrete resident-memory class to its canonical cgroup owner.
-/// The caller must retain both `cgid` and `kind` until its matching release.
-/// # C: O(depth · subtree)
-pub fn try_charge_memory(cgid: u64, kind: MemoryKind, bytes: u64) -> bool {
-    loop {
-        let transition = {
-            let mut t = TREE.lock();
-            if !t.is_mounted() { return true; }
-            t.try_charge_memory_transition(cgid, kind, bytes)
-        };
-        match transition {
-            MemoryCharge::Charged { crossed_high } => {
-                if crossed_high {
-                    // A high event names a real charge-side threshold crossing.
-                    // Reclaim/throttle runs after the event has become observable,
-                    // never under TREE, and cannot fabricate a later crossing.
-                    record_memory_event(cgid, MemoryEvent::High);
-                    if let Some(hook) = memory_pressure_hook() {
-                        let _ = hook(cgid, MemoryPressure::High);
-                    }
-                }
-                return true;
-            }
-            MemoryCharge::Max { limit_cgid } => {
-                let retry = memory_pressure_hook()
-                    .map(|hook| hook(cgid, MemoryPressure::Max { limit_cgid }) == MemoryPressureResult::Retry)
-                    .unwrap_or(false);
-                if !retry { return false; }
-            }
-        }
-    }
-}
-
-/// Uncharge resident bytes from the cgid stored in the released PageMeta.
-/// # C: O(log n)
-pub fn uncharge_memcg(cgid: u64, bytes: u64) {
-    let mut t = TREE.lock();
-    if t.is_mounted() { t.uncharge_memcg(cgid, bytes); }
-}
-
-/// Release a concrete resident-memory class from its canonical owner.
-/// # C: O(log n)
-pub fn uncharge_memory(cgid: u64, kind: MemoryKind, bytes: u64) {
-    let mut t = TREE.lock();
-    if t.is_mounted() { t.uncharge_memory(cgid, kind, bytes); }
-}
-
-/// Record an event at the lifecycle owner that observed it.  This never
-/// guesses reclaim or OOM outcomes; those owners call it only after truth.
-/// # C: O(log n)
-pub fn record_memory_event(cgid: u64, event: MemoryEvent) {
-    let mut t = TREE.lock();
-    if t.is_mounted() { t.record_memory_event(cgid, event); }
-}
-
 /// Snapshot the member tasks beneath `cgid` for the scheduler's canonical
 /// cgroup OOM selection.  Membership stays owned by the hierarchy; task
 /// liveness and signal delivery remain scheduler-owned. # C: O(subtree)
@@ -376,51 +319,12 @@ pub fn memory_oom_group(cgid: u64) -> bool {
     TREE.lock().node(cgid).map(|node| node.mem_oom_group).unwrap_or(false)
 }
 
-/// Compatibility wrapper for pre-PageMeta allocation sites. New page-backed
-/// callers must resolve once and retain the returned cgid in their metadata.
-/// # C: O(depth · subtree)
-pub fn try_charge(pid: u64, bytes: u64) -> bool {
-    let cgid = {
-        let t = TREE.lock();
-        if !t.is_mounted() { return true; }
-        t.cgroup_of(pid)
-    };
-    try_charge_memcg(cgid, bytes)
-}
-
-/// Compatibility wrapper paired with `try_charge` for legacy non-page
-/// reservations. Page release paths must use `uncharge_memcg` directly.
-/// # C: O(log n)
-pub fn uncharge(pid: u64, bytes: u64) {
-    let mut t = TREE.lock();
-    if !t.is_mounted() { return; }
-    let cgid = t.cgroup_of(pid);
-    t.uncharge_memcg(cgid, bytes);
-}
-
 /// Cgroup id currently owning `pid`'s memory charges. Root is returned when
 /// cgroup v2 is unmounted or the task has no explicit membership.
 /// # C: O(log n)
 pub fn cgroup_of(pid: u64) -> u64 {
     let t = TREE.lock();
     t.cgroup_of(pid)
-}
-
-/// Reserve a canonical swap slot against its allocating memcg's
-/// `memory.swap.max`. A slot owns the charge until its final PTE reference is
-/// removed, independent of later task migration.
-/// # C: O(depth · subtree)
-pub fn try_charge_swap(cgid: u64, bytes: u64) -> bool {
-    let mut t = TREE.lock();
-    if !t.is_mounted() { return true; }
-    t.try_charge_swap(cgid, bytes)
-}
-
-/// Release a canonical swap-slot charge after final slot destruction.
-/// # C: O(log n)
-pub fn uncharge_swap(cgid: u64, bytes: u64) {
-    let mut t = TREE.lock();
-    if t.is_mounted() { t.uncharge_swap(cgid, bytes); }
 }
 
 /// Charge a completed block I/O of `bytes` to `pid`'s cgroup io.stat.
