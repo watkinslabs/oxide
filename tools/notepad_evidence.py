@@ -275,7 +275,7 @@ def menu_bar_word(path, rect, word):
         return best
     # Sparse full-frame OCR can discard the short, underlined menu glyphs.
     # Segment overlapping rows and enlarge them; require the complete menu
-    # sequence on one OCR line before accepting coordinates from a crop.
+    # sequence on one painted row before accepting coordinates from a crop.
     from PIL import Image
     captions = ("file", "edit", "format", "view", "help")
     scale, band, step = 3, 40, 20
@@ -285,12 +285,30 @@ def menu_bar_word(path, rect, word):
             crop = image.crop((left, y, right, min(y + band, end)))
             target = Path(directory) / "band.png"
             crop.resize((crop.width * scale, crop.height * scale)).save(target)
-            rows = list(_tsv_words(target))
-            for key in dict.fromkeys(row[5] for row in rows):
-                line = sorted((row for row in rows if row[5] == key), key=lambda row: row[1])
-                if tuple(row[0].strip(".:").lower() for row in line) != captions:
-                    continue
-                for text, x, dy, width, height, _ in line:
-                    if text.lower() == word.lower():
-                        return left + x // scale, y + dy // scale, (width + scale - 1) // scale, (height + scale - 1) // scale
+            for line in painted_rows(list(_tsv_words(target))):
+                texts = [row[0].strip(".:").lower() for row in line]
+                for start in range(len(texts) - len(captions) + 1):
+                    if tuple(texts[start:start + len(captions)]) != captions:
+                        continue
+                    for text, x, dy, width, height, _ in line[start:start + len(captions)]:
+                        if text.strip(".:").lower() == word.lower():
+                            return left + x // scale, y + dy // scale, (width + scale - 1) // scale, (height + scale - 1) // scale
     return None
+
+
+def painted_rows(words):
+    """OCR words grouped into rows by where they are painted, left to right.
+    Sparse-text OCR numbers each word its own block, so its line keys never
+    join a menu bar's five captions; two words share a row when each one's
+    vertical centre lies inside the other's box."""
+    rows = []
+    for word in sorted(words, key=lambda row: (row[2], row[1])):
+        centre = word[2] + word[4] / 2
+        for row in rows:
+            head = row[0]
+            if head[2] <= centre <= head[2] + head[4] and word[2] <= head[2] + head[4] / 2 <= word[2] + word[4]:
+                row.append(word)
+                break
+        else:
+            rows.append([word])
+    return [sorted(row, key=lambda row: row[1]) for row in rows]
