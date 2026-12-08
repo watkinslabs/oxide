@@ -118,7 +118,7 @@ pub fn seed_initial_pkru(img: &mut [u8]) {
     if !xsave_active() { return; }
     let off = PKRU_XSAVE_OFF.load(Ordering::Acquire);
     if off == 0 { return; }
-    let _ = seed_pkru_component(img, off, crate::pkru_init_value());
+    let _ = seed_pkru_component(img, off, crate::pkru::pkru_init_value());
 }
 
 /// Write a PKRU component into a standard-format XSAVE image. Kept pure so

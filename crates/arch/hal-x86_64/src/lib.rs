@@ -10,6 +10,7 @@ extern crate alloc;
 mod context;
 mod cpu;
 pub mod cpucaps;
+pub mod clocksource;
 mod cpuid;
 mod cpuid_fault;
 pub mod cpufreq;
@@ -63,7 +64,6 @@ pub use cpuid_fault::{cpuid_fault_kind, cpuid_fault_supported, cpuid_faulting_en
     CPUID_FAULT_AMD, CPUID_FAULT_INTEL, CPUID_FAULT_NONE};
 pub use cpuid::{acpi_mwait_supported, brand as cpuid_brand, family_model as cpuid_family_model, hypervisor_present, initial_apic_id, vendor as cpuid_vendor};
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub use cpuid::tsc_khz_from_cpuid;
 pub use pkru::{arch_max_pkey, ospke_enabled, pkru_init_value, pkru_write_default, read_pkru, setup_pku, write_pkru};
 pub use debugreg::{validate_addr as validate_dr_addr, validate_dr7, DebugRegs, Dr6Status,
     Dr7Error, HBP_NUM};
@@ -114,7 +114,7 @@ pub use syscall::{
     LINUX_CURRENT_TASK_OFFSET,
 };
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub use timer::{calibrate_tsc_khz, read_rtc_unix_secs};
+pub use timer::read_rtc_unix_secs;
 pub use timer::{set_tsc_khz, tsc_khz, X86TimerOps};
 pub use tsd::{cr4_with_tsd, set_tsd, CR4_TSD};
 pub use tss::{

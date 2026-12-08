@@ -15,8 +15,9 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | DONE | R1557 | `OXIDE_QEMU_CPU` (`x86_cpu_model`), default host/KVM, Haswell-v4/TCG | — | — |
 | DONE | R1557 | `AT_HWCAP` = CPUID.1 EDX; `/proc/cpuinfo` flags from record; NT feature vector from record | ELF_HWCAP = capability word 0; cpuinfo renders capability flags | — |
 | OPEN | — | Direct map sized from the memory map (remove 64 GiB clip on no-GBPAGES) | kernel physical mapping init over e820 RAM ranges | KI-2188 |
-| OPEN | — | Calibrated LAPIC one-shot clockevent when no TSC-deadline; HPET broadcast when no ARAT | lapic one-shot + calibration against PM timer/HPET | KI-2189 |
-| OPEN | — | Clocksource: HPET / acpi_pm, TSC watchdog, unstable-TSC demotion | clocksource rating + watchdog | KI-2190 |
+| DONE | B4088 | Calibrated LAPIC one-shot clockevent when no TSC-deadline; no-ARAT timer-stop C-states marked and skipped (HPET broadcast: KI-2200) | lapic one-shot + calibration against PM timer/HPET | KI-2189 |
+| DONE | B4088 | Clocksource: HPET / acpi_pm, TSC watchdog, unstable-TSC demotion; TSC frequency order 15h/16h/MSR/PIT/reference | clocksource rating + watchdog | KI-2190 |
+| OPEN | — | Watchdog inter-CPU skew check; kvm-clock; refined TSC calibration; HPET/PM resume rebase; PIT/HPET global clockevent | clocksource watchdog remote pass, pvclock, refine work | KI-2201..KI-2205 |
 | OPEN | — | PCID/INVPCID per-AS ASIDs with flush fallback | PCID with INVPCID or CR3-based flush | KI-2191 |
 | OPEN | — | SMEP/SMAP/UMIP enable (CR4 + STAC/CLAC in uaccess) | setup_smep/smap/umip when present | KI-2192 |
 | OPEN | — | AMX: ARCH_REQ_XCOMP_PERM + XFD dynamic fpstate; per-task fpstate sized from CPUID (drop 4096 const) | dynamic fpstate, XFD first-use trap, permission | KI-2193 |

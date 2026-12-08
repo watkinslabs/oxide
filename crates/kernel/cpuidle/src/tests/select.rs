@@ -183,3 +183,35 @@ fn each_cpu_selects_accounts_and_enters_its_own_firmware_ladder() {
     assert_eq!(driver.usage(1).expect("CPU1")[1].usage, 1);
     clear_for_tests();
 }
+
+#[test]
+fn a_timer_stop_state_is_replaced_by_the_deepest_state_keeping_its_timer() {
+    let _guard = test_guard();
+    CLOCK_NS.store(0, Ordering::Relaxed);
+    SLEEP_NS.store(50_000_000, Ordering::Relaxed);
+    let ops = alloc::sync::Arc::new(Cpu { refuse: AtomicUsize::new(0), entered: AtomicUsize::new(usize::MAX) });
+    let mut states = alloc::vec![state(0, 0), state(1, 1), state(40, 100), state(100, 400)];
+    states[0].flags |= crate::uapi::FLAG_POLLING;
+    states[3].flags |= crate::uapi::FLAG_TIMER_STOP;
+    let driver = register("oxide_idle", states, ops.clone(), 1).expect("register");
+    for _ in 0..20 { idle_cycle(&driver, &Conditions::new(0, 100_000_000, TICK_NS), clock); }
+    assert_eq!(ops.entered.load(Ordering::Relaxed), 2, "entered a state whose timer stops with no broadcast device");
+    assert_eq!(driver.usage(0).expect("usage")[3].usage, 0);
+    clear_for_tests();
+}
+
+#[test]
+fn deepest_state_search_skips_disabled_forbidden_and_too_slow_states() {
+    let mut states = alloc::vec![state(0, 0), state(1, 1), state(40, 100), state(100, 400)];
+    states[2].flags |= crate::uapi::FLAG_TIMER_STOP;
+    states[3].flags |= crate::uapi::FLAG_TIMER_STOP;
+    let mut usage = crate::usage::new_usage(&states);
+    let stop = crate::uapi::FLAG_TIMER_STOP;
+    assert_eq!(find_deepest_state(&states, &usage, 100_000, stop), 1);
+    assert_eq!(find_deepest_state(&states, &usage, 100_000, 0), 3);
+    assert_eq!(find_deepest_state(&states, &usage, 50_000, 0), 2);
+    usage[1].set_user_disable(true);
+    assert_eq!(find_deepest_state(&states, &usage, 100_000, stop), 0);
+    assert_eq!(entry_index(&states, &usage, 1), 1);
+    assert_eq!(entry_index(&states, &usage, 3), 0);
+}

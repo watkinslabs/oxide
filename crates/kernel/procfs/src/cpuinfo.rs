@@ -36,7 +36,7 @@ fn body() -> Vec<u8> {
         let vendor = hal_x86_64::cpuid_vendor();
         let brand  = hal_x86_64::cpuid_brand();
         let (fam, model, stepping) = hal_x86_64::cpuid_family_model();
-        let mhz = hal_x86_64::tsc_khz_from_cpuid() / 1000;
+        let mhz = hal_x86_64::tsc_khz() / 1000;
         let _ = write!(VecFmt(out),
             "processor\t: {i}\n\
              vendor_id\t: {v}\n\

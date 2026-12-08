@@ -25,31 +25,20 @@ pub fn set_tsc_khz(freq: u32) {
 /// # C: O(1)
 pub fn tsc_khz() -> u32 { TSC_KHZ.load(Ordering::Relaxed) }
 
-/// Read TSC. Pure rdtsc — boot-time CR4.TSC handling lands when the
-/// kernel starts allowing user CPL=3 reads (see `20§12`).
-fn rdtsc() -> u64 {
-    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        let lo: u32; let hi: u32;
-        // SAFETY: `rdtsc` is unprivileged at CPL=0, returns the
-        // 64-bit TSC across edx:eax. No memory effects.
-        unsafe {
-            core::arch::asm!(
-                "rdtsc",
-                lateout("eax") lo, lateout("edx") hi,
-                options(nomem, nostack, preserves_flags),
-            );
-        }
-        ((hi as u64) << 32) | (lo as u64)
+/// Read TSC. # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub(crate) fn rdtsc() -> u64 {
+    let lo: u32; let hi: u32;
+    // SAFETY: `rdtsc` is unprivileged at CPL=0, returns the
+    // 64-bit TSC across edx:eax. No memory effects.
+    unsafe {
+        core::arch::asm!(
+            "rdtsc",
+            lateout("eax") lo, lateout("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
     }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-    {
-        // Host fallback: a monotonic counter so test sequences see a
-        // strictly-non-decreasing `monotonic_ns` if a freq is set.
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        n as u64
-    }
+    ((hi as u64) << 32) | (lo as u64)
 }
 
 /// Read legacy I/O port `p` (8-bit). # SAFETY: caller asserts `p` is a
@@ -121,15 +110,11 @@ pub fn read_rtc_unix_secs() -> u64 {
     }
 }
 
-/// Calibrate the TSC frequency in kHz against PIT channel 2 — the
-/// standard one-shot gate method (Linux `pit_calibrate_tsc`, `23§3`).
-/// Programs channel 2 in mode 0 for the full 65535-tick (~54.9 ms)
-/// window, brackets it with `rdtsc`, and derives
-/// `kHz = tsc_delta * PIT_HZ / count / 1000`. Replaces the boot
-/// hard-coded 2.4 GHz so CLOCK_MONOTONIC tracks real wall-clock (under
-/// KVM the host TSC rate; the hard-coded guess broke systemd's
-/// deadline math). Returns 0 if the count never elapses (caller keeps
-/// a fallback).
+/// TSC frequency in kHz against PIT channel 2 (one-shot gate): channel 2 in
+/// mode 0 for the full 65535-tick (~54.9 ms) window, bracketed with `rdtsc`;
+/// `kHz = tsc_delta * PIT_HZ / count / 1000`. Last early source of
+/// `clocksource::freq::determine`; 0 if the count never elapses (the
+/// clocksource init then calibrates against HPET/PM timer).
 /// # SAFETY: boot-only, single-CPU, IRQs masked. Legacy PIT (0x42/0x43)
 /// + port-B (0x61) are always present on PC-class (q35) machines; the
 /// speaker bit is forced off so no audible side effect.
@@ -165,12 +150,8 @@ pub unsafe fn calibrate_tsc_khz() -> u32 {
 pub struct X86TimerOps;
 
 impl TimerOps for X86TimerOps {
-    /// # C: O(1)
-    fn monotonic_ns() -> Nanos {
-        let khz = TSC_KHZ.load(Ordering::Relaxed);
-        if khz == 0 { return Nanos(0); }
-        Nanos(hal::time::counter_ns(rdtsc(), khz))
-    }
+    /// Current clocksource (`20§12`). # C: O(1)
+    fn monotonic_ns() -> Nanos { Nanos(crate::clocksource::monotonic_ns()) }
 
     /// # SAFETY: writes `IA32_TSC_DEADLINE` MSR via `wrmsr`; caller
     /// owns LVT timer setup per `23§4` (one-shot, vector pre-bound).

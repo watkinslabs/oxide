@@ -1,31 +1,11 @@
-#[cfg(target_os = "oxide-kernel")]
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 use hal::{Nanos, TimerOps};
 
 
 fn program(deadline_ns: u64) -> bool {
+    // The tick-device owner chose the LAPIC mode (`20§12`).
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        if hal_x86_64::X86TimerOps::freq_khz() == 0 { return false; }
-        // SAFETY: LAPIC timer vector is installed and this CPU owns its local timer/MSR.
-        // Entering deadline mode and writing the compare are one hardware
-        // transaction from the scheduler's point of view.  If either half
-        // fails, the LVT may already have left periodic mode.  Restore a
-        // periodic safety tick so the failed arm cannot strand an idle CPU
-        // waiting for an interrupt that the LAPIC will never deliver; the
-        // next tick retries the one-shot transition.
-        let armed = unsafe {
-            crate::lapic::timer_deadline_mode()
-                && hal_x86_64::X86TimerOps::set_oneshot(Nanos(deadline_ns))
-        };
-        if !armed {
-            // SAFETY: this CPU owns its local LAPIC timer.  The fallback is
-            // deliberately periodic and therefore guarantees a retry path; a
-            // timer already periodic is left running, or frequent rearms
-            // would restart its period and starve the tick (`20§12`).
-            unsafe { if !crate::lapic::timer_is_periodic() { let _ = crate::lapic::timer_periodic(1_000_000); } }
-        }
-        return armed;
-    }
+    return crate::clockevent::program(deadline_ns);
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
     {
         if hal_aarch64::ArmTimerOps::freq_khz() == 0 { return false; }

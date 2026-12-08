@@ -1,6 +1,6 @@
 # 23 Time
 
-FROZEN 2026-05-02. Dep:`01`,`02`,`06`,`07`,`14`,`20`,`21`,`22`. Provides:`13`,`15`,`24` (timerfd),`30` (io_uring timeouts), every driver.
+FROZEN 2026-12-08. Dep:`01`,`02`,`06`,`07`,`14`,`20`,`21`,`22`. Provides:`13`,`15`,`24` (timerfd),`30` (io_uring timeouts), every driver.
 ## 1 Purpose
 
 Monotonic clock, wall clock, oneshot timers per-CPU, NTP slewing, vDSO time. Backed by TSC-deadline (x86) / Generic Timer (arm).
@@ -38,10 +38,9 @@ impl HrTimer {
 ## 4 Hardware sources
 
 x86_64:
-- TSC: invariant TSC mandatory (per `03§7`). `rdtsc` ordered with `lfence` before for read.
-- TSC frequency from CPUID 15h or MSR `MSR_PLATFORM_INFO`/calibration.
-- TSC-deadline mode for per-CPU oneshot.
-- HPET: discovery sanity check only; not used as runtime source.
+- Clocksources tsc (300), hpet (250), acpi_pm (200); TSC watched and demoted on skew (`20§12.2`).
+- TSC frequency order `20§12.1`.
+- Per-CPU oneshot: TSC-deadline, else calibrated LAPIC one-shot (`20§12.3`).
 
 aarch64:
 - CNTVCT_EL0: virtual count register.
@@ -50,11 +49,7 @@ aarch64:
 
 ## 5 Boot calibration
 
-1. Read TSC/CNTVCT @ start.
-2. Wait via PIT (x86) or TZ-fallback for 50 ms.
-3. Read again. Compute frequency.
-4. Verify against firmware-claimed frequency (CPUID 15h / CNTFRQ); divergence >1% ⇒ kassert (likely VM weirdness; fall back to firmware value).
-5. Store `freq_khz`,`scale`,`shift` for `cycles_to_ns` math.
+x86_64: `20§12.1` (TSC), `20§12.3` (LAPIC period). aarch64: CNTFRQ_EL0.
 
 ## 6 Read path
 
@@ -149,8 +144,7 @@ Read path (userspace vDSO):
 
 ## 13 Failure modes
 
-- TSC unstable (frequency change detected via consistency check between cores): kassert if invariant TSC was claimed; fall back to syscall-only path otherwise (no vDSO).
-- Calibration mismatch >1%: kassert.
+- TSC unstable (watchdog skew, unsynchronized, halts in idle, no frequency): marked unstable, clocksource falls to hpet/acpi_pm (`20§12.2`).
 - Timer rb invariant broken: kassert.
 
 ## 14 Debug
