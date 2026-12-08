@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 992** — 973 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 992** — 971 `OPEN`, 21 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1434,5 +1434,5 @@ representation, including every subauthority.
 | KI-2195 | OPEN | MISSING | high | No x86 CPU-bug framework: no bug bits, no speculation-mitigation selection (Spectre/Meltdown/MDS/Retbleed/SRSO), no TSC-deadline microcode errata clear, no RDRAND-after-resume clear on affected AMD families. Linux keeps X86_BUG_* in the capability words and selects mitigations from them. | R1557: 20§2.4 requires each as a forced clear or bug bit in cpucaps; none exist. | - |
 | KI-2196 | OPEN | MISSING | med | aarch64 has no capability record: HWCAP and feature probes read ID_AA64* registers ad hoc per consumer, with no system-wide safe-value sanitize across CPUs. Linux arm64 cpufeature computes one sanitized view and derives HWCAP from it. | R1557: 20§2.5 defines the shape; e.g. crng/src/hw.rs probes ID_AA64ISAR0_EL1 itself. | - |
 | KI-2197 | OPEN | DEFECT | low | x86 floor deviation: NX, TSC and the local APIC are required (floor halt) where the Linux x86_64 floor requires none of them (NX masked from PTEs, PIC delivery possible). | R1557: cpucaps::sanitize::FLOOR; recorded deviation in 20§2.1. Every x86-64 CPU since 2005-era Prescott-NX has all three. | - |
-| KI-2198 | OPEN | INFRA | low | Two x86 boot entry points still hardcode -cpu Haswell-v4 instead of OXIDE_QEMU_CPU: tools/run-smokes.sh and the qemu MCP TCG default. | R1557: xtask now uses x86_cpu_model (default host under KVM). grep -n Haswell-v4 tools/run-smokes.sh tools/qemu-mcp/server.py. | - |
-| KI-2199 | OPEN | COVERAGE | med | CPU-model boot matrix is measured by hand only and at SMP 2: SMP 1/4/8, a TCG control and an Intel-vendor model under TCG have no run; under KVM on this AMD host QEMU keeps the host vendor unless vendor= is forced. | R1557 matrix (scratch/x86-cpu-portability-plan.md §2): qemu64, Nehalem, Skylake-Client, Icelake-Server, Icelake-Server vendor=GenuineIntel, EPYC-Genoa, host all PASS basic.target at -smp 2 KVM. | - |
+| KI-2198 | IN-PROGRESS B4089-x86-host-cpu-firefox-matrix | INFRA | low | [CLAIMED B4089-x86-host-cpu-firefox-matrix 2026-12-08] Two x86 boot entry points still hardcode -cpu Haswell-v4 instead of OXIDE_QEMU_CPU: tools/run-smokes.sh and the qemu MCP TCG default. | R1557: xtask now uses x86_cpu_model (default host under KVM). grep -n Haswell-v4 tools/run-smokes.sh tools/qemu-mcp/server.py. | - |
+| KI-2199 | IN-PROGRESS B4089-x86-host-cpu-firefox-matrix | COVERAGE | med | [CLAIMED B4089-x86-host-cpu-firefox-matrix 2026-12-08] CPU-model boot matrix is measured by hand only and at SMP 2: SMP 1/4/8, a TCG control and an Intel-vendor model under TCG have no run; under KVM on this AMD host QEMU keeps the host vendor unless vendor= is forced. | R1557 matrix (scratch/x86-cpu-portability-plan.md §2): qemu64, Nehalem, Skylake-Client, Icelake-Server, Icelake-Server vendor=GenuineIntel, EPYC-Genoa, host all PASS basic.target at -smp 2 KVM. | - |
