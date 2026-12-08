@@ -143,9 +143,10 @@ LPIs (>8192 IDs) for MSI-X; ITS programmed for device → LPI mapping.
 
 ```rust
 fn monotonic_ns() -> Nanos     # cntvct_el0 + math
-fn set_oneshot(deadline)        # cntp_cval_el0 / cntp_ctl_el0
 fn freq_khz() -> u32             # cntfrq_el0 cached
 ```
+
+Clockevent: the generic-timer device arms itself (`arch_irq` deadline arm): remaining interval × counter rate (min 0xF ticks) added to `CNTVCT`, written to `CNTV_CVAL_EL0` with `CNTV_CTL_EL0` ENABLE through `timer::set_next_event`; `TimerOps` programs no device.
 
 ## 13 Cache mgmt
 
