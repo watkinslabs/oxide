@@ -525,6 +525,16 @@ MENU_CROP_WIDTH = 340
 MENU_CROP_HEIGHT = 320
 # Items of the File menu that must appear underneath it.
 MENU_ITEMS = ("new", "open", "save", "exit")
+# Columns between the crop and the parked pointer.
+PARK_GAP = 24
+
+
+def park_point(box, width, height):
+    """Where the pointer waits while the opened menu is read: beside the crop,
+    never inside it. Left on the pressed item, the cursor sprite lies over the
+    first popup row and hides its label from the read (B4066 r1: New)."""
+    x = box[2] + PARK_GAP if box[2] + PARK_GAP < width else max(0, box[0] - PARK_GAP)
+    return x, min(height - 1, (box[1] + box[3]) // 2)
 
 
 def drive_menu(conn):
@@ -548,8 +558,11 @@ def drive_menu(conn):
     pointer_to(conn, centre[0], centre[1], width, height)
     button(conn, True)
     button(conn, False)
-    # Keep the release on its target until the resulting menu is observed.
+    # Keep the release on its target until the menu has opened, then park the
+    # pointer outside the crop: a move off every menu leaves tracking open.
     time.sleep(1.5)
+    pointer_to(conn, *park_point(box, width, height), width, height)
+    time.sleep(0.5)
     opened, _ = screenshot(conn, "menu-open")
     crop = Path(f"{SCREEN}-menu-open-crop.png")
     crop_image(opened, box, crop)
