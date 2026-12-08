@@ -69,6 +69,10 @@ impl GdiManager {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
         }
+        // A halftone stretch averages colour channels, which stored values do not carry.
+        if let Some((width, height, source)) = (mode != HALFTONE).then(|| self.blt_stored_source(src, dst)).flatten() {
+            return self.blt_values(dst, dst_rect, src_rect, &source, width, height, code, colors, mode, true);
+        }
         let (source_width, source_height, source) = self.blt_source_raster(src, dst, colors, source_background)
             .ok_or(GdiError::NoSuchObject)?;
         self.blt_raster(dst, dst_rect, src_rect, &source, source_width, source_height, code, colors, mode)
@@ -81,6 +85,14 @@ impl GdiManager {
     /// # C: O(DCs + clipped pixels)
     pub fn blt_raster(&mut self, dst: u32, dst_rect: BltCoords, src_rect: BltCoords, source: &[u32],
         source_width: i32, source_height: i32, code: u32, colors: SharedDcColors, mode: StretchMode) -> Result<(), GdiError> {
+        self.blt_values(dst, dst_rect, src_rect, source, source_width, source_height, code, colors, mode, false)
+    }
+
+    /// The truth-table owner: `source` holds XRGB colours, or the
+    /// destination's own stored values when `stored`. Pattern and source are
+    /// combined with the destination as stored values. # C: O(DCs + clipped pixels)
+    fn blt_values(&mut self, dst: u32, dst_rect: BltCoords, src_rect: BltCoords, source: &[u32],
+        source_width: i32, source_height: i32, code: u32, colors: SharedDcColors, mode: StretchMode, stored: bool) -> Result<(), GdiError> {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
         }
@@ -95,7 +107,9 @@ impl GdiManager {
         for y in top..bottom { for x in left..right {
             let Some(source_pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
             let Some(pattern) = fill.color(x, y) else { continue; };
-            target.update(x, y, |old| rop3(table, pattern, source_pixel, old));
+            let source_pixel = if stored { source_pixel } else { target.pixel_value(source_pixel) };
+            let pattern = target.pixel_value(pattern);
+            target.update_stored(x, y, |old| rop3(table, pattern, source_pixel, old));
         } }
         Ok(())
     }

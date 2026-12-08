@@ -53,6 +53,20 @@ impl GdiManager {
     }
 }
 
+impl GdiManager {
+    /// Stored source values of a copy whose source and destination bitmaps
+    /// share one storage format: depth, channel masks and colour table. The
+    /// reference moves such values unconverted, so bits no channel names and
+    /// indices past the table survive the copy. None when the formats differ
+    /// or either context draws into its own surface. # C: O(DCs + bitmaps + source pixels)
+    pub fn blt_stored_source(&self, src: u32, dst: u32) -> Option<(i32, i32, Vec<u32>)> {
+        let source = self.bitmap(self.dc_bitmap(src)?).ok()?;
+        let target = self.bitmap(self.dc_bitmap(dst)?).ok()?;
+        if source.bpp != target.bpp || source.masks() != target.masks() || source.color_table() != target.color_table() { return None; }
+        map_stored(source, |raw| raw.unwrap_or(0))
+    }
+}
+
 /// One converted word per stored source value, rows top first.
 /// # C: O(source pixels)
 fn map_stored(bitmap: &Bitmap, convert: impl Fn(Option<u32>) -> u32) -> Option<(i32, i32, Vec<u32>)> {

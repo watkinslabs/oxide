@@ -21,8 +21,10 @@ impl GdiManager {
         let (foreground, background) = ((code >> 16) as u8, (code >> 24) as u8);
         let pattern = self.bitmap_pattern(mask)?;
         let fill = self.realized_brush_fill(dst, colors)?;
-        let (source_width, source_height, source) = self.blt_source_raster(src, dst, colors, source_background)
-            .ok_or(GdiError::NoSuchObject)?;
+        let stored = self.blt_stored_source(src, dst);
+        let is_stored = stored.is_some();
+        let (source_width, source_height, source) = match stored { Some(raster) => raster,
+            None => self.blt_source_raster(src, dst, colors, source_background).ok_or(GdiError::NoSuchObject)? };
         let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
         let (dst_rect, src_rect) = (BltCoords { x, y, width, height }, BltCoords { x: src_x, y: src_y, width, height });
         self.add_clipped_bounds(dst, super::span_rect(dst_rect))?;
@@ -38,7 +40,9 @@ impl GdiManager {
                 // given; a set mask bit is index one and selects the foreground.
                 let set = pattern.pixel(mask_x + column - x, mask_y + row - y, 0, 1) == Some(1);
                 let table = if set { foreground } else { background };
-                target.update(column, row, |old| rop3(table, brush, source_pixel, old));
+                let source_pixel = if is_stored { source_pixel } else { target.pixel_value(source_pixel) };
+                let brush = target.pixel_value(brush);
+                target.update_stored(column, row, |old| rop3(table, brush, source_pixel, old));
             }
         }
         Ok(())

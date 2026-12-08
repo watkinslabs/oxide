@@ -208,7 +208,8 @@ impl GdiManager {
         let (top, bottom) = super::blt::signed_span(y, height, clip.top, clip.bottom);
         for row in top..bottom { for col in left..right {
             let Some(cell) = fill.color(col, row) else { continue; };
-            target.update(col, row, |old| super::blt::rop3(table, cell, 0, old));
+            let cell = target.pixel_value(cell);
+            target.update_stored(col, row, |old| super::blt::rop3(table, cell, 0, old));
         } }
         Ok(())
     }
