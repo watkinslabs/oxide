@@ -61,10 +61,9 @@ impl TtyFlow {
     }
 }
 
-/// Outcome of a blocking `TtyStruct::read`. The syscall layer maps these:
-/// `Bytes(n)` → `n`, `Eof` → `0`, `Interrupted` → `-EINTR`. Returning an
-/// explicit enum (vs overloading `usize`) keeps the EINTR signal honest
-/// through every caller (static_console, vt_tty, ConsoleInode).
+/// Outcome of a blocking `TtyStruct::read`, mapped to the read result by
+/// [`ReadOutcome::into_read_result`] — the one mapping every console reader
+/// (static_console, vt_tty) uses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadOutcome {
     /// `n` bytes were drained into the caller buffer (n ≥ 1, or 0 only on
@@ -72,13 +71,24 @@ pub enum ReadOutcome {
     Bytes(usize),
     /// End of input (canonical ^D at line start) — return 0 to userspace.
     Eof,
-    /// A pending unblocked signal interrupted the blocking wait — the
-    /// syscall layer returns `-EINTR` (Linux `n_tty_read` → `-ERESTARTSYS`
-    /// / `-EINTR`).
+    /// A deliverable signal ended the blocking wait (`-ERESTARTSYS`).
     Interrupted,
 }
 
 impl ReadOutcome {
+    /// The line-discipline read result: bytes, `0` at EOF, and
+    /// `-ERESTARTSYS` for a signal — the signal-delivery tail then restarts
+    /// the read (no handler, or `SA_RESTART`) or reports EINTR. A bare EINTR
+    /// here leaked to userspace across a stop/continue and broke `SA_RESTART`.
+    /// # C: O(1)
+    pub fn into_read_result(self) -> Result<usize, vfs::VfsError> {
+        match self {
+            ReadOutcome::Bytes(n) => Ok(n),
+            ReadOutcome::Eof => Ok(0),
+            ReadOutcome::Interrupted => Err(vfs::VfsError::Erestartsys),
+        }
+    }
+
     /// Map to the byte count for callers that still expose `usize`
     /// (treats Eof and Interrupted as 0 — only the syscall layer that
     /// threads EINTR should consume the enum directly).

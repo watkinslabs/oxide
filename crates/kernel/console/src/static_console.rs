@@ -165,8 +165,8 @@ fn flush_input_work(_arg: usize) {
 // (should never happen for real opens) reads/writes degrade safely.
 
 /// Blocking read — the lost-wakeup-free `TtyStruct::read`. Returns the
-/// cooked bytes (whole line in ICANON) or EOF / `Interrupted` (EINTR) so
-/// the inode layer can map a signal-interrupted blocking read to `-EINTR`.
+/// cooked bytes (whole line in ICANON), EOF, or `Interrupted`, which
+/// `ReadOutcome::into_read_result` maps to `-ERESTARTSYS`.
 /// # C: O(N) bytes + sleeps until input / timer / signal
 pub fn read(buf: &mut [u8]) -> ReadOutcome {
     match console() {

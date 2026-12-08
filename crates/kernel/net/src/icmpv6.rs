@@ -262,6 +262,12 @@ fn build_mldv1(typ: u8, src: Ipv6Addr, dst: Ipv6Addr, group: Ipv6Addr)
     out
 }
 
+/// ICMPv6 checksum of `buf` under the pseudo-header, its own checksum field
+/// taken as zero. # C: O(len)
+pub fn checksum(buf: &[u8], src: Ipv6Addr, dst: Ipv6Addr) -> u16 {
+    compute_icmp6_checksum(buf, src, dst)
+}
+
 fn compute_icmp6_checksum(buf: &[u8], src: Ipv6Addr, dst: Ipv6Addr) -> u16 {
     compute_icmp6_checksum_with_field(buf, src, dst, false)
 }

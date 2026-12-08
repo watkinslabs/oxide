@@ -40,14 +40,6 @@ pub struct PendingSignal {
     pub info:     Option<sched::SigInfo>,
 }
 
-/// Whether a dequeued signal has an ignored disposition, including Linux's
-/// default-ignore set (SIGCHLD, SIGURG, SIGWINCH).
-/// # C: O(1)
-pub fn disposition_ignores(p: &PendingSignal) -> bool {
-    p.handler == SIG_IGN
-        || (p.handler == SIG_DFL && sched::signum::default_action(p.sig) == sched::signum::DefaultAction::Ign)
-}
-
 /// Whether delivering `p` builds a user handler frame — Linux's
 /// `get_signal()` returning a caught signal to `handle_signal`. SIG_DFL
 /// (ignore, continue, stop, terminate) and SIG_IGN all take the

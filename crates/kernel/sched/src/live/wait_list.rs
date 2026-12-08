@@ -125,6 +125,28 @@ impl WaitList {
         self.check_pending_after_park();
     }
 
+    /// [`prepare_to_wait`] published in `state` (Linux `prepare_to_wait(wq,
+    /// &wait, state)`), for a caller that publishes under a resource gate a
+    /// scheduler wake must not nest inside. Publication only: after dropping
+    /// the gate and before scheduling the caller runs
+    /// [`recheck_signal_after_park`](Self::recheck_signal_after_park).
+    /// # SAFETY: see [`prepare_to_wait`].
+    /// # C: O(1)
+    #[track_caller]
+    pub unsafe fn prepare_to_wait_state(&self, state: WaitState) {
+        crate::park_site::note(core::panic::Location::caller());
+        // SAFETY: forwards the prepared-wait contract with the caller's state.
+        unsafe { self.park_with_wait_state(0, state); }
+    }
+
+    /// The signal-before-sleep recheck for [`prepare_to_wait_state`]: a
+    /// signal posted while the task was still Runnable found nothing to wake,
+    /// so the now-Sleeping task wakes itself (the reference does this inside
+    /// `__schedule`). # C: O(log N)
+    pub fn recheck_signal_after_park(&self, state: WaitState) {
+        if super::sigpend::signal_pending_state_self(state) { self.wake_current_after_park(); }
+    }
+
     /// Timed interruptible [`prepare_to_wait`]. # SAFETY: see that method.
     /// # C: O(1)
     #[track_caller]
