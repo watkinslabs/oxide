@@ -132,6 +132,11 @@ pub const AMD64_CPUID_FN_7: u32 = 0xC001_1002;
 pub const CPUID_FN_7_RDSEED_BIT: u32 = 18;
 pub const AMD64_CPUID_FN_1: u32 = 0xC001_1004;
 pub const CPUID_FN_1_RDRAND_BIT: u32 = 62;
+/// AMD family 15h CPUID extended-feature override; bit 54 = TopologyExtensions.
+pub const AMD64_CPUID_EXT_FEAT: u32 = 0xC001_1005;
+pub const CPUID_EXT_FEAT_TOPOEXT_BIT: u32 = 54;
+/// AMD family 10h node id: bits 2:0 node, 5:3 nodes per package − 1.
+pub const FAM10H_NODE_ID: u32 = 0xC001_100C;
 /// K8 CPUID override (bit 32 = LAHF/SAHF in 64-bit mode).
 pub const K8_CPUID_EXT_FEATURES: u32 = 0xC001_100D;
 pub const K8_CPUID_LAHF_LM_BIT: u32 = 32;

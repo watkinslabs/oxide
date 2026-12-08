@@ -76,7 +76,7 @@ pub(super) fn push_u64list(v: &mut Vec<u8>, mask: u64, nbits: u32) {
 }
 
 /// Linux `%*pb` over the scheduler's complete CPU-mask representation. # C: O(nbits/4)
-pub(super) fn push_cpumask(v: &mut Vec<u8>, mask: cpu::CpuMask, nbits: u32) {
+pub(crate) fn push_cpumask(v: &mut Vec<u8>, mask: cpu::CpuMask, nbits: u32) {
     if nbits == 0 { return; }
     let top_bits = match nbits % CHUNKSZ { 0 => CHUNKSZ, r => r };
     let chunks = nbits.div_ceil(CHUNKSZ);
@@ -91,7 +91,7 @@ pub(super) fn push_cpumask(v: &mut Vec<u8>, mask: cpu::CpuMask, nbits: u32) {
 }
 
 /// Linux `%*pbl` over the scheduler's complete CPU-mask representation. # C: O(nbits)
-pub(super) fn push_cpulist(v: &mut Vec<u8>, mask: cpu::CpuMask, nbits: u32) {
+pub(crate) fn push_cpulist(v: &mut Vec<u8>, mask: cpu::CpuMask, nbits: u32) {
     let mut first = true;
     let mut i = 0u32;
     while i < nbits {

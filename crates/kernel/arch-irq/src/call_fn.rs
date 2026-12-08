@@ -190,6 +190,7 @@ pub fn finish_cpu_offline_tail() {
         ::cpu::smp::reject_offline(cpu as u32); return;
     }
     if !crate::offline_tail::begin_commit(cpu as u32) { return; }
+    crate::smp_x86::topology::dying(cpu as u32);
     // SAFETY: this CPU owns the committed hardware transition with IRQs masked.
     unsafe { crate::lapic::timer_disarm(); }
     ::cpu::smp::finish_offline(cpu as u32);

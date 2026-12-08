@@ -126,8 +126,8 @@ fn floor_halt(missing: u32) -> ! {
     loop { crate::cpu::halt(); }
 }
 
-/// Decode, sanitize, floor-check and publish the BSP record; run the RDRAND
-/// self-test. `cpu` is the BSP's logical id. # C: O(1)
+/// Decode, sanitize, floor-check and publish the BSP record; latch the
+/// topology; run the RDRAND self-test. `cpu` is the BSP's logical id. # C: O(1)
 /// # SAFETY: BSP, once, before any AP starts; IRQs masked.
 pub unsafe fn init_boot(cpu: u32) {
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
@@ -138,6 +138,8 @@ pub unsafe fn init_boot(cpu: u32) {
         let missing = super::sanitize::missing_floor(&c);
         if missing != 0 { floor_halt(missing); }
         identify_local(&mut c, true, cpu);
+        let t = super::topology::parse(&mut c, &mut LocalProbe { cpu });
+        super::topology::boot(cpu, &t, &c);
         if c.has(super::feature::RDRAND) {
             let s: [Option<u64>; super::sanitize::RDRAND_SAMPLES] = core::array::from_fn(|_| rdrand_once());
             if !super::sanitize::rdrand_samples_sane(&s) {
@@ -152,8 +154,8 @@ pub unsafe fn init_boot(cpu: u32) {
     }
 }
 
-/// Decode this AP (logical id `cpu`), enforce the floor, intersect into the
-/// record. # C: O(1)
+/// Decode this AP (logical id `cpu`), enforce the floor, store its topology,
+/// intersect into the record. # C: O(1)
 /// # SAFETY: AP bring-up, after `init_boot`, before this AP runs user code.
 pub unsafe fn init_secondary(cpu: u32) {
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
@@ -164,6 +166,13 @@ pub unsafe fn init_secondary(cpu: u32) {
         let missing = super::sanitize::missing_floor(&c);
         if missing != 0 { floor_halt(missing); }
         identify_local(&mut c, false, cpu);
+        let t = super::topology::parse(&mut c, &mut LocalProbe { cpu });
+        if let Some((dom, got, want)) = super::topology::secondary(cpu, &t, &c) {
+            klog::write_raw(b"[Firmware Bug]: CPU"); klog::write_dec_u64(cpu as u64);
+            klog::write_raw(b": Topology domain "); klog::write_dec_u64(dom as u64);
+            klog::write_raw(b" shift "); klog::write_dec_u64(got as u64);
+            klog::write_raw(b" != "); klog::write_dec_u64(want as u64); klog::write_raw(b"\n");
+        }
         intersect(&super::sanitize::secondary_words(&c));
     }
 }

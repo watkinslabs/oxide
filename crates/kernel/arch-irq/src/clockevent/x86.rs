@@ -11,8 +11,6 @@ use super::choose::{self, CalSample, Mode, CAL_PRELOAD, HZ, LAPIC_CAL_LOOPS, TDC
 use crate::apicdef::{REG_LVT_TIMER, REG_TIMER_CUR, REG_TIMER_DIV, REG_TIMER_INIT};
 use crate::lapic::regs::{read_register, write_register};
 
-/// Packages the topology publishes (one; see the sysfs topology owner).
-const TOPOLOGY_PACKAGES: u32 = 1;
 
 static MODE: AtomicU8 = AtomicU8::new(Mode::None as u8);
 static PERIOD: AtomicU32 = AtomicU32::new(0);
@@ -113,7 +111,7 @@ pub unsafe fn init_time(hpet_va: Option<u64>) {
         if let Some(va) = hpet_va { let _ = cs::init_hpet(va); }
         if let Some(port) = firmware::acpi::pm_timer_port() { let _ = cs::init_acpi_pm(port); }
     }
-    cs::init_tsc_clocksource(TOPOLOGY_PACKAGES);
+    cs::init_tsc_clocksource(cpucaps::topology::max_packages());
     // SAFETY: per fn contract — the caller owns this CPU's LAPIC timer registers.
     unsafe { init_boot(); }
 }

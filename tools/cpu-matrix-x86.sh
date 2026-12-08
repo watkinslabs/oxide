@@ -9,7 +9,9 @@
 #   tools/cpu-matrix-x86.sh 'qemu64:1:kvm' 'host:8:kvm' 'qemu64:2:tcg'
 #   CPU_MATRIX_TIMEOUT=240 CPU_MATRIX_OUT=<dir> tools/cpu-matrix-x86.sh ...
 # Case = <model>:<smp>:<kvm|tcg>; a model may carry QEMU properties
-# (`Icelake-Server,vendor=GenuineIntel`). Exit 0 only if every case passed.
+# (`Icelake-Server,vendor=GenuineIntel`); <smp> is a vCPU count, optionally
+# with a QEMU topology (`16,sockets=2,cores=4,threads=2`). Exit 0 only if
+# every case passed.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,7 +33,8 @@ fail=0
 for c in "${CASES[@]}"; do
     IFS=: read -r model smp accel <<<"$c"
     case "$accel" in kvm|tcg) ;; *) echo "cpu-matrix: bad case '$c' (want model:smp:kvm|tcg)" >&2; exit 2 ;; esac
-    [[ "$smp" =~ ^[1-9][0-9]*$ ]] || { echo "cpu-matrix: bad smp in '$c'" >&2; exit 2; }
+    [[ "$smp" =~ ^[1-9][0-9]*(,(sockets|dies|clusters|cores|threads|maxcpus)=[1-9][0-9]*)*$ ]] \
+        || { echo "cpu-matrix: bad smp in '$c'" >&2; exit 2; }
     slug="$(printf '%s-smp%s-%s' "$model" "$smp" "$accel" | tr ',=' '_-')"
     log="$OUT/$slug.serial"
     out="$OUT/$slug.out"
@@ -45,12 +48,14 @@ for c in "${CASES[@]}"; do
     secs=$(( $(date +%s) - start ))
     verdict="$(grep -aoE 'boot-smoke: (PASS|FAIL)[^(]*' "$out" | tail -n 1)"
     xstate="$(grep -a -m1 '\[XSTATE\]' "$log" 2>/dev/null | grep -oE 'xcr0=[0-9a-fx]+ area=[0-9]+')"
+    pkgs="$(grep -a -m1 'CPU topo: Max. logical packages: ' "$log" 2>/dev/null | grep -oE '[0-9]+$')"
+    tscs="$(grep -ac 'TSC synchronization \[' "$log" 2>/dev/null)"
     if [ "$rc" -eq 0 ]; then res=PASS; else res="FAIL($rc)"; fail=1; fi
-    rows+=("| $model | $smp | $accel | $res | ${secs}s | ${xstate:-fxsave/none} | ${verdict:-no verdict line} |")
+    rows+=("| $model | $smp | $accel | $res | ${secs}s | ${xstate:-fxsave/none} | ${pkgs:-?} | ${tscs:-0} | ${verdict:-no verdict line} |")
 done
 
 echo
-echo "| Model | SMP | Accel | Result | Wall | XSTATE | Verdict |"
-echo "|---|---|---|---|---|---|---|"
+echo "| Model | SMP | Accel | Result | Wall | XSTATE | Packages | TSC sync | Verdict |"
+echo "|---|---|---|---|---|---|---|---|---|"
 printf '%s\n' "${rows[@]}"
 exit "$fail"

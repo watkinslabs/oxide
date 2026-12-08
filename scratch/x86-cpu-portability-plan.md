@@ -33,6 +33,7 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | DONE | B4089 | CPU-model regression matrix: `make cpu-matrix-x86` / `tools/cpu-matrix-x86.sh` (models × SMP × KVM + TCG control); results `§2` | — | KI-2199 |
 | DONE | B4089 | Signal-handler entry resets user xstate to init, PKRU to default (`sched::fpu_user`) | `fpu__clear_user_states` in signal delivery | KI-2208 |
 | OPEN | — | Firefox crash on `-cpu host` (KI-2138 on B4075): not reproduced; xstate preserved (probe); KI-2209 FIXED B4090 (clone(CLONE_NEWNET) held the netns state map, NET_RX on the same CPU spun on it; both netns locks now BH-safe); open: KI-2210 #DF on released kstack, startup SIGSEGV in libxul (2/5 launches, B4090 v3) | B4090 | KI-2212 |
+| DONE | B4099 | CPU topology: CPUID 1Fh/8000_0026h/0Bh, AMD 8000_0008h/8000_001Eh/NODE_ID, legacy 1+4; APIC-ID decomposition; per-CPU record + sibling masks; MADT package/core counts; consumers TSC trust, TSC sync package sibling, sysfs topology, cpuinfo (sched domains absent: KI-2260; arm: KI-2261) | x86 topology scan, topology_register_apic counts, set_cpu_sibling_map | KI-2244 |
 | DONE | B4093 | Coherence pass: vendor ops table, CPUID_FAULT/EST/HW_PSTATE capabilities, one MSR accessor + number table, one xfeature table + `user_xfeatures`, TSC rate/PIT/rdtsc in the clocksource owner, one `-cpu` policy (`§3`) | cpu_dev table, cpufeature bits, msr-index, enum xfeature, tsc owner | KI-2229..KI-2233 |
 
 ## 2 Matrix
@@ -71,6 +72,14 @@ Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM
 | host, SMP 8 (B4095) | PASS 11 s | 7 APs via TSC_ADJUST sibling path; watchdog skew rounds across 8 CPUs, no demotion |
 
 R1557 rows at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
+| host, 16 = 2 sockets × 4 cores × 2 threads (B4099) | PASS 15 s | packages=2, cores/pkg 4, threads/core 2; sysfs cpu8 pkg 1 core 0 threads 8-9 package 8-15; cpuinfo siblings 8 / cpu cores 4; no invtsc ⇒ AMD 2-package TSCs unsynchronized ⇒ hpet (reference rule, was dead at packages=1) |
+| EPYC-Genoa, same topology (B4099) | PASS 15 s | same topology lines; hpet (unsynchronized) |
+| Skylake-Client, same topology (B4099) | PASS 13 s | packages=2; AMD vendor under KVM ⇒ unsynchronized ⇒ hpet |
+| host, SMP 2 (B4099) | PASS 11 s | packages=1, cores/pkg 2; tsc |
+| host,+invtsc, same topology (B4099) | FAIL 2/2 | `TSC synchronization [CPU#0 -> CPU#8]: passed` (cross-socket warp test ran; CPUs 9-15 took the socket-1 TSC_ADJUST); then I/O stall / RCU stall before basic.target: KI-2265 |
+
+B4099 rows: `tools/cpu-matrix-x86.sh` with `<model>:16,sockets=2,cores=4,threads=2:kvm`, one attempt each, timeout 240 s, branch kernel at e86e413957. Logs: `/home/nd/oxide/lane-scratch/B4099/matrix{,2,3}/`.
+
 B4089 rows: one attempt per case, `WINDOWS_NOTEPAD=0`, timeout 240 s, branch kernel at cf4b572025. SMP reaches QEMU through boot-smoke `SMP=` → `xtask grub --smp`; the kept serial logs carry no CPU count, so the in-guest CPU count is not independently confirmed. Logs: `/home/nd/oxide/lane-scratch/B4089/matrix/`.
 
 B4088 clock rows (`tools/boot-smoke.sh x86 240`, KVM, SMP 2, alive probe timing `sleep 5`): EPYC-Genoa PASS, `lapic` one-shot rating 150, calibrated bus 1.000 GHz PM-referenced; qemu64 PASS, `lapic` one-shot rating 100 `c3stop`; Skylake-Client PASS, `lapic-deadline`; host PASS, `lapic-deadline`. Clocksource tsc (PIT 4.2 GHz) with HPET watchdog on every model, no demotion. Guest uptime across `sleep 5`: 5.02–5.04 s; host-timed on `host`: 5.032 s. Logs: session scratchpad `B4088-<model>.serial`.

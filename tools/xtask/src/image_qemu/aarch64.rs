@@ -111,7 +111,7 @@ pub(super) fn qemu_run_aarch64_grub(
     repo: &std::path::Path,
     id: Option<&str>,
     iso: &std::path::Path,
-    smp: u32,
+    smp: String,
 ) -> Result<(), u8> {
     require_arm_launch_vendor(repo)?;
     if which("qemu-system-aarch64").is_none() {
@@ -133,7 +133,7 @@ pub(super) fn qemu_run_aarch64_grub(
     let usb_scsi_img = ensure_usb_storage_img(repo, id, "aarch64");
     let usb_scsi_drive = format!("id=usb0,if=none,format=raw,file={}", usb_scsi_img.display());
     let usb_scsi_devices = arm_usb_scsi_devices();
-    let smp_str = smp.to_string();
+    let smp_str = smp.clone();
     let headless = std::env::var("OXIDE_QEMU_HEADLESS").is_ok();
     let gpu = super::gpu::gpu_plan_from_env(headless, &super::common::qemu_memory(DEFAULT_MEMORY)?)?;
     let gpu_dev = gpu.device.clone();
