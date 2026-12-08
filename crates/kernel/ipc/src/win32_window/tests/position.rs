@@ -143,3 +143,15 @@ fn created_children_walk_in_creation_order() {
     assert_eq!(s.window_relative(kids[1],GW_HWNDNEXT),Some(kids[2]));
     assert_eq!(s.window_relative(kids[2],GW_HWNDNEXT),None);
 }
+/// DestroyWindow destroys the windows its target owns on the calling thread,
+/// newest on top first, and only detaches those of other threads.
+#[test]
+fn destruction_takes_same_thread_owned_windows_and_detaches_the_rest(){
+    const OTHER:u64=TID+1;
+    let mut s=WindowManager::new();let owner=s.create(TID,None,0).unwrap();
+    let a=s.create(TID,None,0).unwrap();let b=s.create(TID,None,0).unwrap();let c=s.create(OTHER,None,0).unwrap();
+    let free=s.create(TID,None,0).unwrap();
+    for w in [a,b,c]{s.set_window_owner(w,Some(owner)).unwrap();}
+    assert_eq!(s.owned_for_destroy(owner,TID),(alloc::vec![b,a],alloc::vec![c]));
+    assert_eq!(s.owned_for_destroy(free,TID),(alloc::vec![],alloc::vec![]));
+}

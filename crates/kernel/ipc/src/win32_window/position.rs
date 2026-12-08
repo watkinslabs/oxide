@@ -67,6 +67,17 @@ impl WindowManager {
         let entry=&mut self.windows.iter_mut().find(|(window,_)|*window==id).ok_or(WindowError::NoSuchWindow)?.1;
         Ok(core::mem::replace(&mut entry.owner,owner))
     }
+    /// Windows `owner` owns as its destruction finds them, top-to-bottom:
+    /// those of thread `tid`, destroyed first, and those of other threads,
+    /// whose owner link is cleared instead. # C: O(windows)
+    pub fn owned_for_destroy(&self,owner:WindowId,tid:u64)->(Vec<WindowId>,Vec<WindowId>) {
+        let (mut mine,mut other)=(Vec::new(),Vec::new());
+        for (id,r) in self.windows.iter().rev() {
+            if r.owner!=Some(owner)||*id==owner {continue;}
+            if r.owner_tid==tid {mine.push(*id);} else {other.push(*id);}
+        }
+        (mine,other)
+    }
     /// Enumerate canonical siblings bottom-to-top; no secondary order registry. # C: O(windows)
     /// `None` names the desktop's top-level windows; message-only windows are
     /// never among them.
