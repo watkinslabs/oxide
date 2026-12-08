@@ -251,6 +251,46 @@ def ocr_contains(text, token):
     return token in text or token.translate(OCR_FOLD) in text.translate(OCR_FOLD)
 
 
+# A mnemonic rule is a one-row stroke at least this wide; the contrast is the
+# luminance step separating it from the rows above and below.
+RULE_MIN_WIDTH = 3
+RULE_CONTRAST = 60
+
+
+def without_rules(path):
+    """A copy of `path` with every free-standing one-row horizontal stroke
+    painted over with the row above it. A menu draws a mnemonic rule one row
+    under the baseline with a clear row between, and OCR reads the rule into
+    the glyph above (the ruled S of Status reads S$: KI-2116). A glyph's own
+    bar joins a stem in the next or previous row, so its run is not
+    free-standing and is kept. Menu reads only: a hyphen is such a stroke."""
+    from PIL import Image
+    target = Path(f"{path}.norule.png")
+    with Image.open(path) as source:
+        image = source.convert("RGB")
+    out = image.copy()
+    px, dst = image.load(), out.load()
+    width, height = image.size
+    lum = [[sum(px[x, y]) // 3 for x in range(width)] for y in range(height)]
+
+    def free(x, y):
+        here, above, below = lum[y][x], lum[y - 1][x], lum[y + 1][x]
+        return abs(here - above) > RULE_CONTRAST and abs(here - below) > RULE_CONTRAST \
+            and abs(above - below) <= RULE_CONTRAST
+
+    for y in range(1, height - 1):
+        x = 0
+        while x < width:
+            start, ink = x, lum[y][x]
+            while x < width and abs(lum[y][x] - ink) <= RULE_CONTRAST:
+                x += 1
+            if RULE_MIN_WIDTH <= x - start < width and all(free(i, y) for i in range(start, x)):
+                for i in range(start, x):
+                    dst[i, y] = px[i, y - 1]
+    out.save(target)
+    return target
+
+
 # A menu bar sits within this many pixels of the top of the window frame.
 MENU_BAND_DEPTH = 120
 
@@ -275,7 +315,7 @@ def menu_bar_word(path, rect, word):
         return best
     # Sparse full-frame OCR can discard the short, underlined menu glyphs.
     # Segment overlapping rows and enlarge them; require the complete menu
-    # sequence on one OCR line before accepting coordinates from a crop.
+    # sequence on one painted row before accepting coordinates from a crop.
     from PIL import Image
     captions = ("file", "edit", "format", "view", "help")
     scale, band, step = 3, 40, 20
@@ -285,12 +325,30 @@ def menu_bar_word(path, rect, word):
             crop = image.crop((left, y, right, min(y + band, end)))
             target = Path(directory) / "band.png"
             crop.resize((crop.width * scale, crop.height * scale)).save(target)
-            rows = list(_tsv_words(target))
-            for key in dict.fromkeys(row[5] for row in rows):
-                line = sorted((row for row in rows if row[5] == key), key=lambda row: row[1])
-                if tuple(row[0].strip(".:").lower() for row in line) != captions:
-                    continue
-                for text, x, dy, width, height, _ in line:
-                    if text.lower() == word.lower():
-                        return left + x // scale, y + dy // scale, (width + scale - 1) // scale, (height + scale - 1) // scale
+            for line in painted_rows(list(_tsv_words(target))):
+                texts = [row[0].strip(".:").lower() for row in line]
+                for start in range(len(texts) - len(captions) + 1):
+                    if tuple(texts[start:start + len(captions)]) != captions:
+                        continue
+                    for text, x, dy, width, height, _ in line[start:start + len(captions)]:
+                        if text.strip(".:").lower() == word.lower():
+                            return left + x // scale, y + dy // scale, (width + scale - 1) // scale, (height + scale - 1) // scale
     return None
+
+
+def painted_rows(words):
+    """OCR words grouped into rows by where they are painted, left to right.
+    Sparse-text OCR numbers each word its own block, so its line keys never
+    join a menu bar's five captions; two words share a row when each one's
+    vertical centre lies inside the other's box."""
+    rows = []
+    for word in sorted(words, key=lambda row: (row[2], row[1])):
+        centre = word[2] + word[4] / 2
+        for row in rows:
+            head = row[0]
+            if head[2] <= centre <= head[2] + head[4] and word[2] <= head[2] + head[4] / 2 <= word[2] + word[4]:
+                row.append(word)
+                break
+        else:
+            rows.append([word])
+    return [sorted(row, key=lambda row: row[1]) for row in rows]

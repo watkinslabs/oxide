@@ -32,27 +32,25 @@ pub(crate) fn fill(dc: u64, rect: MenuRect, color: SystemColor) {
 
 /// Queue one item's text for the font backend, centred in its rectangle both
 /// ways for a bar item and left-aligned in a popup. An item that marks a
-/// mnemonic gets the rule under that character first, in the text colour. The run is measured with
-/// the same cell metrics the layout was built from. `Some` is the redirect
-/// status the syscall this pass runs under must return, so the backend enters
-/// its callback with the payload the launch placed. # C: O(text units)
+/// mnemonic gets the rule under that character first, in the text colour. The
+/// run is placed and ruled on the menu face's own cells: the advances the
+/// layout was built from and the height and ascent the backend rasterizes the
+/// glyphs with. `Some` is the redirect status the syscall this pass runs under
+/// must return, so the backend enters its callback with the payload the launch
+/// placed. # C: O(text units)
 fn text(dc: u64, rect: MenuRect, drawn: &DisplayText, color: SystemColor, align: MenuTextAlign) -> Option<()> {
     let units = &drawn.units[..];
     if units.is_empty() { return None; }
     let state = crate::nt_gdi::text_snapshot_for_current(dc).ok()?;
-    // The run is placed on the very advances the item rectangles were measured
-    // with, so a proportional label is centred on its own extent rather than
-    // on a character count.
-    let metrics = crate::nt_gdi::text_metrics_for_current(dc).ok()?;
-    let cells = ipc::win32_gdi::menu_bar_metrics().cells;
+    let cells = crate::nt_native_gdi::menu_metrics_for_current()?.cells;
     if let Some(mnemonic) = drawn.mnemonic {
-        let rule = crate::nt_menu_text::underline(rect, units, mnemonic, align, &cells, metrics.height, metrics.ascent);
+        let rule = crate::nt_menu_text::underline(rect, units, mnemonic, align, &cells);
         fill(dc, rule, color);
     }
     let foreground = crate::nt_gdi::system_color_value(color);
     let saved = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::Foreground, foreground).ok();
     let saved_mode = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::BackgroundMode, TRANSPARENT).ok();
-    let request = crate::nt_menu_text::request(dc, rect, units, align, &cells, foreground, &state, metrics.height);
+    let request = crate::nt_menu_text::request(dc, rect, units, align, &cells, foreground, &state);
     let drawn = crate::nt_native_gdi::begin_kernel_text(request, units);
     bar_trace! {
         klog::write_raw(b"[WINDOWS-MENU-BAR] run dc="); klog::write_hex_u64(dc);

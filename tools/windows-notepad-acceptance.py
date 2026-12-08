@@ -26,6 +26,7 @@ from notepad_dialogs import DialogChecks, menu_words
 from notepad_redraw import RedrawChecks
 from notepad_desktop_diagnostics import DesktopDiagnostics
 import notepad_session_service as session_service
+import notepad_exit_diagnostics as exit_diagnostics
 from screenshot_evidence import screenshot_completed, record_screenshot
 from notepad_evidence import token_in_notepad_window, locate_notepad_window, image_size, crop_image, menu_bar_word
 from gnome_overview import overview_showing, pill_stats, window_activated
@@ -237,6 +238,35 @@ def wait_marker(reader, marker, deadline, guest=None):
             return
         time.sleep(0.05)
     die(f"missing guest marker {marker}")
+
+
+EXIT_MARKER = "[WINDOWS-NOTEPAD] runtime-exit status="
+# The console echoes DESKTOP_LAUNCH, whose text holds the marker after a
+# quote: `status=$?` in one branch and `status=11 ...` in the other. Only the
+# guest's printed line, never preceded by the quote, carries an exit status.
+EXIT_PRINTED = re.compile(r'(?<!")' + re.escape(EXIT_MARKER) + r'(\d+)')
+
+
+def exit_status(text):
+    """Notepad's printed exit status, or None before the guest printed one."""
+    found = EXIT_PRINTED.search(text)
+    return None if found is None else int(found.group(1))
+
+
+def wait_exit(uart, reader, deadline, guest=None):
+    """Notepad's exit status. When it is late, capture once where the Windows
+    processes stand (KI-2120), then keep waiting to the same deadline."""
+    capture_at = min(deadline, time.monotonic() + exit_diagnostics.CAPTURE_AFTER_SECONDS)
+    captured = False
+    while time.monotonic() < deadline:
+        status = exit_status(guest_output(reader, guest, EXIT_MARKER))
+        if status is not None:
+            return status
+        if not captured and time.monotonic() >= capture_at:
+            uart.sendall(exit_diagnostics.command())
+            captured = True
+        time.sleep(0.05)
+    die(f"missing guest marker {EXIT_MARKER}")
 
 
 def keys(conn, *names):
@@ -525,6 +555,16 @@ MENU_CROP_WIDTH = 340
 MENU_CROP_HEIGHT = 320
 # Items of the File menu that must appear underneath it.
 MENU_ITEMS = ("new", "open", "save", "exit")
+# Columns between the crop and the parked pointer.
+PARK_GAP = 24
+
+
+def park_point(box, width, height):
+    """Where the pointer waits while the opened menu is read: beside the crop,
+    never inside it. Left on the pressed item, the cursor sprite lies over the
+    first popup row and hides its label from the read (B4066 r1: New)."""
+    x = box[2] + PARK_GAP if box[2] + PARK_GAP < width else max(0, box[0] - PARK_GAP)
+    return x, min(height - 1, (box[1] + box[3]) // 2)
 
 
 def drive_menu(conn):
@@ -548,8 +588,11 @@ def drive_menu(conn):
     pointer_to(conn, centre[0], centre[1], width, height)
     button(conn, True)
     button(conn, False)
-    # Keep the release on its target until the resulting menu is observed.
+    # Keep the release on its target until the menu has opened, then park the
+    # pointer outside the crop: a move off every menu leaves tracking open.
     time.sleep(1.5)
+    pointer_to(conn, *park_point(box, width, height), width, height)
+    time.sleep(0.5)
     opened, _ = screenshot(conn, "menu-open")
     crop = Path(f"{SCREEN}-menu-open-crop.png")
     crop_image(opened, box, crop)
@@ -649,9 +692,9 @@ def drive_desktop_checks(uart, reader, qmp_sock, deadline, guest=None):
     DialogChecks(sys.modules[__name__], qmp_sock, deadline, guest, disk).run()
     drive_menu(qmp_sock)
     keys(qmp_sock, "alt", "f4")
-    wait_marker(reader, "[WINDOWS-NOTEPAD] runtime-exit status=", deadline, guest)
-    if "[WINDOWS-NOTEPAD] runtime-exit status=0" not in reader.text():
-        die("Notepad runtime exited without status 0")
+    status = wait_exit(uart, reader, deadline, guest)
+    if status != 0:
+        die(f"Notepad runtime exited with status {status}, not 0")
     print("windows-notepad-acceptance: A4/A5 PASS (close, exit)")
 
 

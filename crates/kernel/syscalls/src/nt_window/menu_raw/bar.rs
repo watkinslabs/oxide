@@ -15,7 +15,7 @@ use ipc::win32_menu::popup::{TF_ENDMENU, TPM_BUTTONDOWN};
 
 /// Cell metrics one bar is measured and drawn with: the profile's menu font,
 /// which the drawing selects into its device context. # C: O(N_cells)
-fn metrics() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics() }
+fn metrics() -> Option<ipc::win32_gdi::MenuMetrics> { crate::nt_native_gdi::menu_metrics_for_current() }
 
 /// The menu one window shows on its bar, and the window's own rectangle.
 /// # C: O(N_windows)
@@ -40,7 +40,7 @@ fn bar_of(hwnd: u64) -> Option<(MenuId, MenuRect)> {
 #[inline(never)]
 pub(crate) fn height_for_current(hwnd: u64, width: i32) -> i32 {
     let Some((menu, rect)) = bar_of(hwnd) else { return 0; };
-    let metrics = metrics();
+    let Some(metrics) = metrics() else { return 0; };
     let origin = MenuRect { left: 0, top: 0, right: width, bottom: rect.bottom - rect.top };
     with_entry(|entry| entry.menus.bar_rect(menu, origin, &metrics).map(|bar| bar.bottom - bar.top).unwrap_or(0)).unwrap_or(0)
 }
@@ -50,11 +50,7 @@ pub(crate) fn height_for_current(hwnd: u64, width: i32) -> i32 {
 #[inline(never)]
 pub(crate) fn draw_into(hwnd: u64, dc: u64, origin: MenuRect) -> i32 {
     let Some((menu, _)) = bar_of(hwnd) else { return 0; };
-    // A face nothing has measured is laid out on its published average
-    // advance, which a proportional label overruns: measure it first, so the
-    // plan below is laid out on the face's own advances.
-    if let Some(font) = ipc::win32_gdi::menu_cells_wanted() { let _ = crate::nt_native_gdi::begin_menu_cells(font); }
-    let metrics = metrics();
+    let Some(metrics) = metrics() else { return 0; };
     let Some(plan) = with_entry(|entry| entry.menus.bar_draw_plan(menu, origin, &metrics).ok()).flatten() else { return 0; };
     let Some(bar) = with_entry(|entry| entry.menus.bar_rect(menu, origin, &metrics).ok()).flatten() else { return 0; };
     crate::nt_window::menu_draw::run(dc, menu, &plan, (0, 0));
@@ -114,7 +110,7 @@ pub(crate) fn track_for_current(hwnd: u64, command: MenuCommand, point: (i32, i3
     }
     let already = with_entry(|entry| entry.menu_tracking.is_some()).unwrap_or(true);
     if already { return None; }
-    let _ = with_entry(|entry| entry.menu_tracking = Some(super::session::MenuCancel::new(hwnd)));
+    let _ = with_entry(|entry| entry.menu_tracking = Some(super::session::MenuCancel::bar(hwnd)));
     let _ = work_area();
     Some(track_bar_menu(hwnd, menu, flags, point))
 }

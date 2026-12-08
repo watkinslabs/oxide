@@ -26,7 +26,7 @@ const ANY_MESSAGE: MessageFilter = MessageFilter { hwnd: None, first: 0, last: 0
 /// Capture claimed for menu tracking rather than an application drag.
 const CAPTURE_MENU: u32 = ipc::win32_window::CAPTURE_MENU;
 /// The cell metrics one menu bar is measured, drawn and hit-tested with.
-fn bar_metrics() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics() }
+fn bar_metrics() -> Option<ipc::win32_gdi::MenuMetrics> { crate::nt_native_gdi::menu_metrics_for_current() }
 
 /// Take the calling thread's parked loop out of the process record; exactly
 /// one driver owns it at a time. # C: O(N_process_gui_states)
@@ -86,9 +86,10 @@ fn chain_of(session: &MenuSession, top: u32) -> (Vec<OpenMenu>, Option<BarChain>
 fn bar_chain(owner: u64, top: u32) -> Option<BarChain> {
     MenuId::from_raw(top)?;
     let window = u32::try_from(owner).ok().and_then(WindowId::from_raw)?;
+    let metrics = bar_metrics()?;
     let rect = with_entry(|entry| entry.windows.lock().rect(window)).flatten()?;
     Some(BarChain { menu: top, bounds: MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
-        metrics: bar_metrics() })
+        metrics })
 }
 
 /// Which menu of the tracked chain a screen point falls on, and where in it.

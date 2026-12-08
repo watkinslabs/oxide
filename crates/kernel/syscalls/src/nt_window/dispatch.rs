@@ -127,6 +127,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                             (Some(STATUS_SUCCESS), None, None)
                         }
                         ipc::win32_window::QueueResult::Quit(code) => {
+                            crate::wintrace::get_message(0, u64::from(ipc::win32_window::WM_QUIT));
                             if copy_message(message, ipc::win32_window::WinMessage { hwnd: None, message: ipc::win32_window::WM_QUIT, wparam: code as u64, lparam: 0 }, state.message_stamp(cur.tid as u64)).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                             (Some(0), None, None)
                         }

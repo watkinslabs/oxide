@@ -2,7 +2,7 @@
 import re
 import time
 from pathlib import Path
-from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled, greyscale, text_in_crop, selection_text
+from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled, greyscale, text_in_crop, selection_text, without_rules
 
 PAINT_SECONDS = 30
 
@@ -17,8 +17,12 @@ def words(text):
 def menu_words(ocr_raw, crop):
     """Words of one popup crop: the upscaled read holds the 8-pixel face
     (Format's Font... under a mnemonic rule, KI-2111), the selection read the
-    highlighted first item a keyboard-opened menu shows (B4063)."""
-    return words(ocr_raw(upscaled(crop))) + words(ocr_raw(crop)) + words(selection_text(crop))
+    highlighted first item a keyboard-opened menu shows (B4063). Each read
+    runs on the crop and on its copy without mnemonic rules (KI-2116)."""
+    found = []
+    for source in (crop, without_rules(crop)):
+        found += words(ocr_raw(upscaled(source))) + words(ocr_raw(source)) + words(selection_text(source))
+    return found
 
 
 def dialog_rect(path, title):

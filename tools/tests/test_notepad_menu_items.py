@@ -8,7 +8,8 @@ from notepad_dialogs import menu_words, words
 
 FIXTURES = Path(__file__).parent / 'fixtures'
 EXPECTED = {'b4063-format-menu-struck-mnemonic.png': ('word', 'wrap', 'font'),
-            'b4063-file-menu-first-item-selected.png': ('new', 'open', 'save', 'exit')}
+            'b4063-file-menu-first-item-selected.png': ('new', 'open', 'save', 'exit'),
+            'b4064-view-menu-ruled-mnemonic.png': ('status', 'bar')}
 
 
 def ocr_raw(path):

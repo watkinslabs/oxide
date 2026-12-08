@@ -7,14 +7,11 @@
 //! The reference measures each label with the selected menu font's own text
 //! extent and pads the item by twice the face's character size, which it
 //! reaches through one measurement of a fifty-two letter sample. Both numbers
-//! come from `menu_cells` here: the face's advances are fetched once through
-//! the font backend and every later measurement sums them in place, because
-//! the nonclient calculation that needs the band height runs inside the
-//! caller's own message and cannot wait on a callback. A face nothing has
-//! measured yet answers its published average advance for every character,
-//! which is the estimate this layout used before any face was measured.
-use super::{font_text_metrics, menu_font, Font, GdiError, GdiManager, MENU_HEIGHT};
-use super::menu_cells::MenuCells;
+//! come from the menu face's realization (`realized`): the face is realized
+//! before a menu is measured, and every later measurement sums its advances
+//! in place. A face nothing has realized has no menu metrics.
+use super::{menu_font, realized_face, FaceCells, GdiError, GdiManager, MENU_HEIGHT};
+#[cfg(test)]
 use sync::{Spinlock, TaskList};
 
 /// Rows the menu band clears above the menu font's own cell. The normalized
@@ -25,62 +22,39 @@ const BAND_MARGIN: i32 = 2;
 /// Rows the band adds above the tallest item it holds.
 const BAND_BORDER: i32 = 1;
 
-/// The measured advances of one face, kept until the face changes. One table,
-/// so the layout of a menu and the run drawn inside it are measured by the
-/// same numbers.
-static MEASURED: Spinlock<Option<(Font, MenuCells)>, TaskList> = Spinlock::new(None);
-
-/// Take the advances the font backend measured for one face. # C: O(N_cells)
-pub fn publish_measured_cells(font: Font, cells: MenuCells) { *MEASURED.lock() = Some((font, cells)); }
-
-/// The advances measured for one face, absent while nothing has measured it.
-/// # C: O(1)
-pub fn measured_cells(font: Font) -> Option<MenuCells> {
-    MEASURED.lock().filter(|(measured, _)| *measured == font).map(|(_, cells)| cells)
-}
-
-/// Whether the face a menu is measured with still has no measured advances,
-/// which is what a caller checks before asking the backend for them.
-/// # C: O(1)
-pub fn menu_cells_wanted() -> Option<Font> {
-    let font = menu_font()?;
-    if measured_cells(font).is_some() { None } else { Some(font) }
-}
-
 /// Cells one menu is measured with, and the band a bar of them claims.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MenuMetrics { pub char_width: i32, pub char_height: i32, pub bar_height: i32, pub cells: MenuCells }
+pub struct MenuMetrics { pub char_width: i32, pub char_height: i32, pub bar_height: i32, pub cells: FaceCells }
 
 impl MenuMetrics {
-    /// Cells of a face whose advance is one width for every character, which
-    /// is what an unmeasured face reports. # C: O(N_cells)
+    /// Cells of a fixed-pitch fixture face whose baseline is its cell bottom.
+    /// # C: O(N_cells)
+    #[cfg(test)]
     pub fn uniform(char_width: i32, char_height: i32, bar_height: i32) -> Self {
-        Self { char_width, char_height, bar_height, cells: MenuCells::uniform(char_width, char_height) }
+        Self { char_width, char_height, bar_height, cells: FaceCells::uniform(char_width, char_height, char_height) }
     }
 
     /// Cells of a face whose advances have been measured: the character size
     /// is the one the sample quotes, never a caller's guess. # C: O(1)
-    pub fn measured(cells: MenuCells, bar_height: i32) -> Self {
+    pub fn measured(cells: FaceCells, bar_height: i32) -> Self {
         let (char_width, char_height) = cells.char_size();
         Self { char_width, char_height, bar_height, cells }
     }
+
+    /// Measure one realized face for menu use: the character size and cell
+    /// height it reports, and the band a bar drawn in it claims. The band is
+    /// the profile's menu height, raised when the face is too tall to sit in
+    /// it, plus the one row of top border a bar begins with. # C: O(N_cells)
+    pub fn from_face(cells: FaceCells) -> Self {
+        let (_, char_height) = cells.char_size();
+        let menu_height = MENU_HEIGHT.max(BAND_MARGIN.saturating_add(char_height));
+        Self::measured(cells, menu_height.saturating_add(BAND_BORDER))
+    }
 }
 
-/// Measure one face for menu use: the character size and cell height it
-/// reports, and the band a bar drawn in it claims. The band is the profile's
-/// menu height, raised when the face is too tall to sit in it, plus the one
-/// row of top border a bar begins with. # C: O(N_cells)
-pub fn menu_metrics(font: Option<Font>) -> MenuMetrics {
-    let metrics = font_text_metrics(font);
-    let cells = font.and_then(measured_cells)
-        .unwrap_or_else(|| MenuCells::uniform(metrics.character_width, metrics.height));
-    let (char_width, char_height) = cells.char_size();
-    let menu_height = MENU_HEIGHT.max(BAND_MARGIN.saturating_add(metrics.height));
-    MenuMetrics { char_width, char_height, bar_height: menu_height.saturating_add(BAND_BORDER), cells }
-}
-
-/// Cells the profile's menu font measures every menu with. # C: O(N_cells)
-pub fn menu_bar_metrics() -> MenuMetrics { menu_metrics(menu_font()) }
+/// Cells the profile's menu font measures every menu with, once that face is
+/// realized. # C: O(N_cells)
+pub fn menu_bar_metrics() -> Option<MenuMetrics> { menu_font().and_then(realized_face).map(MenuMetrics::from_face) }
 
 impl GdiManager {
     /// The process's menu font object, created once and reused by every menu
@@ -100,10 +74,20 @@ impl GdiManager {
 
 /// Serialises the tests that read the session-wide menu face against the one
 /// that replaces it, because the face is one record for the whole session.
+/// # C: O(1)
 #[cfg(test)]
 pub fn face_test_lock() -> &'static Spinlock<(), TaskList> {
     static LOCK: Spinlock<(), TaskList> = Spinlock::new(());
     &LOCK
+}
+
+/// Realize the profile's menu face as a fixed-pitch fixture, the one every
+/// test measuring a menu reads; the caller holds `face_test_lock`.
+/// # C: O(REALIZED_FACES)
+#[cfg(test)]
+pub fn fixture_menu_face() -> MenuMetrics {
+    if let Some(font) = menu_font() { super::publish_realized_face(font, FaceCells::uniform(6, 15, 12)); }
+    menu_bar_metrics().unwrap()
 }
 
 #[cfg(test)]

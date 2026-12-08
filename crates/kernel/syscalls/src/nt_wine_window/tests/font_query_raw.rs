@@ -75,21 +75,21 @@ fn canonical_selected_font_and_pending_deletion_cross_the_actual_route() {
     let dc = owner.create_dc(80, 40).unwrap();
     let args = [dc as u64, 0, 0];
     let returned = raw::route(raw::GET_TEXT_CHARSET, &args,
-        |handle| owner.text_state(handle as u32).ok()?.font,
+        |handle| Some(owner.text_state(handle as u32).ok()?.font),
         |req| { assert_eq!((req.height, req.width, req.weight, req.italic), (16, 7, 700, 0)); 0 });
     assert_eq!(returned, Some(0));
     let handle = owner.create_font(snapshot()).unwrap();
     let old = owner.select_font(dc, handle).unwrap();
     owner.delete_font(handle).unwrap();
     let returned = raw::route(raw::GET_OUTLINE_METRICS, &[dc as u64, 0, 0, 0],
-        |handle| owner.text_state(handle as u32).ok()?.font,
+        |handle| Some(owner.text_state(handle as u32).ok()?.font),
         |req| { assert_eq!((req.height, req.width, req.weight, req.italic), (-19, 7, 700, 1)); 4096 });
     assert_eq!(returned, Some(4096));
     owner.select_font(dc, old).unwrap();
     assert!(owner.font_record(handle).is_err());
     owner.delete_object(dc).unwrap();
     assert_eq!(raw::route(raw::GET_TEXT_CHARSET, &args,
-        |handle| owner.text_state(handle as u32).ok()?.font, |_| panic!("deleted DC callback")), Some(1));
+        |handle| Some(owner.text_state(handle as u32).ok()?.font), |_| panic!("deleted DC callback")), Some(1));
 }
 
 #[test]

@@ -80,7 +80,7 @@ fn raw_getdcex_hidden_and_zero_surface_do_not_admit_visible_pixels() {
         width: context.logical_width, height: context.logical_height,
         visible: context.visible, flags: context.flags, owner: context.owner, clip_handle: 0,
     }).unwrap();
-    assert_eq!(gdi.text_metrics(dc).unwrap().height, 16);
+    assert_eq!(gdi.selected_font(dc).unwrap().height, 16);
     assert_eq!(gdi.dc_pixel_target(dc, 0, 0).unwrap(), None);
     assert!(gdi.dc_raster_clip(dc).unwrap().is_empty());
     assert_eq!(gdi.dc_backing_surface(dc).unwrap().2, &[]);
