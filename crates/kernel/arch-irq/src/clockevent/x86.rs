@@ -33,7 +33,7 @@ pub fn c3stop() -> bool { C3STOP.load(Relaxed) != 0 }
 
 /// # SAFETY: LAPIC enabled on this CPU; caller owns its timer registers.
 unsafe fn set_divide_16() -> bool {
-    // SAFETY: per fn contract.
+    // SAFETY: per fn contract — the caller owns this CPU's LAPIC timer registers.
     unsafe {
         let Some(tdcr) = read_register(REG_TIMER_DIV) else { return false };
         write_register(REG_TIMER_DIV, (tdcr & !TDCR_DIV_MASK) | TDCR_DIV_16)
@@ -80,7 +80,7 @@ unsafe fn init_boot() {
     let deadline = cpucaps::has(f::TSC_DEADLINE_TIMER);
     let mut period = cs::lapic_period_hint();
     let mut cal = None;
-    // SAFETY: per fn contract.
+    // SAFETY: per fn contract — the caller owns this CPU's LAPIC timer registers.
     if !deadline && period == 0 { cal = unsafe { calibrate_hw() }; period = cal.map_or(0, |c| c.period); }
     let c = choose::choose(deadline, cpucaps::has(f::ARAT), period);
     PERIOD.store(if c.mode == Mode::Oneshot { period } else { 0 }, Relaxed);
@@ -114,7 +114,7 @@ pub unsafe fn init_time(hpet_va: Option<u64>) {
         if let Some(port) = firmware::acpi::pm_timer_port() { let _ = cs::init_acpi_pm(port); }
     }
     cs::init_tsc_clocksource(TOPOLOGY_PACKAGES);
-    // SAFETY: per fn contract.
+    // SAFETY: per fn contract — the caller owns this CPU's LAPIC timer registers.
     unsafe { init_boot(); }
 }
 
@@ -125,7 +125,7 @@ unsafe fn program_oneshot(deadline_ns: u64) -> bool {
     let delta = deadline_ns.saturating_sub(hal_x86_64::clocksource::monotonic_ns());
     let count = choose::delta_count(delta, period());
     let want = VECTOR | LVT_ONESHOT;
-    // SAFETY: per fn contract.
+    // SAFETY: per fn contract — the caller owns this CPU's LAPIC timer registers.
     unsafe {
         let Some(lvt) = read_register(REG_LVT_TIMER) else { return false };
         if lvt & (0xff | LVT_MODE_MASK | LVT_MASKED) != want

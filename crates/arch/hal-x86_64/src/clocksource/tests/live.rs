@@ -35,13 +35,13 @@ fn a_skewed_tsc_is_demoted_to_hpet_and_time_continues() {
     advance(1_000_000_000, 1000);
     let mut now = monotonic_ns();
     assert_eq!(now, 1_000_000_000);
-    tick(now);
-    for _ in 0..4 { advance(INTERVAL_NS, 1000); now = monotonic_ns(); tick(now); }
+    tick(now, &[1], &mut |_| false);
+    for _ in 0..4 { advance(INTERVAL_NS, 1000); now = monotonic_ns(); tick(now, &[1], &mut |_| false); }
     assert!(!is_unstable(Cs::Tsc), "an agreeing TSC was demoted");
     // 10% fast TSC (stopped-and-resynced or wrong-rate counter).
     advance(INTERVAL_NS, 1100);
     let before = monotonic_ns();
-    tick(before);
+    tick(before, &[1], &mut |_| false);
     assert!(is_unstable(Cs::Tsc));
     assert_eq!(current(), Cs::Hpet);
     assert!(monotonic_ns() >= before, "switch went backwards");
@@ -54,8 +54,8 @@ fn a_skewed_tsc_is_demoted_to_hpet_and_time_continues() {
 fn an_unwatched_tsc_is_never_checked() {
     let _g = setup(false);
     select();
-    tick(0);
-    for _ in 0..4 { advance(INTERVAL_NS, 500); let n = monotonic_ns(); tick(n); }
+    tick(0, &[1], &mut |_| false);
+    for _ in 0..4 { advance(INTERVAL_NS, 500); let n = monotonic_ns(); tick(n, &[1], &mut |_| false); }
     assert_eq!((current(), is_unstable(Cs::Tsc)), (Cs::Tsc, false));
     reset_for_test();
 }
@@ -73,7 +73,7 @@ fn a_narrow_counter_is_accumulated_across_its_wrap() {
     assert_eq!(current(), Cs::AcpiPm);
     let (start, pm0) = (monotonic_ns(), FAKE[2].load(Relaxed));
     // 20 s of 10 ms ticks: the 24-bit PM timer wraps about four times.
-    for _ in 0..2000 { advance(10_000_000, 1000); let n = monotonic_ns(); tick(n); }
+    for _ in 0..2000 { advance(10_000_000, 1000); let n = monotonic_ns(); tick(n, &[1], &mut |_| false); }
     let expect = (FAKE[2].load(Relaxed) - pm0) * 1_000_000_000 / 3_579_545;
     let elapsed = monotonic_ns() - start;
     assert!(elapsed.abs_diff(expect) < 1_000 && expect > 19_999_000_000, "elapsed {elapsed} expect {expect}");

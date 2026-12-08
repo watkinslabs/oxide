@@ -17,6 +17,8 @@ fn every_kind_round_trips_through_its_wire_value() {
         CallKind::MembarrierPrivateRseq,
         CallKind::CpuFreq,
         CallKind::CpuOffline,
+        CallKind::TscSyncSource,
+        CallKind::TscSkew,
     ] {
         assert_eq!(CallKind::from_u32(k.as_u32()), Some(k), "round trip failed for {:?}", k);
     }

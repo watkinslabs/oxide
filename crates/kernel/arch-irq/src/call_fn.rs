@@ -88,6 +88,8 @@ fn exec(kind: u32, arg: u64) {
         Some(CallKind::MembarrierPrivateRseq) => sched::membarrier::service_private_rseq(arg),
         Some(CallKind::CpuFreq) => firmware::acpi::cpufreq::service_remote(arg),
         Some(CallKind::CpuOffline) => request_offline_tail(),
+        Some(CallKind::TscSyncSource) => hal_x86_64::clocksource::smp::sync_source(arg),
+        Some(CallKind::TscSkew) => hal_x86_64::clocksource::smp::skew_remote(),
         Some(CallKind::Stop) => {
             // SAFETY: this target is entering an irreversible ring-zero park state.
             unsafe { core::arch::asm!("cli", options(nostack)); }
@@ -144,6 +146,19 @@ pub fn request_cpu_offline(target: u32) -> bool {
     }
     // SAFETY: target was resolved from the canonical online set.
     !need_ipi || unsafe { send_cpu_offline_ipi(sender as u32, target as u32) }
+}
+
+/// Queue `kind`/`arg` on `target` without waiting: the transport the TSC
+/// warp test uses during bring-up (before the `hal::smp_call` hook is
+/// installed) and the watchdog skew round uses from the tick.
+/// Returns false when nothing was sent. # C: O(1) + IPI
+pub fn call_single_async(target: u32, kind: CallKind, arg: u64) -> bool {
+    let me = this_cpu();
+    if target as usize == me || target as usize >= cpu::MAX_CPUS { return false; }
+    QUEUES.lock_slot(me, target as usize, || { service(); sync::spin_relax::relax(); });
+    // SAFETY: LAPIC enabled on this CPU; `target` has a hardware id or the
+    // send reports NoHardware and the entry is dropped by the caller's timeout.
+    !QUEUES.push(me, target as usize, kind.as_u32(), arg) || unsafe { send_ipi(target) }
 }
 
 /// Drain every call queued for this CPU.

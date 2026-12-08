@@ -2,7 +2,9 @@
 // CLOCK_MONOTONIC counts; every `X86TimerOps::monotonic_ns` read lands here.
 //   freq     — TSC frequency in the reference order + LAPIC period hint (pure).
 //   rating   — source descriptions, current/watchdog selection, TSC trust (pure).
-//   watchdog — the frequency check that demotes a skewed TSC (pure).
+//   watchdog — frequency check and inter-CPU skew handshake (pure).
+//   sync     — bring-up warp test protocol and TSC_ADJUST rule (pure).
+//   smp      — live per-CPU TSC_ADJUST, warp-test and skew-round state.
 //   hw       — counter reads incl. the one `rdtsc` (hardware on kernel builds, injected when hosted).
 //   tsc      — calibrated `tsc_khz` and the PIT calibration gate.
 //   verify   — HPET period and PM timer consistency checks (pure).
@@ -12,6 +14,8 @@
 pub mod freq;
 pub mod rating;
 pub mod watchdog;
+pub mod sync;
+pub mod smp;
 pub mod hw;
 pub mod tsc;
 pub mod verify;

@@ -8,6 +8,20 @@ use super::{oxide_ap_entry_64, oxide_ap_tramp, oxide_ap_tramp_cr3,
     oxide_ap_tramp_cpu, TRAMP_PA};
 
 pub(super) const AP_ONLINE_SPINS: u32 = 50_000_000;
+
+/// Spin (bounded) until `online()` holds for a starting AP. The AP's TSC
+/// warp test calls the first online CPU before it goes online and this CPU
+/// waits with IRQs masked, so the wait drains the call-function queue.
+/// # C: O(AP_ONLINE_SPINS)
+pub(super) fn wait_online(online: impl Fn() -> bool) -> bool {
+    let mut spins = 0u32;
+    while !online() && spins < AP_ONLINE_SPINS {
+        spins += 1;
+        crate::call_fn::service();
+        core::hint::spin_loop();
+    }
+    online()
+}
 static STACKS: [AtomicU64; cpu::MAX_CPUS] = [const { AtomicU64::new(0) }; cpu::MAX_CPUS];
 static APIC_IDS: [AtomicU32; cpu::MAX_CPUS] = [const { AtomicU32::new(u32::MAX) }; cpu::MAX_CPUS];
 
@@ -93,11 +107,7 @@ unsafe fn restart_cpu(logical: u32) -> bool {
         core::ptr::write_volatile(tramp.add(cpu_off) as *mut u64, logical as u64);
         if !start_ap(id) { return false; }
     }
-    let mut spins = 0;
-    while !cpu::smp::online_cpumask().contains(i) && spins < AP_ONLINE_SPINS {
-        spins += 1; core::hint::spin_loop();
-    }
-    cpu::smp::online_cpumask().contains(i)
+    wait_online(|| cpu::smp::online_cpumask().contains(i))
 }
 
 /// Offline every online secondary, rolling back successful prior transitions.

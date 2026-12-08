@@ -20,6 +20,8 @@ fn exec(kind: u32, arg: u64) {
     match CallKind::from_u32(kind) {
         // Broadcast TLBI is already complete when the initiating CPU returns.
         Some(CallKind::TlbFlush) | Some(CallKind::TlbFlushRange) | Some(CallKind::LdtReload) => {}
+        // x86 TSC synchronization; the generic timer counter is system-wide.
+        Some(CallKind::TscSyncSource) | Some(CallKind::TscSkew) => {}
         Some(CallKind::MembarrierGlobalMb) => sched::membarrier::service_global(),
         Some(CallKind::MembarrierPrivateMb) => sched::membarrier::service_private_mb(arg),
         Some(CallKind::MembarrierPrivateSyncCore) => sched::membarrier::service_private_sync_core(arg),

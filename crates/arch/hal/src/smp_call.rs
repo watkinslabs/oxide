@@ -64,6 +64,12 @@ pub enum CallKind {
     /// the canonical online-set transition. `arg` identifies the sender whose
     /// queue slot must be released before the target stops executing.
     CpuOffline = 9,
+    /// Run the source side of the bring-up TSC warp test against the CPU
+    /// coming up; `arg` encodes it. Spins for the test window.
+    TscSyncSource = 11,
+    /// Run the remote half of the clocksource watchdog's skew handshake;
+    /// bounded by the handshake timeout.
+    TscSkew = 12,
 }
 
 impl CallKind {
@@ -86,6 +92,8 @@ impl CallKind {
             7 => Some(CallKind::MembarrierPrivateRseq),
             8 => Some(CallKind::CpuFreq),
             9 => Some(CallKind::CpuOffline),
+            11 => Some(CallKind::TscSyncSource),
+            12 => Some(CallKind::TscSkew),
             _ => None,
         }
     }
