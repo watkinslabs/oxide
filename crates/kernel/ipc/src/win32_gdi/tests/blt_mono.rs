@@ -41,6 +41,24 @@ fn a_monochrome_destination_keys_on_the_source_background_colour() {
     assert_eq!((0..3).map(|x| bitmap.pixel(x, 0).unwrap()).collect::<alloc::vec::Vec<_>>(), [0, WHITE, 0]);
 }
 
+/// An A8R8G8B8 pixel keys on its whole word: the background colour with a
+/// nonzero alpha byte clears its bit, so the masked add keeps its colour.
+#[test]
+fn a_background_coloured_pixel_with_alpha_clears_its_mask_bit() {
+    let mut gdi = GdiManager::new();
+    let src = gdi.create_dc(1, 1).unwrap();
+    let image = gdi.create_bitmap(3, 1, 1, SURFACE_BITS_PER_PIXEL, None).unwrap();
+    gdi.select_bitmap(src, image).unwrap();
+    gdi.blit_pixels(src, 0, 0, 3, 1, 3, &[0xff65_4321, 0x0065_4321, 0x8765_4321]).unwrap();
+    assert_eq!(gdi.bitmap(image).unwrap().pixel(0, 0), Some(0xff65_4321), "the source keeps its alpha byte");
+    let dst = gdi.create_dc(1, 1).unwrap();
+    let mask = gdi.create_bitmap(3, 1, 1, 1, None).unwrap();
+    gdi.select_bitmap(dst, mask).unwrap();
+    gdi.bit_blt(dst, 0, 0, 3, 1, src, 0, 0, SRCCOPY, colors(), 0x0065_4321).unwrap();
+    let bitmap = gdi.bitmap(mask).unwrap();
+    assert_eq!((0..3).map(|x| bitmap.pixel(x, 0).unwrap()).collect::<alloc::vec::Vec<_>>(), [0, WHITE, 0]);
+}
+
 /// A monochrome DIB section carries its own table and converts through it.
 #[test]
 fn a_monochrome_section_resolves_through_its_own_table() {
