@@ -2,7 +2,7 @@
 import re
 import time
 from pathlib import Path
-from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled, greyscale, text_in_crop
+from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled, greyscale, text_in_crop, selection_text
 
 PAINT_SECONDS = 30
 
@@ -234,7 +234,7 @@ class DialogChecks:
             crop = Path(f"{self.runner.SCREEN}-{title.lower()}-menu.png")
             def painted(frame):
                 crop_image(frame, box, crop)
-                text = words(self.runner.ocr_raw(crop))
+                text = words(self.runner.ocr_raw(crop)) + words(selection_text(crop))
                 return all(word in text for word in expected)
             if painted(path):
                 self.runner.die(f"{title} menu evidence already present before opening; retained {crop}")
