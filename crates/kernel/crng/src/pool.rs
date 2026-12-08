@@ -11,7 +11,7 @@
 // (glibc stack canaries and pointer guard via AT_RANDOM, ASLR offsets, session
 // keys, /dev/urandom consumers) was predictable.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use sync::{Spinlock, Crng as CrngClass};
 
 use crate::chacha::{self, BLOCK_BYTES, KEY_WORDS};
@@ -141,10 +141,33 @@ pub fn add_hw_entropy(bytes: &[u8]) {
     SEEDED.store(true, Ordering::Release);
 }
 
+/// Bits of entropy the pool must be credited before it is ready, as Linux
+/// (`POOL_READY_BITS`, the input pool's hash width).
+pub const POOL_READY_BITS: u32 = 256;
+
+/// Bits credited so far by sources that credit a bit at a time.
+static INIT_BITS: AtomicU32 = AtomicU32::new(0);
+
+/// Linux `credit_init_bits`: count `bits` of entropy already mixed in, and
+/// make the pool ready when the count first reaches `POOL_READY_BITS`. The
+/// crossing reseeds so the ready key is derived after the last credited
+/// input. # C: O(1)
+pub fn credit_init_bits(bits: u32) {
+    if bits == 0 || SEEDED.load(Ordering::Acquire) { return; }
+    let prev = INIT_BITS.fetch_add(bits, Ordering::AcqRel);
+    if prev < POOL_READY_BITS && prev.saturating_add(bits) >= POOL_READY_BITS {
+        let _ = reseed();
+        SEEDED.store(true, Ordering::Release);
+    }
+}
+
 /// Clear the readiness flag so a test can observe a genuinely cold pool.
 /// # C: O(1)
 #[cfg(test)]
-pub fn reset_seeded_for_test() { SEEDED.store(false, Ordering::Release); }
+pub fn reset_seeded_for_test() {
+    SEEDED.store(false, Ordering::Release);
+    INIT_BITS.store(0, Ordering::Release);
+}
 
 /// True once a real entropy source has contributed. Linux blocks
 /// `getrandom(2)` (without GRND_NONBLOCK/GRND_INSECURE) until this holds.
@@ -190,4 +213,4 @@ pub fn next_u64() -> u64 {
 
 #[cfg(test)]
 #[path = "pool/tests.rs"]
-mod tests;
+pub(crate) mod tests;

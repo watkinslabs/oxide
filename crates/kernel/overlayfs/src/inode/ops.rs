@@ -94,12 +94,17 @@ impl OvlOps {
 
     /// Create one object of any kind, having first put the parent in the
     /// writable layer. # C: O(depth)
-    fn make(&self, inode: &Inode, name: &str, what: New) -> KResult<InodeHold> {
+    fn make(&self, inode: &Inode, name: &str, what: New, ctx: &CreateCtx) -> KResult<InodeHold> {
         copy_up_chain(inode).map_err(to_vfs)?;
         let this = ovl(inode)?;
         let parent = this.entry();
         let merges = !parent.lower.is_empty();
-        drop(create(&this.stack, &parent, name, what, merges).map_err(to_vfs)?);
+        let made = match what.mode() {
+            Some(mode) => this.stack.with_create_ctx(inode, mode, ctx, |real|
+                create(&this.stack, &parent, name, what, merges, real)),
+            None => this.stack.with_access_ctx(|real| create(&this.stack, &parent, name, what, merges, real)),
+        };
+        drop(made.map_err(to_vfs)?);
         refresh(inode);
         self.child(name, this)
     }
@@ -175,15 +180,16 @@ impl InodeOps for OvlOps {
         vfs::inode_permission_idmapped(&map, &real, real_mask, &owner)
     }
 
-    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
-        self.make(inode, name, New::File(mode))
+    fn create(&self, inode: &Inode, name: &str, mode: u32, c: &CreateCtx) -> KResult<InodeHold> {
+        self.make(inode, name, New::File(mode), c)
     }
 
-    fn tmpfile(&self, inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeHold> {
+    fn tmpfile(&self, inode: &Inode, mode: u32, ctx: &CreateCtx) -> KResult<InodeHold> {
         copy_up_chain(inode).map_err(to_vfs)?;
         let this = ovl(inode)?;
         let upper_dir = this.entry().upper.ok_or(VfsError::Erofs)?;
-        let upper = this.stack.with_access_ctx(|ctx| upper_dir.tmpfile(mode, ctx))?;
+        let new_mode = New::File(mode).mode().ok_or(VfsError::Einval)?;
+        let upper = this.stack.with_create_ctx(inode, new_mode, ctx, |real| upper_dir.tmpfile(mode, real))?;
         let entry = OvlEntry { upper: Some(upper), upper_alias: true, ..OvlEntry::default() };
         Ok(make_inode(&this.stack, entry, this.shared(), ""))
     }
@@ -202,26 +208,26 @@ impl InodeOps for OvlOps {
         real.fiemap(start, len, emit)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
-        self.make(inode, name, New::Dir(mode & !(S_IFMT as u32)))
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, c: &CreateCtx) -> KResult<InodeHold> {
+        self.make(inode, name, New::Dir(mode & !(S_IFMT as u32)), c)
     }
 
-    fn mknod(&self, inode: &Inode, name: &str, mode: u16, rdev: u32, _c: &CreateCtx)
+    fn mknod(&self, inode: &Inode, name: &str, mode: u16, rdev: u32, c: &CreateCtx)
         -> KResult<()> {
         // The object that stands for a deleted name is the overlay's own; a
         // caller making one by hand would make an arbitrary lower file vanish.
         if creating_whiteout_refused(mode as u32, rdev) { return Err(VfsError::Eperm); }
-        self.make(inode, name, New::Node(mode as u32, rdev)).map(|_| ())
+        self.make(inode, name, New::Node(mode as u32, rdev), c).map(|_| ())
     }
 
-    fn symlink(&self, inode: &Inode, name: &str, target: &[u8], _c: &CreateCtx) -> KResult<()> {
-        self.make(inode, name, New::Symlink(target.to_vec())).map(|_| ())
+    fn symlink(&self, inode: &Inode, name: &str, target: &[u8], c: &CreateCtx) -> KResult<()> {
+        self.make(inode, name, New::Symlink(target.to_vec()), c).map(|_| ())
     }
 
-    fn link(&self, inode: &Inode, target: &InodeRef, name: &str, _c: &CreateCtx) -> KResult<()> {
+    fn link(&self, inode: &Inode, target: &InodeRef, name: &str, c: &CreateCtx) -> KResult<()> {
         copy_up_chain(target).map_err(to_vfs)?;
         let real = ovl_of(target).ok_or(VfsError::Exdev)?.entry().upper.ok_or(VfsError::Eio)?;
-        self.make(inode, name, New::Hardlink(real)).map(|_| ())
+        self.make(inode, name, New::Hardlink(real), c).map(|_| ())
     }
 
     fn unlink(&self, inode: &Inode, name: &str) -> KResult<()> {

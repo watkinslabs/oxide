@@ -10,23 +10,20 @@ fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 /// # C: O(1)
 fn current_task() -> Option<&'static sched::Task> { sched::live::current() }
 
-/// Linux `wait_for_random_bytes()`: loop until
-/// `crng_ready()`, waking on a 1 s timeout so a pool that becomes ready with no
-/// explicit wakeup still releases waiters, and returning `-ERESTARTSYS` when a
-/// signal arrives first.
-///
-/// This used to be unreachable: `crng::reseed()` set the ready flag whether or
-/// not any entropy source answered, so `is_initialized()` was true from the
-/// first call and no caller ever waited. With the flag now honest, a boot with
-/// no RDRAND/RNDR and no virtio-rng really does park here — which is the Linux
-/// behaviour userspace expects when it asks for secure bytes.
-/// # C: O(schedules until seeded or signal)
+/// Linux `wait_for_random_bytes()`: loop until `crng_ready()`, generating
+/// timer-jitter entropy on each pass (`crng::jitter`), then waiting on a 1 s
+/// timeout so a pool that becomes ready with no explicit wakeup still
+/// releases waiters. A signal returns `-ERESTARTSYS`.
+/// # C: O(ticks until seeded or signal)
 fn wait_for_random_bytes(_cur: &sched::Task) -> WaitOutcome {
     loop {
         if crng::is_initialized() { return WaitOutcome::Ready; }
-        // Linux calls `try_to_generate_entropy()` each pass; our equivalent is
-        // re-polling every source, which also folds fresh cycle-counter jitter.
         if crng::reseed() { return WaitOutcome::Ready; }
+        match crng::jitter::try_to_generate_entropy(crng::cycles, HZ, sleep_tick) {
+            crng::jitter::Generated::Ready => return WaitOutcome::Ready,
+            crng::jitter::Generated::Interrupted => return WaitOutcome::Restart,
+            crng::jitter::Generated::NoCounter => {}
+        }
         // SAFETY: process context on the caller's task; this is the shared
         // timed interruptible predicate loop, matching crng_init_wait.
         match unsafe {
@@ -41,6 +38,30 @@ fn wait_for_random_bytes(_cur: &sched::Task) -> WaitOutcome {
             sched::WaitOutcome::Interrupted => return WaitOutcome::Restart,
             sched::WaitOutcome::TimedOut => {}
         }
+    }
+}
+
+/// Timer expiries per second.
+const HZ: u64 = NSEC_PER_SEC / sched::posix_clock::TICK_NSEC;
+/// Nanoseconds per second.
+const NSEC_PER_SEC: u64 = 1_000_000_000;
+
+/// One timer expiry of the jitter run: sleep a tick on the readiness queue.
+/// # C: O(1) plus one tick
+fn sleep_tick() -> crng::jitter::Tick {
+    // SAFETY: process context on the getrandom caller's task (only reached
+    // from wait_for_random_bytes); the predicate wait is the shared one.
+    match unsafe {
+        sched::live::wait_event_interruptible_until(
+            &CRNG_WAIT,
+            monotonic_ns().saturating_add(sched::posix_clock::TICK_NSEC),
+            monotonic_ns,
+            crng::is_initialized,
+        )
+    } {
+        sched::WaitOutcome::Ready => crng::jitter::Tick::Ready,
+        sched::WaitOutcome::Interrupted => crng::jitter::Tick::Interrupted,
+        sched::WaitOutcome::TimedOut => crng::jitter::Tick::Expired,
     }
 }
 

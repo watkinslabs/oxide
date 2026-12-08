@@ -3,6 +3,7 @@
 // Module manifest:
 //   `chacha` — ChaCha20 block function (RFC 8439), pinned by its test vectors.
 //   `hw`     — hardware entropy: RDRAND / RNDR + the cycle counter.
+//   `jitter` — timer-jitter entropy a cold-pool waiter generates.
 //   `pool`   — the fast-key-erasure CSPRNG and its entropy absorb.
 //
 // Every consumer (`getrandom(2)`, `/dev/random`, `/dev/urandom`, AT_RANDOM,
@@ -25,8 +26,9 @@ extern crate std;
 
 mod chacha;
 mod hw;
+pub mod jitter;
 mod pool;
 
 pub use hw::{cycles, hw_random_u64};
-pub use pool::{add_entropy, add_hw_entropy, clear_bulk_source, fill, is_initialized,
-               next_u64, reseed, set_bulk_source};
+pub use pool::{add_entropy, add_hw_entropy, clear_bulk_source, credit_init_bits, fill, is_initialized,
+               next_u64, reseed, set_bulk_source, POOL_READY_BITS};

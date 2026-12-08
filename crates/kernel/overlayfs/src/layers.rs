@@ -155,11 +155,38 @@ impl LayerStack {
     /// `nooverride_creds` snapshots the task at the operation, while the
     /// default retains the mount opener's credential. # C: O(1)
     pub fn with_access_ctx<T>(&self, f: impl FnOnce(&CreateCtx<'_>) -> T) -> T {
-        let cred = if self.config.override_creds { self.creator_cred.clone() }
-            else { sched::cred::current_vfs_cred() };
+        let cred = self.access_cred();
         let map = self.upper.as_ref().map(|layer| layer.root.idmap());
         let ctx = CreateCtx { idmap: map.as_deref().unwrap_or(&vfs::IDENTITY), cred: &cred, umask: 0 };
         f(&ctx)
+    }
+
+    /// Run the real-layer creation of a NEW object under the access
+    /// credential with its filesystem ids replaced by the owner the overlay
+    /// object gets from `dir` and the caller, and the caller's umask.
+    ///
+    /// The writable layer initialises the new object's owner from the
+    /// credential it is handed; the bare access credential would make every
+    /// object a user creates belong to the mounter, so the user could not
+    /// create anything inside a directory it just made. Hardlinks keep the
+    /// access credential: they make no new object.
+    /// # C: O(ngroups)
+    pub fn with_create_ctx<T>(&self, dir: &vfs::Inode, mode: vfs::types::Umode, caller: &CreateCtx<'_>,
+        f: impl FnOnce(&CreateCtx<'_>) -> T) -> T {
+        let mut cred = self.access_cred();
+        let (uid, gid, _) = vfs::inode::inode_init_owner(dir, mode, caller.cred);
+        cred.uid = uid;
+        cred.gid = gid;
+        let map = self.upper.as_ref().map(|layer| layer.root.idmap());
+        let ctx = CreateCtx { idmap: map.as_deref().unwrap_or(&vfs::IDENTITY), cred: &cred,
+                              umask: caller.umask };
+        f(&ctx)
+    }
+
+    /// The credential real-layer access runs under: the mount opener's, or
+    /// the task's with `nooverride_creds`. # C: O(ngroups)
+    fn access_cred(&self) -> vfs::Cred {
+        if self.config.override_creds { self.creator_cred.clone() } else { sched::cred::current_vfs_cred() }
     }
 }
 

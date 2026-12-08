@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use syscall::errno::Errno;
 use vfs::types::{FileType, S_IFCHR, S_IFREG};
 use vfs::InodeHold;
+use vfs::inode_ops::CreateCtx;
 
 use crate::config::{Config, RedirectMode};
 use crate::layers::{LayerStack, OvlEntry};
@@ -47,7 +48,7 @@ fn root_names(s: &Arc<LayerStack>, root: &OvlEntry) -> alloc::vec::Vec<alloc::st
 #[test]
 fn a_new_file_lands_in_the_writable_layer() {
     let (s, root, up, _lo) = mount(Config::default());
-    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false).unwrap();
+    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false, &CreateCtx::root()).unwrap();
     assert!(find_path(&up, "f").is_some());
 }
 
@@ -55,7 +56,7 @@ fn a_new_file_lands_in_the_writable_layer() {
 fn creating_over_an_existing_name_is_refused() {
     let (s, root, up, _lo) = mount(Config::default());
     mkfile(&up, "f", b"x");
-    assert_eq!(create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false).err(),
+    assert_eq!(create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false, &CreateCtx::root()).err(),
                Some(Errno::Eexist));
 }
 
@@ -64,7 +65,7 @@ fn creating_over_a_cover_replaces_it() {
     let (s, root, up, lo) = mount(Config::default());
     mkfile(&lo, "f", b"below");
     mkwhiteout(&up, "f");
-    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false).unwrap();
+    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false, &CreateCtx::root()).unwrap();
     let now = find_path(&up, "f").unwrap();
     assert!(!whiteout::is_device(&now));
     assert_eq!(now.file_type(), FileType::Regular);
@@ -79,7 +80,7 @@ fn a_new_directory_over_a_cover_hides_the_lower_one() {
     let (s, root, up, lo) = mount(c.clone());
     mkfile(&lo, "d/was-here", b"x");
     mkwhiteout(&up, "d");
-    create(&s, &root, "d", New::Dir(0o755), false).unwrap();
+    create(&s, &root, "d", New::Dir(0o755), false, &CreateCtx::root()).unwrap();
     let made = find_path(&up, "d").unwrap();
     assert!(whiteout::is_opaque(&c, &made),
             "without this the deleted directory's contents reappear");
@@ -92,7 +93,7 @@ fn the_work_directory_is_left_empty_after_creating_over_a_cover() {
     let (s, root, up, lo) = mount(Config::default());
     mkfile(&lo, "f", b"below");
     mkwhiteout(&up, "f");
-    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false).unwrap();
+    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false, &CreateCtx::root()).unwrap();
     assert!(names(&find_path(&up, "..work").unwrap()).is_empty());
 }
 
@@ -108,8 +109,8 @@ fn making_a_cover_by_hand_is_refused() {
 #[test]
 fn a_symlink_and_a_device_can_be_created() {
     let (s, root, up, _lo) = mount(Config::default());
-    create(&s, &root, "l", New::Symlink(b"/t".to_vec()), false).unwrap();
-    create(&s, &root, "dev", New::Node(S_IFCHR as u32 | 0o600, 0x0501), false).unwrap();
+    create(&s, &root, "l", New::Symlink(b"/t".to_vec()), false, &CreateCtx::root()).unwrap();
+    create(&s, &root, "dev", New::Node(S_IFCHR as u32 | 0o600, 0x0501), false, &CreateCtx::root()).unwrap();
     assert_eq!(find_path(&up, "l").unwrap().file_type(), FileType::Symlink);
     assert_eq!(find_path(&up, "dev").unwrap().rdev(), 0x0501);
 }
@@ -301,7 +302,7 @@ fn the_merged_view_is_consistent_after_a_delete_and_a_recreate() {
     assert_eq!(root_names(&s, &root), vec!["f"]);
     remove_name(&s, &root, &root, "f", false).unwrap();
     assert!(root_names(&s, &root).is_empty());
-    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false).unwrap();
+    create(&s, &root, "f", New::File(S_IFREG as u32 | 0o644), false, &CreateCtx::root()).unwrap();
     assert_eq!(root_names(&s, &root), vec!["f"]);
     let e = lookup(&s, &root, &root, "f").unwrap().unwrap();
     assert_eq!(slurp(&e.real().unwrap()), Vec::<u8>::new(), "the new file is not the old one");
