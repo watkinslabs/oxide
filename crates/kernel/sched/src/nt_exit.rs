@@ -62,16 +62,18 @@ pub fn terminate_process(member: &Task, code: u32) {
 }
 
 /// Terminate another process: record `code`, latch its Linux exit byte for
-/// the group, then kill every thread. A group with no leader task has nothing
-/// to kill. # C: O(N_threads)
+/// the group, then kill every thread. The latch winner kills them all at
+/// once; a group whose exit an earlier latch already started is being killed
+/// by that latch's winner. A group with no leader task has nothing to kill.
+/// # C: O(N_threads)
 pub fn kill_process(group: &ThreadGroup, code: u32) {
     let Some(leader) = group.leader_task() else { return; };
     terminate_process(&leader, code);
-    group.group_exit(crate::exit::status::from_exit_code(u64::from(code)));
+    let decision = group.group_exit(crate::exit::status::from_exit_code(u64::from(code)));
     #[cfg(any(target_os = "oxide-kernel", feature = "hosted"))]
-    crate::live::send_sig_priv_group(&leader, crate::signum::Signum::Sigkill as u32);
+    if decision.zap { crate::live::zap_thread_group(leader.tgid.load(Ordering::Acquire)); }
     #[cfg(not(any(target_os = "oxide-kernel", feature = "hosted")))]
-    let _ = leader;
+    let _ = decision;
 }
 
 /// Exit of `task` with Linux exit byte `linux_code`, before its thread object
