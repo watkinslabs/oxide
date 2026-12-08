@@ -164,7 +164,14 @@ def token_in_notepad_window(path, token, crop_path=None):
         return False, None
     target = Path(crop_path) if crop_path else Path(f"{path}.notepad-crop.png")
     crop_image(path, rect, target)
-    return ocr_contains(ocr_text(upscaled(target)), token), rect
+    return text_in_crop(target, token), rect
+
+
+def text_in_crop(crop, text):
+    """Whether `text` reads in one crop of the document face. The one reader
+    for document text: at screen scale Tesseract misreads its 8-pixel digits
+    (5 as 8) and splits a token where the caret stands inside it (B4063)."""
+    return ocr_contains(ocr_text(upscaled(crop)), text)
 
 
 # Tesseract misreads the 8-pixel document face at screen scale (9 read as 0).

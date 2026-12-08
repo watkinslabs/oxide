@@ -2,7 +2,7 @@
 import re
 import time
 from pathlib import Path
-from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled, greyscale
+from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled, greyscale, text_in_crop
 
 PAINT_SECONDS = 30
 
@@ -46,8 +46,9 @@ def control_word(path, rect, caption):
 
 
 class DialogChecks:
-    def __init__(self, runner, conn, deadline, guest=None):
-        self.runner, self.conn, self.deadline, self.guest = runner, conn, deadline, guest
+    def __init__(self, runner, conn, deadline, guest=None, disk=None):
+        """`disk(path, nonce)`: the guest's own bytes of `path`, `None` when absent."""
+        self.runner, self.conn, self.deadline, self.guest, self.disk = runner, conn, deadline, guest, disk
 
     def key(self, *names):
         self.runner.keys_immediate(self.conn, *names)
@@ -111,7 +112,7 @@ class DialogChecks:
                 return False
             crop = Path(f"{self.runner.SCREEN}-{label}-document.png")
             crop_image(path, client, crop)
-            return text in self.runner.ocr(crop)
+            return text_in_crop(crop, text)
         return self.wait(label, painted)
 
     def filename(self, value):
@@ -148,6 +149,8 @@ class DialogChecks:
         self.key("alt", "s")
         self.wait("saved", lambda path: dialog_rect(path, "Save As") is None
                   and f"notepad-{r.RUN}" in r.ocr(path))
+        guest_path = f"/tmp/notepad-{r.RUN}.txt"
+        self.on_disk("saved", guest_path, r.TOKEN)
         # Change the document and save again to exercise Save on a named file.
         updated = r.TOKEN + "-saved"
         self.key("ctrl", "a")
@@ -168,6 +171,7 @@ class DialogChecks:
         self.click_caption(path, rect, "Open")
         self.wait("open-closed", lambda path: dialog_rect(path, "Open") is None)
         self.document("reopened-document", updated)
+        self.on_disk("resaved", guest_path, updated)
         # Exercise both Cancel buttons with a clean, named document.
         self.key("alt", "f")
         self.wait("file-menu", lambda path: "save as" in " ".join(words(r.ocr_raw(path))))
@@ -181,7 +185,16 @@ class DialogChecks:
         self.wait("open-cancelled", lambda path: dialog_rect(path, "Open") is None)
         self.document("after-dialog-cancel", updated)
         self.menus()
-        print("windows-notepad-acceptance: dialogs PASS (About, captions, Save As, Save, Open, file types, Cancel, content round trip)")
+        print("windows-notepad-acceptance: dialogs PASS (About, captions, Save As, Save, Open, file types, Cancel, content round trip, bytes on disk)")
+
+    def on_disk(self, label, path, text):
+        """The saved file holds exactly the document's text, read outside Wine."""
+        if self.disk is None:
+            return
+        data = self.disk(path, label)
+        if data != text.encode():
+            self.runner.die(f"{label}: {path} holds {data!r} on disk, expected {text!r}")
+        print(f"windows-notepad-acceptance: {label} on disk ({path}, {len(data)} bytes)")
 
     def open_from_menu(self):
         r = self.runner

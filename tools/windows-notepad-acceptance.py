@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""One-shot visible acceptance run for the real 64-bit Wine Notepad.
+"""One-shot acceptance run for the real 64-bit Wine Notepad (headless unless
+`OXIDE_NOTEPAD_VISIBLE=1`; see notepad_display).
 
 The ordinary boot smoke is headless and may retry. This runner deliberately
 does neither: it retains UART/QMP/framebuffer evidence for A1-A5 in the
@@ -19,6 +20,8 @@ import guest_powerdown
 from uart_reader import UartReader
 from notepad_fault_drain import drain as drain_fault
 import notepad_cadence
+import notepad_display
+import notepad_disk
 from notepad_dialogs import DialogChecks
 from notepad_redraw import RedrawChecks
 from notepad_desktop_diagnostics import DesktopDiagnostics
@@ -638,7 +641,12 @@ def drive_desktop_checks(uart, reader, qmp_sock, deadline, guest=None):
     # Redraw first: it needs no shell folder, so a later dialog failure cannot
     # hide it.
     RedrawChecks(sys.modules[__name__], qmp_sock, deadline, guest).run()
-    DialogChecks(sys.modules[__name__], qmp_sock, deadline, guest).run()
+    def disk(path, nonce):
+        try:
+            return notepad_disk.read(uart.sendall, lambda: guest_output(reader, guest, f"{path} read"), path, nonce)
+        except TimeoutError:
+            die(f"the guest shell did not report {path}")
+    DialogChecks(sys.modules[__name__], qmp_sock, deadline, guest, disk).run()
     drive_menu(qmp_sock)
     keys(qmp_sock, "alt", "f4")
     wait_marker(reader, "[WINDOWS-NOTEPAD] runtime-exit status=", deadline, guest)
@@ -651,10 +659,9 @@ def main():
     global qemu, run_succeeded
     if not re.fullmatch(r"[a-z0-9-]{4,64}", TOKEN):
         die("OXIDE_NOTEPAD_TOKEN must contain lowercase letters, digits, and hyphens")
-    print(f"windows-notepad-acceptance: output={OUT} token={TOKEN} attempts=1")
+    print(f"windows-notepad-acceptance: output={OUT} token={TOKEN} attempts=1 display={notepad_display.describe(os.environ)}")
     prepare_image()
-    env = dict(os.environ)
-    env.pop("OXIDE_QEMU_HEADLESS", None)
+    env = notepad_display.qemu_env(os.environ)
     env.update({"OXIDE_WINDOWS_NOTEPAD_SMOKE": "1", "OXIDE_WINDOWS_NOTEPAD_ACCEPTANCE": "1",
                 "OXIDE_SERIAL_SHELL": "1", "OXIDE_QEMU_UART_SOCK": str(UART),
                 "OXIDE_QEMU_QMP_SOCK": str(QMP)})
