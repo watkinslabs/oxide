@@ -12,4 +12,4 @@ pub(crate) use context::{begin, begin_kernel_text};
 pub(crate) use measure::begin_measure;
 pub(crate) use measure_trace::refused as measure_refused;
 pub(crate) use query::begin_query;
-pub(crate) use face::{realize_face, menu_metrics_for_current};
+pub(crate) use face::{realize_face, menu_metrics_for_current, dialog_char_size};

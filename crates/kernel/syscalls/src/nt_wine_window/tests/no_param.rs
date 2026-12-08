@@ -26,13 +26,15 @@ fn an_unknown_code_answers_zero_never_a_status() {
 }
 
 #[test]
-fn dialog_base_units_pack_width_low_height_high_and_never_answer_zero() {
+fn dialog_base_units_pack_width_low_height_high_scaled_to_nearest() {
     assert_eq!(dialog_base_units(8, 16, 96), 8 | (16 << 16));
     // Doubling the density doubles both cells.
     assert_eq!(dialog_base_units(8, 16, 192), 16 | (32 << 16));
-    // A cell that scales below one pixel is still one pixel: a zero base unit
-    // divides every dialog-unit conversion by zero.
-    assert_eq!(dialog_base_units(1, 1, 1), 1 | (1 << 16));
+    // 7*120/96 = 8.75 and 13*120/96 = 16.25: each axis rounds to nearest.
+    assert_eq!(dialog_base_units(7, 13, 120), 9 | (16 << 16));
+    // A cell that scales to zero answers zero; nothing clamps it to one.
+    assert_eq!(dialog_base_units(0, 0, 96), 0);
+    assert_eq!(dialog_base_units(1, 1, 1), 0);
     // The word is one DWORD: each half is truncated to its half-word rather
     // than spilling into the other half or past the word.
     assert_eq!(dialog_base_units(i32::MAX, i32::MAX, i32::MAX) & !0xffff_ffffu64, 0);

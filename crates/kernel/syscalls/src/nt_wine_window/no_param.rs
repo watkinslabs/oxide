@@ -41,13 +41,10 @@ pub(crate) fn code(value: u64) -> Option<Code> { CODES.get(value as u32 as usize
 
 /// The dialog base units word: the average character cell scaled to the system
 /// DPI, width in the low half-word and height in the high half-word of one
-/// DWORD, each truncated to its half-word as the packing does.
-///
-/// The clamp away from zero is this kernel's, not the reference's: a zero base
-/// unit divides by zero in every dialog-unit conversion the client then makes.
-/// # C: O(1)
+/// DWORD, each scaled rounding to nearest and truncated to its half-word as the
+/// packing does. A zero cell answers zero. # C: O(1)
 pub(crate) fn dialog_base_units(width: i32, height: i32, dpi: i32) -> u64 {
-    let scale = |value: i32| (value.saturating_mul(dpi).checked_div(USER_DEFAULT_SCREEN_DPI).unwrap_or(value).max(1) as u32) & 0xffff;
+    let scale = |value: i32| (ipc::win32_gdi::muldiv(value, dpi, USER_DEFAULT_SCREEN_DPI) as u32) & 0xffff;
     (scale(width) as u64) | ((scale(height) as u64) << 16)
 }
 

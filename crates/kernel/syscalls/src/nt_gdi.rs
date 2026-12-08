@@ -172,21 +172,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     }
 }
 
-/// Return the process GDI owner's stock dialog metrics for User32. # C: O(N_process_gdi_states)
-pub fn dialog_base_units() -> Option<(i32, i32)> {
-    let cur = sched::live::current()?;
-    if !cur.is_nt_personality() { return None; }
-    let group = Arc::clone(&cur.thread_group);
-    let mut entries = GDI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)));
-    let index = index.unwrap_or_else(|| {
-        entries.push(new_entry(&group));
-        entries.len() - 1
-    });
-    Some(entries[index].state.dialog_base_units())
-}
-
 /// Acquire the canonical per-window DC owned by the current NT process. # C: O(N_process_gdi_states + N_windows)
 pub fn acquire_window_dc_for_current(hwnd: u32) -> u64 {
     lifecycle::acquire_window_dc_for_current(hwnd).map(u64::from).unwrap_or(STATUS_INVALID_PARAMETER)
