@@ -5,6 +5,7 @@ import importlib.util
 import socket
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("run", Path(__file__).with_name("run.py"))
@@ -13,7 +14,8 @@ spec.loader.exec_module(run)
 
 
 def serve(path, final):
-    """Minimal QMP server: greeting, capabilities ack, then `final`."""
+    """Minimal QMP server: greeting, capabilities ack, then each `final`
+    chunk as its own write, as QEMU sends an event and the reply."""
     srv = socket.socket(socket.AF_UNIX)
     srv.bind(str(path))
     srv.listen(1)
@@ -24,7 +26,9 @@ def serve(path, final):
         c.recv(4096)
         c.sendall(b'{"return": {}}\n')
         c.recv(4096)
-        c.sendall(final)
+        for chunk in final:
+            c.sendall(chunk)
+            time.sleep(0.2)
         c.close()
         srv.close()
     t = threading.Thread(target=loop)
@@ -45,6 +49,8 @@ def outcome(final):
             t.join()
 
 
-assert outcome(b'{"return": {}}\n') == "ok"
-assert outcome(b'{"error": {"class": "GenericError", "desc": "no"}}\n') == "rejected"
+assert outcome([b'{"return": {}}\n']) == "ok"
+assert outcome([b'{"timestamp": {}, "event": "POWERDOWN"}\r\n', b'{"return": {}}\r\n']) == "ok", \
+    "system_powerdown emits its event before the reply"
+assert outcome([b'{"error": {"class": "GenericError", "desc": "no"}}\n']) == "rejected"
 print("test_qmp: ok")
