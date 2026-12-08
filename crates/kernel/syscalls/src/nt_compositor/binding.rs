@@ -153,9 +153,25 @@ pub fn bind_service(fd: u64, address: u64, length: u64) -> u64 {
 }
 
 /// Only canonical window owners may supply HWND mutations. No window state is retained here.
-/// # C: O(payload + bindings); # Sleeps: no socket I/O
+/// A full queue waits for the desktop to drain it (`queue::waits_for_room`),
+/// bounded by the same deadline as the transaction's own completion.
+/// # C: O(payload + bindings) + bounded wait; # Sleeps: yes
+/// # Ctx: no GUI/GDI/transport lock held
 pub fn enqueue(group: &Arc<ThreadGroup>, opcode: Opcode, hwnd: u64, payload: Vec<u8>) -> Result<u64, TransportError> {
-    submit(group, opcode, hwnd, payload, true)
+    let binding = lookup(group)?;
+    let mut prepared = Some(super::queue::Prepared::new(opcode, hwnd, payload)?);
+    let charge = prepared.as_ref().map_or(0, super::queue::Prepared::charge);
+    let deadline = net::sock_clock::monotonic_ns_safe().saturating_add(HANDSHAKE_NS);
+    loop {
+        let result = binding.state.lock().queue.enqueue_prepared(&mut prepared, true);
+        if result.is_ok() { binding.wait.wake_all(); }
+        if !super::queue::waits_for_room(&result, charge) || net::sock_clock::monotonic_ns_safe() >= deadline { return result; }
+        // SAFETY: Ctx above: no lock held; the writer wakes this list after
+        // each record it hands over and the reader after each acknowledgement
+        // and on disconnect, and the condition is rechecked.
+        unsafe { sched::live::wait_event_uninterruptible_until(&binding.wait, deadline,
+            net::sock_clock::monotonic_ns_safe, || { let s = binding.state.lock(); s.queue.is_dead() || s.queue.has_room(charge) }); }
+    }
 }
 
 /// Hand one record to the desktop. `awaited` says whether the caller will wait
