@@ -28,7 +28,7 @@ const RAW_CALLS: &[(u64, usize)] = &[
     (0x1238, 5), // NtGdiIntersectClipRect
     (0x123a, 3), // NtGdiLineTo
     (0x1243, 4), // NtGdiMoveTo
-    (0x1246, 5), // NtGdiOpenDCW
+    (0x1246, 8), // NtGdiOpenDCW
     (0x124c, 6), // NtGdiPatBlt
     (0x1258, 2), // NtGdiRectVisible
     (0x1259, 5), // NtGdiRectangle
@@ -112,7 +112,7 @@ const RAW_CALLS: &[(u64, usize)] = &[
     (0x13d1, 2), // NtUserGetAtomName
     (0x13d5, 0), // NtUserGetCaretBlinkTime
     (0x13d6, 1), // NtUserGetCaretPos
-    (0x13d8, 4), // NtUserGetClassInfoEx
+    (0x13d8, 5), // NtUserGetClassInfoEx
     (0x13d9, 3), // NtUserGetClassName
     (0x13da, 1), // NtUserGetClipCursor
     (0x13dc, 2), // NtUserGetClipboardData

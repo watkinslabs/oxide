@@ -576,3 +576,38 @@ Harness: `progress 0/4` is by design (the counter prints only at multiples of 10
 | gdi32:metafile | 291 failed | 140 failed | CreateEnhMetaFile works; EMF DC drawing ops remain (KI-2058) |
 | user32:input | 1302 (B3996), 1313 (B4004 verify, wait change without changed bits) | run1 1278, run2 1300 | run2 vs B3996: no new failing line, 1879/1895 now pass; B4004-verify 6365-6432 (0,0) not reproduced |
 | user32:msg | 575 / timeout | 526 / timeout | no regression |
+
+## B4054 comctl32 conformance (KI-1350 fixed, KI-1927 fixed, KI-2078..KI-2090 filed), 2026-12-07
+
+`tools/winetest/run.py` WINETEST_MODULES=comctl32,user32, units = all 29 comctl32 + user32:class, WINETEST_PROBES=nonvolatile,sxs_temp. Stock Wine baseline: 30/30 pass. Raw: /home/nd/oxide/lane-scratch/B4054/{before,after1,after2}.
+
+| boot | kernel | outcome |
+|---|---|---|
+| 1 (before) | 2efd784eb (origin/main) | all 30 units ran |
+| 2 (after1) | 48655fb76 (B4054 fixes) | animate + both probes ran; guest wedged at 65 s (KI-2078 klog lock held across preemption) |
+| 3 (after2) | 3a90e988b (main e43cdc614 + B4054) | wedged at 5 s in cgroup charge before any unit (KI-2079) |
+
+No unit has a guest after-result except animate (0 → 0). B4054 fixes are hosted-tested only (KI-2083).
+
+| unit | before failed / exit | mechanism | state |
+|---|---|---|---|
+| comctl32:static | 3529 / timeout | loop counter (ebx) jumps to 0xFF03, loop never ends | KI-2080 open; probe finds no clobbering call |
+| user32:class | 430 / 0xff | RealGetWindowClass (~116), GetClassInfoA got W proc (14), hInstance/cbSize/small icon (~12), builtin module (~20) | fixed, unverified (KI-2083) |
+| user32:class | (same) | TEMP unwritable → manifests (~80 cascade) | KI-2081 |
+| user32:class | (same) | class identity by atom, CreateWindow drops instance (~60) | KI-2082 |
+| comctl32:listview | 70 / 0x47 | destroy without WM_SHOWWINDOW/WM_WINDOWPOSCHANGING; WinEvent hook refused | fixed, unverified |
+| comctl32:misc | 55 / timeout | builtin hInstance not zero (38); TEMP (9); hang in themed background | fixed / KI-2081 / KI-2089 |
+| comctl32:listbox | 27 / 0x1b | TEMP (LB_DIR); WinEvent hook | KI-2081 / fixed |
+| comctl32:imagelist | 16 / 0x10 | 32-bit alpha bitmap loses RGB | KI-2085 |
+| comctl32:tab | 15 / 0x0f | focus messages through DefWindowProc; WinEvent hook | KI-2087 / fixed |
+| comctl32:status, header, rebar | 11, 8, 3 | parent client rect +8 x +34 | KI-2084 |
+| comctl32:treeview, monthcal | 10, 6 | destroy hide sequence | fixed, unverified |
+| comctl32:combo | 7 | CC32SubclassInfo property; Marlett heights | KI-2088 |
+| comctl32:button | 7 | no WM_KILLFOCUS to parent (focus left on destroyed child); WinEvent hook | fixed via destroy hide, unverified |
+| comctl32:edit | 2 / timeout | context-menu loop waits on posted WM_CAPTURECHANGED | fixed, unverified (KI-2090) |
+| comctl32:syslink | 2 / 0xc0000005 | ObjectFromLresult E_FAIL then null deref | KI-2086 |
+| comctl32:dpa | 1 / 0xc0000005 | StgCreateDocfile(NULL) in TEMP fails, null deref | KI-2081 |
+| propsheet 4, datetime 3, updown 2, trackbar 1, progress 1 | small | not classified | — |
+| 8 units | 0 | animate, ipaddress, mru, pager, subclass, taskdialog, toolbar, tooltips | pass |
+
+KI-1350: guest probe shows the 6.0 activation context binds C:\windows\winsxs\amd64_microsoft.windows.common-controls_…\comctl32.dll and LoadIconWithScaleDown resolves.

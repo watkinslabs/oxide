@@ -18,9 +18,23 @@ pub(crate) fn exchange_class_menu_name_for_current(hwnd: u64, menu_name: u64) ->
 }
 
 /// As a caller of one flavour. # C: O(processes + windows + classes)
+/// A change to either class icon replaces the small icon the class derived
+/// from its large one; the derivation calls back into the client, so it runs
+/// outside the GUI state. # Sleeps: yes (icon derivation)
 pub(crate) fn set_class_long_for_current(hwnd: u64, offset: i32, value: u64, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
+    use ipc::win32_window::{GCLP_HICON, GCLP_HICONSM};
     let Some(id) = valid_window(hwnd) else { return Err(LongPtrError::InvalidWindow); };
-    with_state_mut(|state| state.set_class_long_as(id, offset, value, width, ansi)).unwrap_or(Err(LongPtrError::InvalidWindow))
+    let previous = with_state_mut(|state| state.set_class_long_as(id, offset, value, width, ansi)).unwrap_or(Err(LongPtrError::InvalidWindow))?;
+    if offset == GCLP_HICON || offset == GCLP_HICONSM {
+        let Some(Ok((retired, source))) = with_state_mut(|state| state.retire_internal_icon(id)) else { return Ok(previous); };
+        if retired != 0 { let _ = crate::nt_window::user_input::destroy_cursor_for_current(retired); }
+        let derived = crate::nt_window::user_input::derive_small_icon_for_current(source);
+        if derived != 0 {
+            let displaced = with_state_mut(|state| state.set_internal_icon(id, derived)).and_then(Result::ok).unwrap_or(derived);
+            if displaced != 0 { let _ = crate::nt_window::user_input::destroy_cursor_for_current(displaced); }
+        }
+    }
+    Ok(previous)
 }
 
 /// Class cursor of a window the calling process owns. # C: O(processes + windows + classes)

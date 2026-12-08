@@ -8,6 +8,25 @@ use super::*;
 /// `NtUserGetAtomName` reads, before the class record exists; a refused
 /// registration gives the reference back. # C: O(processes + classes + N_atoms)
 pub(crate) fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Result<u64, ipc::win32_window::WindowError> {
+    // An application registration first brings up the desktop window, which
+    // registers the builtin classes, so a global class can never take a
+    // builtin's name; and no application class may claim the window-manager
+    // module itself.
+    if !desc.builtin {
+        let _ = crate::nt_wine_window::builtin_classes::kernel::get_desktop_window();
+        let user_module = sched::live::current().and_then(|cur| *cur.thread_group.nt_user_module.lock());
+        if !ipc::win32_window::module_may_register(desc.builtin, desc.module, user_module) { return Err(ipc::win32_window::WindowError::InvalidParameter); }
+    }
+    // A class registered with a large icon and no small one derives its own
+    // small icon first; a refused registration destroys it again.
+    let icon_internal = crate::nt_window::user_input::derive_small_icon_for_current(ipc::win32_window::small_icon_source(desc.icon, desc.icon_sm));
+    let result = register_class_with_icon(ipc::win32_window::ClassRegistration { icon_internal, ..desc });
+    if result.is_err() && icon_internal != 0 { let _ = crate::nt_window::user_input::destroy_cursor_for_current(icon_internal); }
+    result
+}
+
+/// # C: O(processes + classes + N_atoms)
+fn register_class_with_icon(desc: ipc::win32_window::ClassRegistration<'_>) -> Result<u64, ipc::win32_window::WindowError> {
     use ipc::win32_window::WindowError;
     // An application class registered with no module belongs to the process
     // image; builtin classes are global and keep the module they name.

@@ -47,6 +47,11 @@ pub(crate) fn relative_proc(proc_address: u64, instance: u64) -> Option<u64> {
     proc_address.checked_sub(instance)
 }
 
+/// The process id, thread id and flags of one `NtUserSetWinEventHook`
+/// argument list `(event_min, event_max, instance, module, proc, pid, tid,
+/// flags)`: words five to seven. # C: O(1)
+pub(crate) const fn win_event_scope(args: &[u64]) -> (u64, u64, u64) { (args[5], args[6], args[7]) }
+
 /// Which hook identifier a WinEvent installation uses. # C: O(1)
 pub(crate) const fn win_event_id() -> i32 { WH_WINEVENT }
 

@@ -11,6 +11,12 @@ fn reply() -> ClassInfoReply {
 
 fn field(bytes: &[u8; BYTES], offset: usize) -> u64 { u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap()) }
 fn word(bytes: &[u8; BYTES], offset: usize) -> u32 { u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) }
+/// A caller's registration structure: the reply's fields under a valid size.
+fn registration() -> [u8; BYTES] {
+    let mut bytes = encode(&described(), &reply());
+    bytes[SIZE..SIZE + 4].copy_from_slice(&(BYTES as u32).to_le_bytes());
+    bytes
+}
 
 #[test]
 fn the_menu_name_a_class_registered_reaches_the_caller() {
@@ -45,7 +51,7 @@ fn the_instance_lands_in_its_own_field_and_never_in_the_icon() {
 #[test]
 fn every_remaining_field_carries_the_registered_value() {
     let bytes = encode(&described(), &reply());
-    assert_eq!(word(&bytes, 0), BYTES as u32);
+    assert_eq!(word(&bytes, 0), 0, "the reply never carries a size of its own");
     assert_eq!(word(&bytes, 4), 0x0003);
     assert_eq!(field(&bytes, 8), 0x1_4000_42c0);
     assert_eq!(word(&bytes, 16), 4);
@@ -58,7 +64,7 @@ fn every_remaining_field_carries_the_registered_value() {
 
 #[test]
 fn a_registration_decodes_to_the_fields_it_was_encoded_from() {
-    let bytes = encode(&described(), &reply());
+    let bytes = registration();
     let fields = decode(&bytes).expect("this layout's own encoding must decode");
     assert_eq!(fields.style, 0x0003);
     assert_eq!(fields.wndproc, 0x1_4000_42c0);
@@ -75,7 +81,7 @@ fn a_registration_decodes_to_the_fields_it_was_encoded_from() {
 
 #[test]
 fn a_structure_whose_size_is_not_this_layout_decodes_to_nothing() {
-    let mut bytes = encode(&described(), &reply());
+    let mut bytes = registration();
     assert!(decode(&bytes).is_some());
     bytes[0] = (BYTES as u32 - 8) as u8;
     assert!(decode(&bytes).is_none());
@@ -83,7 +89,24 @@ fn a_structure_whose_size_is_not_this_layout_decodes_to_nothing() {
 
 #[test]
 fn a_negative_extra_size_survives_the_decode_so_the_owner_can_refuse_it() {
-    let mut bytes = encode(&described(), &reply());
+    let mut bytes = registration();
     bytes[CLS_EXTRA..CLS_EXTRA + 4].copy_from_slice(&(-1i32).to_le_bytes());
     assert_eq!(decode(&bytes).unwrap().cb_cls_extra, -1);
+}
+
+/// The query writes from `REPLY_START`; a caller's `cbSize` of zero, one
+/// short or one long survives the call unchanged.
+#[test]
+fn the_reply_starts_after_the_callers_size_word() {
+    assert_eq!(REPLY_START, SIZE + 4);
+    assert_eq!(REPLY_START, STYLE);
+}
+
+/// A lookup made for the window-manager module reports no instance; any
+/// other module, and any lookup before that module is known, reports itself.
+#[test]
+fn a_lookup_for_the_window_manager_module_reports_no_instance() {
+    assert_eq!(reply_instance(0x1_7000_0000, Some(0x1_7000_0000)), 0);
+    assert_eq!(reply_instance(0x1_4000_0000, Some(0x1_7000_0000)), 0x1_4000_0000);
+    assert_eq!(reply_instance(0x1_4000_0000, None), 0x1_4000_0000);
 }

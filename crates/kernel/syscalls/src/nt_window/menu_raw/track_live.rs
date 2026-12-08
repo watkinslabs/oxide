@@ -57,9 +57,8 @@ fn record(result: Result<u64, ()>) {
 /// Claim or release the capture the tracked menu holds. # C: O(N_windows)
 #[inline(never)]
 fn set_capture(hwnd: Option<u64>) {
-    let Some(tid) = current_tid() else { return; };
     let window = hwnd.and_then(|hwnd| u32::try_from(hwnd).ok()).and_then(WindowId::from_raw);
-    with_entry(|entry| { let _ = entry.windows.lock().set_capture_window(tid, window, CAPTURE_MENU); });
+    let _ = crate::nt_window::user_input::change_capture_for_current(window, CAPTURE_MENU);
 }
 
 /// Whether the session was told to stop. # C: O(N_process_gui_states)

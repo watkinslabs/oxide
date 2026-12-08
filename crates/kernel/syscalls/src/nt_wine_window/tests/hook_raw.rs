@@ -49,3 +49,12 @@ fn win_event_hooks_share_the_chain_past_the_last_window_hook() {
 fn the_window_handle_error_is_the_one_an_event_for_no_window_reports() {
     assert_eq!(ERROR_INVALID_WINDOW_HANDLE, 1400);
 }
+
+/// The process id, thread id and flags of a WinEvent installation are its
+/// sixth to eighth arguments; one word late reads the thread id as the
+/// process, the flags as the thread and a stray stack word as the flags.
+#[test]
+fn win_event_scope_reads_the_sixth_to_eighth_arguments() {
+    let args = [0x1, 0x7fff_ffff, 0x1_4000_0000, 0x7ffd_0000, 0x1_4000_1000, 0x24, 0x28, 0x4, 0xdead];
+    assert_eq!(win_event_scope(&args), (0x24, 0x28, 0x4));
+}

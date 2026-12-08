@@ -109,6 +109,22 @@ pub(crate) fn register_reporting(which: u32, procedure: &mut impl FnMut(usize) -
     registered
 }
 
+/// The builtin class a window's function identity makes its real class
+/// (`RealGetWindowClass`); None for no identity, or one naming a procedure
+/// with no class of its own. # C: O(builtins)
+pub(crate) fn real_class_name(fnid: u16) -> Option<&'static str> {
+    let index = ipc::win32_window::fnid_proc_index(fnid)?;
+    BUILTINS.iter().find(|builtin| builtin.proc_index == index).map(|builtin| builtin.name)
+}
+
+/// UTF-16 units a class-name reply may copy into a buffer of `maximum`
+/// bytes, the terminator excluded; None when the buffer cannot hold one unit
+/// beside it. # C: O(1)
+pub(crate) const fn class_name_capacity(maximum: u16) -> Option<usize> {
+    const UNIT: u16 = 2;
+    if maximum <= UNIT { None } else { Some((maximum / UNIT) as usize - 1) }
+}
+
 /// The desktop window class and the message-only window class: the two a
 /// class query may name before the desktop window exists.
 const DESKTOP_CLASS: &str = "#32769";
