@@ -67,17 +67,45 @@ pub const fn gs_base_is_kernel(gs_base: u64) -> bool { (gs_base as i64) < 0 }
 pub const UCODE_REV: u32 = 0x0000_008B;
 /// `IA32_ARCH_CAPABILITIES` — speculation-immunity enumeration.
 pub const IA32_ARCH_CAPABILITIES: u32 = 0x0000_010A;
-/// `IA32_MISC_ENABLE`; bit 0 = fast-string enable.
+/// `IA32_MISC_ENABLE`; bit 0 = fast-string enable, bits 11/12 = BTS/PEBS
+/// unavailable.
 pub const IA32_MISC_ENABLE: u32 = 0x0000_01A0;
 pub const MISC_ENABLE_FAST_STRING: u64 = 1 << 0;
+pub const MISC_ENABLE_BTS_UNAVAIL: u64 = 1 << 11;
+pub const MISC_ENABLE_PEBS_UNAVAIL: u64 = 1 << 12;
+/// `IA32_TSC_ADJUST`: per-CPU offset added to the TSC.
+pub const IA32_TSC_ADJUST: u32 = 0x0000_003B;
+/// `TSX_FORCE_ABORT`; bit 1 hides TSX from CPUID.
+pub const TSX_FORCE_ABORT: u32 = 0x0000_010F;
+pub const TFA_TSX_CPUID_CLEAR: u64 = 1 << 1;
+/// `IA32_TSX_CTRL`: bit 0 aborts every RTM transaction, bit 1 hides TSX
+/// from CPUID.
+pub const IA32_TSX_CTRL: u32 = 0x0000_0122;
+pub const TSX_CTRL_RTM_DISABLE: u64 = 1 << 0;
+pub const TSX_CTRL_CPUID_CLEAR: u64 = 1 << 1;
+/// `IA32_MCU_OPT_CTRL`; bit 1 = TSX development mode (RTM allowed).
+pub const IA32_MCU_OPT_CTRL: u32 = 0x0000_0123;
+pub const MCU_OPT_CTRL_RTM_ALLOW: u64 = 1 << 1;
+/// VIA/Centaur feature control: bit 28 enables the ACE unit.
+pub const VIA_FCR: u32 = 0x0000_1107;
+pub const VIA_FCR_ACE: u64 = 1 << 28;
+/// VIA/Centaur RNG control: bit 6 enables the RNG unit.
+pub const VIA_RNG: u32 = 0x0000_110B;
+pub const VIA_RNG_ENABLE: u64 = 1 << 6;
+/// Zhaoxin feature control 57: bit 7 enables ACE, bit 8 the RNG.
+pub const ZHAOXIN_FCR57: u32 = 0x0000_1257;
+pub const ZHAOXIN_FCR57_ACE: u64 = 1 << 7;
+pub const ZHAOXIN_FCR57_RNG: u64 = 1 << 8;
 /// Atom `FSB_FREQ`: bus-clock index for the TSC frequency table.
 pub const MSR_FSB_FREQ: u32 = 0x0000_00CD;
 /// `PLATFORM_INFO`: bits 15:8 max non-turbo ratio; bit 31 CPUID faulting.
 pub const MSR_PLATFORM_INFO: u32 = 0x0000_00CE;
 pub const PLATFORM_INFO_CPUID_FAULT: u64 = 1 << 31;
-/// `MISC_FEATURES_ENABLES`; bit 0 arms CPUID faulting.
+/// `MISC_FEATURES_ENABLES`; bit 0 arms CPUID faulting, bit 1 ring-3
+/// MONITOR/MWAIT (Xeon Phi).
 pub const MISC_FEATURES_ENABLES: u32 = 0x0000_0140;
 pub const MISC_FEATURES_ENABLES_CPUID_FAULT: u64 = 1 << 0;
+pub const MISC_FEATURES_ENABLES_RING3MWAIT: u64 = 1 << 1;
 /// `IA32_PERF_STATUS`; bits 44:40 the Atom bus ratio.
 pub const MSR_IA32_PERF_STATUS: u32 = 0x0000_0198;
 /// `IA32_PERF_CTL`: Enhanced SpeedStep target P-state.

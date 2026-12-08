@@ -68,9 +68,10 @@ fn decode_local() -> CpuCaps {
     c
 }
 
-/// This CPU's hardware, for the identification pipeline.
+/// This CPU's hardware, for the identification pipeline; `cpu` is its
+/// logical id (the per-CPU base is not installed yet on an AP).
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-struct LocalProbe;
+struct LocalProbe { cpu: u32 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 impl super::probe::Probe for LocalProbe {
@@ -98,12 +99,13 @@ impl super::probe::Probe for LocalProbe {
             now == 0
         }
     }
+    fn set_misc_shadow(&mut self, v: u64) { crate::cpuid_fault::set_misc_features_shadow(self.cpu, v); }
 }
 
 /// Run the post-decode identification steps on this CPU. # C: O(table rows)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-fn identify_local(c: &mut CpuCaps, boot: bool) {
-    let w = super::identify::identify(c, &mut LocalProbe, boot, false);
+fn identify_local(c: &mut CpuCaps, boot: bool, cpu: u32) {
+    let w = super::identify::identify(c, &mut LocalProbe { cpu }, boot, false);
     if let Some(rev) = w.deadline_min_microcode {
         klog::write_raw(b"[cpu] TSC_DEADLINE disabled due to Errata; please update microcode to version: ");
         klog::write_hex_u64(rev as u64);
@@ -125,15 +127,17 @@ fn floor_halt(missing: u32) -> ! {
 }
 
 /// Decode, sanitize, floor-check and publish the BSP record; run the RDRAND
-/// self-test. # C: O(1)
+/// self-test. `cpu` is the BSP's logical id. # C: O(1)
 /// # SAFETY: BSP, once, before any AP starts; IRQs masked.
-pub unsafe fn init_boot() {
+pub unsafe fn init_boot(cpu: u32) {
+    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
+    let _ = cpu;
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
         let mut c = decode_local();
         let missing = super::sanitize::missing_floor(&c);
         if missing != 0 { floor_halt(missing); }
-        identify_local(&mut c, true);
+        identify_local(&mut c, true, cpu);
         if c.has(super::feature::RDRAND) {
             let s: [Option<u64>; super::sanitize::RDRAND_SAMPLES] = core::array::from_fn(|_| rdrand_once());
             if !super::sanitize::rdrand_samples_sane(&s) {
@@ -148,15 +152,18 @@ pub unsafe fn init_boot() {
     }
 }
 
-/// Decode this AP, enforce the floor, intersect into the record. # C: O(1)
+/// Decode this AP (logical id `cpu`), enforce the floor, intersect into the
+/// record. # C: O(1)
 /// # SAFETY: AP bring-up, after `init_boot`, before this AP runs user code.
-pub unsafe fn init_secondary() {
+pub unsafe fn init_secondary(cpu: u32) {
+    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
+    let _ = cpu;
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
         let mut c = decode_local();
         let missing = super::sanitize::missing_floor(&c);
         if missing != 0 { floor_halt(missing); }
-        identify_local(&mut c, false);
+        identify_local(&mut c, false, cpu);
         intersect(&super::sanitize::secondary_words(&c));
     }
 }

@@ -2,25 +2,10 @@
 // `set_cpuid_mode()`, `enable_cpuid()`, `disable_cpuid()`.
 //
 // Ungated on purpose: the slot file is kernel-only, so a rule written there
-// is never compiled by `cargo test`.
+// is never compiled by `cargo test`. The arming MSRs and their bits belong
+// to the HAL CPUID-faulting owner (`hal_x86_64::set_cpuid_faulting`).
 
 use syscall::errno::Errno;
-
-/// `MSR_PLATFORM_INFO`. Bit 31 is the CPUID-faulting capability bit Linux
-/// probes to derive `X86_FEATURE_CPUID_FAULT` on an Intel part.
-pub const MSR_PLATFORM_INFO: u32 = 0x0000_00CE;
-/// `MSR_PLATFORM_INFO_CPUID_FAULT_BIT`.
-pub const MSR_PLATFORM_INFO_CPUID_FAULT_BIT: u32 = 31;
-
-/// `MSR_MISC_FEATURES_ENABLES` — the Intel MSR whose bit 0 arms the fault.
-pub const MSR_MISC_FEATURES_ENABLES: u32 = 0x0000_0140;
-/// `MSR_MISC_FEATURES_ENABLES_CPUID_FAULT_BIT`.
-pub const MSR_MISC_FEATURES_ENABLES_CPUID_FAULT_BIT: u32 = 0;
-
-/// `MSR_K7_HWCR` — the AMD MSR whose `CPUID_USER_DIS` bit arms the fault.
-pub const MSR_K7_HWCR: u32 = 0xC001_0015;
-/// `MSR_K7_HWCR_CPUID_USER_DIS_BIT`.
-pub const MSR_K7_HWCR_CPUID_USER_DIS_BIT: u32 = 35;
 
 /// Which vendor mechanism arms CPUID faulting on this CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,30 +22,6 @@ impl CpuidFaultMsr {
     /// Whether `boot_cpu_has(X86_FEATURE_CPUID_FAULT)` would be true.
     /// # C: O(1)
     pub fn supported(self) -> bool { !matches!(self, CpuidFaultMsr::None) }
-}
-
-/// `probe_cpuid_fault` on an Intel part: the capability is `MSR_PLATFORM_INFO`
-/// bit 31. Linux runs this only after the vendor check, because the MSR does
-/// not exist on other vendors and reading it there `#GP`s.
-/// # C: O(1)
-pub fn intel_platform_info_has_cpuid_fault(platform_info: u64) -> bool {
-    platform_info & (1u64 << MSR_PLATFORM_INFO_CPUID_FAULT_BIT) != 0
-}
-
-/// The MSR value `set_cpuid_faulting(on)` writes on an Intel part: a
-/// read-modify-write of `MSR_MISC_FEATURES_ENABLES` that touches only bit 0.
-/// # C: O(1)
-pub fn intel_misc_features_with_fault(prev: u64, on: bool) -> u64 {
-    let bit = 1u64 << MSR_MISC_FEATURES_ENABLES_CPUID_FAULT_BIT;
-    if on { prev | bit } else { prev & !bit }
-}
-
-/// The MSR value `set_cpuid_faulting(on)` writes on an AMD part: a
-/// set/clear of `MSR_K7_HWCR[CPUID_USER_DIS]`, leaving every other bit alone.
-/// # C: O(1)
-pub fn amd_hwcr_with_fault(prev: u64, on: bool) -> u64 {
-    let bit = 1u64 << MSR_K7_HWCR_CPUID_USER_DIS_BIT;
-    if on { prev | bit } else { prev & !bit }
 }
 
 /// Linux `get_cpuid_mode()` — `!test_thread_flag(TIF_NOCPUID)`. 1 means

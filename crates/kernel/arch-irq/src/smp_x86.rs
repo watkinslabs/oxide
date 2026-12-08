@@ -125,7 +125,7 @@ unsafe fn ap_main_x86(percpu_base: u64, logical_cpu_id: u32) -> ! {
     // _start_rust right after install_syscall_msrs; the AP must match.
     // SAFETY: AP at CPL=0, long mode; privileged CR0/CR4 writes legal; this AP
     // is the sole writer of its own CR0/CR4 (the regs are per-CPU).
-    unsafe { hal_x86_64::enable_cpu_features(false); }
+    unsafe { hal_x86_64::enable_cpu_features(false, logical_cpu_id); }
     ap_stage(logical_cpu_id, AP_STAGE_SSE);
 
     // PAT is per-CPU. Install the BSP's Linux-compatible table before this AP

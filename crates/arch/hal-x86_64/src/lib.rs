@@ -63,6 +63,7 @@ pub use nt_callback::{nt_callback_enter, nt_callback_resume};
 pub use cpu::{rdmsr, rdmsr_safe, wrmsr, wrmsr_safe};
 pub use cpu::{acpi_mwait, get_user_fs_base, get_user_gs_base, halt, mmio_barrier, safe_halt, set_user_fs_base, set_user_gs_base, writeback_invalidate_cache, X86CpuOps};
 pub use cpuid_fault::{cpuid_fault_kind, cpuid_fault_supported, cpuid_faulting_enabled, set_cpuid_faulting,
+    misc_features_shadow, misc_features_with_fault, set_misc_features_shadow,
     CPUID_FAULT_AMD, CPUID_FAULT_INTEL, CPUID_FAULT_NONE};
 pub use cpuid::{acpi_mwait_supported, initial_apic_id};
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]

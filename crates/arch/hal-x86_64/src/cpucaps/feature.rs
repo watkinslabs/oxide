@@ -15,6 +15,8 @@ pub const W_1_EDX: usize = 0;
 pub const W_8001_EDX: usize = 1;
 /// Synthetic word: kernel-derived properties (TSC behaviour).
 pub const W_SYNTH: usize = 3;
+/// CPUID.C000_0001h EDX: Centaur/Zhaoxin PadLock units (vendor init fills it).
+pub const W_C001_EDX: usize = 5;
 pub const W_1_ECX: usize = 4;
 pub const W_8001_ECX: usize = 6;
 /// Synthetic word: speculation-control summary, Zen marker, mitigation state.
@@ -60,14 +62,17 @@ features! {
     APIC = (W_1_EDX, 9, "apic"); SEP = (W_1_EDX, 11, "sep"); MTRR = (W_1_EDX, 12, "mtrr");
     PGE = (W_1_EDX, 13, "pge"); MCA = (W_1_EDX, 14, "mca"); CMOV = (W_1_EDX, 15, "cmov");
     PAT = (W_1_EDX, 16, "pat"); PSE36 = (W_1_EDX, 17, "pse36"); CLFLUSH = (W_1_EDX, 19, "clflush");
-    MMX = (W_1_EDX, 23, "mmx"); FXSR = (W_1_EDX, 24, "fxsr"); XMM = (W_1_EDX, 25, "sse");
+    DS = (W_1_EDX, 21, "dts"); MMX = (W_1_EDX, 23, "mmx"); FXSR = (W_1_EDX, 24, "fxsr"); XMM = (W_1_EDX, 25, "sse");
     XMM2 = (W_1_EDX, 26, "sse2"); HT = (W_1_EDX, 28, "ht");
     SYSCALL = (W_8001_EDX, 11, "syscall"); NX = (W_8001_EDX, 20, "nx");
     MMXEXT = (W_8001_EDX, 22, "mmxext"); FXSR_OPT = (W_8001_EDX, 25, "fxsr_opt");
     GBPAGES = (W_8001_EDX, 26, "pdpe1gb"); RDTSCP = (W_8001_EDX, 27, "rdtscp"); LM = (W_8001_EDX, 29, "lm");
     ZEN5 = (W_SYNTH, 5, ""); ZEN6 = (W_SYNTH, 6, "");
-    CONSTANT_TSC = (W_SYNTH, 8, "constant_tsc"); TSC_RELIABLE = (W_SYNTH, 23, "tsc_reliable");
-    NONSTOP_TSC = (W_SYNTH, 24, "nonstop_tsc"); TSC_KNOWN_FREQ = (W_SYNTH, 31, "tsc_known_freq");
+    CONSTANT_TSC = (W_SYNTH, 8, "constant_tsc"); ARCH_PERFMON = (W_SYNTH, 11, "arch_perfmon");
+    PEBS = (W_SYNTH, 12, "pebs"); BTS = (W_SYNTH, 13, "bts"); REP_GOOD = (W_SYNTH, 16, "rep_good");
+    TSC_RELIABLE = (W_SYNTH, 23, "tsc_reliable");
+    NONSTOP_TSC = (W_SYNTH, 24, "nonstop_tsc"); NONSTOP_TSC_S3 = (W_SYNTH, 30, "nonstop_tsc_s3");
+    TSC_KNOWN_FREQ = (W_SYNTH, 31, "tsc_known_freq");
     XMM3 = (W_1_ECX, 0, "pni"); PCLMULQDQ = (W_1_ECX, 1, "pclmulqdq"); MWAIT = (W_1_ECX, 3, "monitor");
     EST = (W_1_ECX, 7, "est"); SSSE3 = (W_1_ECX, 9, "ssse3");
     FMA = (W_1_ECX, 12, "fma"); CX16 = (W_1_ECX, 13, "cx16"); PCID = (W_1_ECX, 17, "pcid");
@@ -76,9 +81,14 @@ features! {
     TSC_DEADLINE_TIMER = (W_1_ECX, 24, "tsc_deadline_timer"); AES = (W_1_ECX, 25, "aes");
     XSAVE = (W_1_ECX, 26, "xsave"); OSXSAVE = (W_1_ECX, 27, "osxsave"); AVX = (W_1_ECX, 28, "avx"); F16C = (W_1_ECX, 29, "f16c");
     RDRAND = (W_1_ECX, 30, "rdrand"); HYPERVISOR = (W_1_ECX, 31, "hypervisor");
+    XSTORE = (W_C001_EDX, 2, "rng"); XSTORE_EN = (W_C001_EDX, 3, "rng_en");
+    XCRYPT = (W_C001_EDX, 6, "ace"); XCRYPT_EN = (W_C001_EDX, 7, "ace_en");
+    ACE2 = (W_C001_EDX, 8, "ace2"); ACE2_EN = (W_C001_EDX, 9, "ace2_en");
+    PHE = (W_C001_EDX, 10, "phe"); PHE_EN = (W_C001_EDX, 11, "phe_en");
+    PMM = (W_C001_EDX, 12, "pmm"); PMM_EN = (W_C001_EDX, 13, "pmm_en");
     LAHF_LM = (W_8001_ECX, 0, "lahf_lm"); SVM = (W_8001_ECX, 2, "svm"); ABM = (W_8001_ECX, 5, "abm");
     SSE4A = (W_8001_ECX, 6, "sse4a"); PREFETCHW = (W_8001_ECX, 8, "3dnowprefetch"); TCE = (W_8001_ECX, 17, "tce");
-    CPUID_FAULT = (W_LNX7, 1, "cpuid_fault"); HW_PSTATE = (W_LNX7, 8, "hw_pstate");
+    RING3MWAIT = (W_LNX7, 0, "ring3mwait"); CPUID_FAULT = (W_LNX7, 1, "cpuid_fault"); HW_PSTATE = (W_LNX7, 8, "hw_pstate");
     MSR_SPEC_CTRL = (W_LNX7, 16, ""); SSBD = (W_LNX7, 17, "ssbd"); IBRS = (W_LNX7, 25, "ibrs");
     IBPB = (W_LNX7, 26, "ibpb"); STIBP = (W_LNX7, 27, "stibp"); ZEN = (W_LNX7, 28, "");
     IBRS_ENHANCED = (W_LNX7, 30, "ibrs_enhanced");
@@ -92,6 +102,7 @@ features! {
     AVX512BW = (W_7_EBX, 30, "avx512bw"); AVX512VL = (W_7_EBX, 31, "avx512vl");
     XSAVEOPT = (W_D1_EAX, 0, "xsaveopt"); XSAVEC = (W_D1_EAX, 1, "xsavec");
     XGETBV1 = (W_D1_EAX, 2, "xgetbv1"); XSAVES = (W_D1_EAX, 3, "xsaves"); XFD = (W_D1_EAX, 4, "xfd");
+    MSR_TSX_CTRL = (W_LNX11, 20, "");
     ZEN2 = (W_LNX11, 28, ""); ZEN3 = (W_LNX11, 29, ""); ZEN4 = (W_LNX11, 30, ""); ZEN1 = (W_LNX11, 31, "");
     AVX_VNNI = (W_71_EAX, 4, "avx_vnni"); AVX512_BF16 = (W_71_EAX, 5, "avx512_bf16");
     CLZERO = (W_8008_EBX, 0, "clzero"); IRPERF = (W_8008_EBX, 1, "irperf"); XSAVEERPTR = (W_8008_EBX, 2, "xsaveerptr");
@@ -108,7 +119,7 @@ features! {
     LA57 = (W_7_ECX, 16, "la57"); RDPID = (W_7_ECX, 22, "rdpid");
     AVX512_4VNNIW = (W_7_EDX, 2, "avx512_4vnniw"); AVX512_4FMAPS = (W_7_EDX, 3, "avx512_4fmaps");
     FSRM = (W_7_EDX, 4, "fsrm"); AVX512_VP2INTERSECT = (W_7_EDX, 8, "avx512_vp2intersect"); SRBDS_CTRL = (W_7_EDX, 9, "");
-    MD_CLEAR = (W_7_EDX, 10, "md_clear"); SERIALIZE = (W_7_EDX, 14, "serialize");
+    MD_CLEAR = (W_7_EDX, 10, "md_clear"); RTM_ALWAYS_ABORT = (W_7_EDX, 11, ""); TSX_FORCE_ABORT = (W_7_EDX, 13, ""); SERIALIZE = (W_7_EDX, 14, "serialize");
     AMX_BF16 = (W_7_EDX, 22, "amx_bf16"); AVX512_FP16 = (W_7_EDX, 23, "avx512_fp16");
     AMX_TILE = (W_7_EDX, 24, "amx_tile"); AMX_INT8 = (W_7_EDX, 25, "amx_int8");
     SPEC_CTRL = (W_7_EDX, 26, ""); INTEL_STIBP = (W_7_EDX, 27, ""); FLUSH_L1D = (W_7_EDX, 28, "flush_l1d");

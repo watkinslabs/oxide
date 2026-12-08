@@ -3,7 +3,31 @@
 //   Intel — `PLATFORM_INFO[31]`, armed by `MISC_FEATURES_ENABLES[0]`.
 //   AMD   — `GP_ON_USER_CPUID`, armed by `K7_HWCR[35]`.
 
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use crate::cpucaps::{self, feature::CPUID_FAULT, Vendor};
+use crate::msr as m;
+
+/// Per-CPU software copy of Intel `MISC_FEATURES_ENABLES`: Intel init resets
+/// it to the bits it enables and writes the MSR from it; the CPUID-fault
+/// toggle edits it and writes the MSR from it. Never read back from hardware.
+static MISC_SHADOW: [AtomicU64; hal::MAX_CPUS] = [const { AtomicU64::new(0) }; hal::MAX_CPUS];
+
+/// Install `cpu`'s shadow (Intel init, before that CPU runs user code). # C: O(1)
+pub fn set_misc_features_shadow(cpu: u32, v: u64) {
+    if let Some(s) = MISC_SHADOW.get(cpu as usize) { s.store(v, Relaxed); }
+}
+
+/// `cpu`'s shadow. # C: O(1)
+pub fn misc_features_shadow(cpu: u32) -> u64 { MISC_SHADOW.get(cpu as usize).map_or(0, |s| s.load(Relaxed)) }
+
+/// Shadow with the CPUID-fault bit set to `on`; every other bit kept. # C: O(1)
+pub const fn misc_features_with_fault(shadow: u64, on: bool) -> u64 {
+    if on { shadow | m::MISC_FEATURES_ENABLES_CPUID_FAULT } else { shadow & !m::MISC_FEATURES_ENABLES_CPUID_FAULT }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+fn this_cpu() -> u32 { <crate::X86CpuOps as hal::CpuOps>::current_cpu() }
 
 /// `cpuid_fault_kind()` results. Kept as plain integers so the ABI crate can
 /// map them without this crate learning about syscall types.
@@ -35,17 +59,12 @@ pub fn cpuid_fault_supported() -> bool { cpuid_fault_kind() != CPUID_FAULT_NONE 
 pub fn cpuid_faulting_enabled() -> bool {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
-        use crate::cpu::rdmsr;
-        use crate::msr as m;
-        // SAFETY: the capability record admits the vendor MSR before it is
-        // read; unsupported CPUs take the no-access arm.
-        unsafe {
-            return match cpuid_fault_kind() {
-                CPUID_FAULT_INTEL => rdmsr(m::MISC_FEATURES_ENABLES) & m::MISC_FEATURES_ENABLES_CPUID_FAULT != 0,
-                CPUID_FAULT_AMD => rdmsr(m::K7_HWCR) & m::K7_HWCR_CPUID_USER_DIS != 0,
-                _ => false,
-            };
-        }
+        return match cpuid_fault_kind() {
+            CPUID_FAULT_INTEL => misc_features_shadow(this_cpu()) & m::MISC_FEATURES_ENABLES_CPUID_FAULT != 0,
+            // SAFETY: the capability record admits the AMD MSR before it is read.
+            CPUID_FAULT_AMD => (unsafe { crate::cpu::rdmsr(m::K7_HWCR) }) & m::K7_HWCR_CPUID_USER_DIS != 0,
+            _ => false,
+        };
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { false }
@@ -53,10 +72,9 @@ pub fn cpuid_faulting_enabled() -> bool {
 
 /// Program this CPU so ring-3 `cpuid` does (`on`) or does not raise #GP.
 ///
-/// Read-modify-write in both vendor arms: the same MSRs carry unrelated
-/// controls (`RING3MWAIT` on Intel, a pile of erratum workarounds on AMD),
-/// and a blind write would clear whatever firmware or an earlier boot step
-/// left there.
+/// Intel: the per-CPU shadow is edited and written whole, so the other
+/// enables Intel init set (`RING3MWAIT`) survive. AMD: read-modify-write of
+/// `HWCR`, which carries erratum workarounds beside the arming bit.
 ///
 /// # SAFETY: privileged MSR access, legal at CPL=0. Caller must be running on
 /// the CPU whose state is being changed, with preemption disabled, so the
@@ -67,17 +85,23 @@ pub unsafe fn set_cpuid_faulting(on: bool) {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
         use crate::cpu::{rdmsr, wrmsr};
-        use crate::msr as m;
-        let (msr, bit) = match cpuid_fault_kind() {
-            CPUID_FAULT_INTEL => (m::MISC_FEATURES_ENABLES, m::MISC_FEATURES_ENABLES_CPUID_FAULT),
-            CPUID_FAULT_AMD => (m::K7_HWCR, m::K7_HWCR_CPUID_USER_DIS),
-            _ => return,
-        };
-        // SAFETY: `CPUID_FAULT` was set by vendor init only after this
-        // vendor's arming MSR was enumerated; per fn contract CPL=0, preempt-off.
-        unsafe {
-            let prev = rdmsr(msr);
-            wrmsr(msr, if on { prev | bit } else { prev & !bit });
+        match cpuid_fault_kind() {
+            CPUID_FAULT_INTEL => {
+                let cpu = this_cpu();
+                let v = misc_features_with_fault(misc_features_shadow(cpu), on);
+                set_misc_features_shadow(cpu, v);
+                // SAFETY: `CPUID_FAULT` was set by Intel init only after the
+                // MSR was enumerated; per fn contract CPL=0, preempt-off.
+                unsafe { wrmsr(m::MISC_FEATURES_ENABLES, v); }
+            }
+            CPUID_FAULT_AMD => {
+                // SAFETY: as above, AMD init enumerated the arming bit.
+                unsafe {
+                    let prev = rdmsr(m::K7_HWCR);
+                    wrmsr(m::K7_HWCR, if on { prev | m::K7_HWCR_CPUID_USER_DIS } else { prev & !m::K7_HWCR_CPUID_USER_DIS });
+                }
+            }
+            _ => {}
         }
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
