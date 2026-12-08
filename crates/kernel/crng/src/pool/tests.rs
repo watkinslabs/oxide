@@ -23,7 +23,7 @@ static SOURCE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Take the source lock, ignoring a poisoned mutex — a panicking sibling test
 /// should fail on its own assertion, not cascade into every other test.
-fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn exclusive() -> std::sync::MutexGuard<'static, ()> {
     SOURCE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
