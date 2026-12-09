@@ -204,3 +204,11 @@ fn read_accepts_an_int_or_at_least_a_long() {
     assert_eq!(read_len(64), Ok(8));
     for n in [0, 1, 5, 7] { assert_eq!(read_len(n), Err(Errno::Einval)); }
 }
+
+#[test]
+fn every_class_errno_survives_the_vfs_boundary() {
+    for e in [Errno::Eacces, Errno::Ebusy, Errno::Efault, Errno::Einval, Errno::Eio, Errno::Enodev,
+              Errno::Enotty, Errno::Erange, Errno::Etimedout, Errno::Eagain, Errno::Enoent] {
+        assert_eq!(crate::dev::to_vfs(e) as i32, e.as_i32(), "{e:?}");
+    }
+}

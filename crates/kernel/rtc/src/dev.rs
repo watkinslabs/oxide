@@ -9,6 +9,10 @@ use timekeeper::rtc::{time64_to_tm, tm_to_time64, valid_tm, RtcDevice, RtcWkalrm
 
 const SECS_PER_DAY: i64 = 86_400;
 
+/// The VFS error a file or attribute operation returns for a class errno.
+/// # C: O(1)
+pub fn to_vfs(e: Errno) -> vfs::VfsError { vfs::VfsError::from_posix_errno(e.as_i32()) }
+
 /// User-memory access for one ioctl.
 pub trait UserIo {
     fn copy_in(&mut self, addr: usize, buf: &mut [u8]) -> Result<(), Errno>;

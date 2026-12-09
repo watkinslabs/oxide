@@ -99,7 +99,7 @@ impl crate::dev::UserIo for UserMem {
     fn copy_out(&mut self, addr: usize, buf: &[u8]) -> Result<(), Errno> { uaccess::copy_to_user(addr as u64, buf) }
 }
 
-fn verr(e: Errno) -> VfsError { VfsError::from_errno(e.as_i32()) }
+use crate::dev::to_vfs as verr;
 
 fn id_of(devt: Devt) -> usize { devt.minor() as usize }
 

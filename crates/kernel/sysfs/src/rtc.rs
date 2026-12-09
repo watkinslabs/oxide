@@ -35,7 +35,7 @@ fn device_attrs(name: &str) -> Option<Vec<(String, u16)>> {
     Some(attrs.into_iter().map(|(a, m)| (String::from(a), m)).collect())
 }
 
-fn errno(e: syscall::Errno) -> VfsError { VfsError::from_errno(e.as_i32()) }
+use ::rtc::dev::to_vfs as errno;
 
 fn device_show(name: &str, attr: &str) -> KResult<Vec<u8>> {
     let id = ::rtc::class::id_of(name).ok_or(VfsError::Enoent)?;
