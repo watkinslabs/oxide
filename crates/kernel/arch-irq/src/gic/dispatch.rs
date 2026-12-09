@@ -1,7 +1,8 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::lpi::LPI_BASE;
-use super::regs::{IAR_INTID_MASK, SPURIOUS_INTID};
+use super::regs::SPURIOUS_INTID;
+use crate::gic_platform::{iar_intid, GicVersion};
 
 
 /// Per-CPU tick counter incremented by the timer-IRQ dispatcher.
@@ -17,12 +18,16 @@ pub static LAST_INTID: core::sync::atomic::AtomicU32 =
 #[cfg(target_arch = "aarch64")]
 pub static UART_IRQ_FIRES: AtomicU64 = AtomicU64::new(0);
 
-/// Acknowledge the highest-priority pending INTID via ICC_IAR1_EL1.
+/// Acknowledge the highest-priority pending interrupt: `ICC_IAR1_EL1` on the
+/// redistributor model, the banked `GICC_IAR` on the memory-mapped model.
+/// Returns the raw value, which `eoi` must receive unchanged.
 ///
 /// # SAFETY: pair with an in-progress IRQ at EL1.
 /// # C: O(1)
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-pub unsafe fn iar() -> u32 {
+unsafe fn iar() -> u32 {
+    // SAFETY: per fn contract; the memory-mapped interface is up when selected.
+    if super::chip::is_v2() { return unsafe { super::v2::ack() }; }
     let v: u64;
     // SAFETY: ICC_IAR1_EL1 is a privileged sysreg legal at EL1; per fn contract.
     unsafe {
@@ -35,24 +40,26 @@ pub unsafe fn iar() -> u32 {
     v as u32
 }
 
-/// End-of-interrupt via ICC_EOIR1_EL1.
+/// End-of-interrupt: `ICC_EOIR1_EL1` or the banked `GICC_EOIR`.
 ///
-/// # SAFETY: must mirror a prior `iar()` for the same INTID.
+/// # SAFETY: must mirror a prior `iar()` with its raw value.
 /// # C: O(1)
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-pub unsafe fn eoi(intid: u32) {
+unsafe fn eoi(raw: u32) {
+    // SAFETY: per fn contract; the memory-mapped interface is up when selected.
+    if super::chip::is_v2() { return unsafe { super::v2::eoi(raw) }; }
     // SAFETY: ICC_EOIR1_EL1 is privileged sysreg, legal at EL1; per fn contract.
     unsafe {
         core::arch::asm!(
             "msr s3_0_c12_c12_1, {v:x}",
-            v = in(reg) intid as u64,
+            v = in(reg) raw as u64,
             options(nomem, nostack, preserves_flags),
         );
     }
 }
 
 /// Rust IRQ dispatcher invoked from `oxide_irq_vector_handler`.
-/// Reads ICC_IAR1_EL1, dispatches by INTID, then writes ICC_EOIR1_EL1.
+/// Acknowledges, dispatches by INTID, then completes the interrupt.
 ///
 /// # SAFETY: invoked only from the asm vector entry with IRQs masked.
 /// # C: O(1)
@@ -68,9 +75,11 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
     sched::preempt::irq_enter();
     // SAFETY: dispatcher runs inside an in-progress IRQ; GIC was mapped+enabled before any IRQ unmask.
     let raw = unsafe { iar() };
-    let intid = raw & IAR_INTID_MASK;
-    LAST_INTID.store(intid, Ordering::Relaxed);
-    if intid != SPURIOUS_INTID {
+    let model = if super::chip::is_v2() { GicVersion::V2 } else { GicVersion::V3 };
+    let acked = iar_intid(model, raw);
+    LAST_INTID.store(acked.unwrap_or(SPURIOUS_INTID), Ordering::Relaxed);
+    // INTIDs 1020..=1023 are special: nothing to handle, nothing to complete.
+    if let Some(intid) = acked {
         TICK_COUNT.fetch_add(1, Ordering::Relaxed);
         // F39 + F56-08: count MSI deliveries via either the legacy
         // GICv2m SPI range or the GICv3 LPI range (≥ 8192).
@@ -124,7 +133,7 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
             let _ = crate::invoke_arm_irq_handler(intid);
             let _ = crate::invoke_arm_irq_line_handler(intid);
         }
-        // SAFETY: mirrors the IAR read above; same INTID; CPU interface state via system regs.
+        // SAFETY: mirrors the acknowledge above with its raw value.
         unsafe { eoi(raw); }
         // Timer-hook work is BSP-only. APs arm their own CNTV (above,
         // per-CPU reload stays) and reach here too; they only resched.

@@ -4,28 +4,14 @@ use hal::{MmuOps, Pa, PageSize, Va};
 #[path = "its.rs"]
 mod its;
 
-/// GIC distributor base on QEMU virt (matches MADT log; same address
-/// for v2 and v3).
-#[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
-const GICD_PHYS: u64 = 0x0800_0000;
-#[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
-const GICD_VA: u64 = KERNEL_DEVICE_BASE | (GICD_PHYS & 0xFFFF_FFFF);
-
-/// GICv3 redistributor base on QEMU virt. 128 KiB per CPU (RD frame
-/// at +0, SGI frame at +0x10000); single-CPU UP only maps the first.
-#[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
-const GICR_PHYS: u64 = 0x080A_0000;
-#[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
-const GICR_VA: u64 = KERNEL_DEVICE_BASE | (GICR_PHYS & 0xFFFF_FFFF);
-
 /// PL011 phys base on QEMU virt (matches SPCR log).
 #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
 const PL011_PHYS: u64 = 0x0900_0000;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))]
 const PL011_VA: u64 = KERNEL_DEVICE_BASE | (PL011_PHYS & 0xFFFF_FFFF);
 
-/// arm device-MMIO bring-up smoke. Maps GICD + GICC + PL011,
-/// enables GICv2, swaps the klog sink from semihosting to PL011,
+/// arm device-MMIO bring-up smoke. Brings up the firmware-described GIC
+/// (`arch_irq::gic::init`), maps PL011, swaps the klog sink from semihosting to PL011,
 /// runs the polled + IRQ-driven timer smokes (gated `debug-vmm`/
 /// `debug-irq`/`debug-boot`).
 /// # SAFETY: caller is the boot path; allocator up; PMM ready;
@@ -39,40 +25,31 @@ pub fn smoke_device_map_arm(_hhdm: u64) {
     #[cfg(feature = "debug-irq")]
     use hal_aarch64::timer as arm_timer;
     use hal_aarch64::mmu_ops::ArmMmu;
-    // SAFETY: same contract as the x86 smoke — TTBR1_EL1 active,
-    // single-CPU, IRQs off; mmu_ops state initialised.
-    // Map all 16 pages (64 KiB) of the GICD region so GICv3
-    // IROUTER (offset 0x6000+) is reachable.
-    unsafe {
-        for i in 0..16u64 {
-            <ArmMmu as MmuOps>::map(
-                Va(GICD_VA + i * 0x1000),
-                Pa(GICD_PHYS + i * 0x1000),
-                device_flags(),
-                PageSize::P4K,
-            );
-        }
-    }
-    debug_vmm! {
-        // SAFETY: GICD_VA was just mapped Device-nGnRnE; read GICD_TYPER at offset 4.
-        let typer = unsafe { core::ptr::read_volatile((GICD_VA + 0x4) as *const u32) };
-        klog::write_raw(b"[INFO]  device-map: gicd typer=");
-        klog::write_hex_u64(typer as u64);
-        klog::write_raw(b"\n");
-    }
-
-    // GICv3 enable: map both 64 KiB redistributor frames (RD + SGI)
-    // for CPU 0 and program the distributor + per-CPU sysregs.
-    // SAFETY: GICR_PHYS is the QEMU virt redistributor base; we own the device pre-init.
-    unsafe {
-        <ArmMmu as MmuOps>::map(Va(GICR_VA),               Pa(GICR_PHYS),               device_flags(), PageSize::P4K);
-        <ArmMmu as MmuOps>::map(Va(GICR_VA + 0x10000),     Pa(GICR_PHYS + 0x10000),     device_flags(), PageSize::P4K);
-    }
+    // Interrupt controller: discovered from ACPI MADT or the device tree,
+    // mapped and brought up by its one owner (`22§5`).
     {
-        // SAFETY: both VAs are freshly Device-attr mapped; single-CPU pre-init.
-        let s = unsafe { gic::enable(GICD_VA, GICR_VA) };
+        // SAFETY: boot CPU, IRQs masked, MmuOps initialised; called once.
+        let s = unsafe { gic::init() };
+        debug_vmm! {
+            // SAFETY: gic::init mapped the distributor Device-nGnRnE; GICD_TYPER is at offset 4.
+            let typer = unsafe { core::ptr::read_volatile((gic::dist_va() + 0x4) as *const u32) };
+            klog::write_raw(b"[INFO]  device-map: gicd typer=");
+            klog::write_hex_u64(typer as u64);
+            klog::write_raw(b"\n");
+        }
         match s {
             gic::GicStatus::AlreadyOn => { debug_irq! { klog::kinfo!("gic: already on"); } }
+            gic::GicStatus::EnabledV2 { typer: _typer, gicd_iidr: _gicd_iidr, gicc_iidr: _gicc_iidr } => {
+                debug_irq! {
+                    klog::write_raw(b"[INFO]  gicv2: enabled typer=");
+                    klog::write_hex_u64(_typer as u64);
+                    klog::write_raw(b" gicd_iidr=");
+                    klog::write_hex_u64(_gicd_iidr as u64);
+                    klog::write_raw(b" gicc_iidr=");
+                    klog::write_hex_u64(_gicc_iidr as u64);
+                    klog::write_raw(b"\n");
+                }
+            }
             gic::GicStatus::Enabled { typer: _typer, gicd_iidr: _gicd_iidr, gicr_typer_lo: _gicr_typer } => {
                 debug_irq! {
                     klog::write_raw(b"[INFO]  gicv3: enabled typer=");
@@ -96,6 +73,7 @@ pub fn smoke_device_map_arm(_hhdm: u64) {
             }
         }
     }
+    let redistributor_model = gic::version() == Some(arch_irq::gic_platform::GicVersion::V3);
 
     // F56-04: LPI bring-up on the boot CPU's redistributor. Allocates
     // the global LPI configuration table (16 KiB) + per-RD pending
@@ -103,9 +81,9 @@ pub fn smoke_device_map_arm(_hhdm: u64) {
     // setup — once the ITS posts MAPD/MAPC/MAPTI, LPIs delivered via
     // GITS_TRANSLATER need a configured pending region or the RD
     // drops them silently.
-    {
+    if redistributor_model {
         let hhdm_lpi = hal_aarch64::mmu_ops::hhdm_offset();
-        // SAFETY: gic::enable just ran (publishes GICR_VA); PMM is up; GICR RD frame Device-attr mapped above; single-CPU pre-init.
+        // SAFETY: gic::init brought up the redistributor model (publishes GICR_VA, RD frame mapped); PMM is up; single-CPU pre-init.
         let _l = unsafe { gic::lpis_enable(hhdm_lpi) };
         debug_irq! {
             match _l {
@@ -130,7 +108,9 @@ pub fn smoke_device_map_arm(_hhdm: u64) {
         }
     }
 
-    its::bring_up();
+    // The ITS is a redistributor-model component; the memory-mapped model
+    // delivers MSIs through the GICv2m frame below.
+    if redistributor_model { its::bring_up(); }
 
     // Map PL011 + swap klog sink from semihosting to the real UART.
     // SAFETY: same contract; chosen kernel VA disjoint from existing
@@ -177,8 +157,8 @@ pub fn smoke_device_map_arm(_hhdm: u64) {
         // SAFETY: GICD was mapped Device-attr; ISPENDR0 + ISACTIVER0 are within the 4 KiB.
         let (ispend, isactive) = unsafe {
             (
-                core::ptr::read_volatile((GICD_VA + 0x200) as *const u32),
-                core::ptr::read_volatile((GICD_VA + 0x300) as *const u32),
+                core::ptr::read_volatile((gic::dist_va() + 0x200) as *const u32),
+                core::ptr::read_volatile((gic::dist_va() + 0x300) as *const u32),
             )
         };
         klog::write_raw(b"[INFO]  arm-timer: mid ctl=");
@@ -281,7 +261,7 @@ pub fn smoke_device_map_arm(_hhdm: u64) {
             // distributor. No MSI-X table write yet (F38), so nothing
             // will fire — this just proves the alloc + GIC enable path.
             if let Some(spi) = arch_irq::alloc_arm_spi() {
-                // SAFETY: gic::enable was called earlier in this same fn (smoke_device_map_arm); SPI is freshly allocated and owned by F37; single-CPU pre-init.
+                // SAFETY: gic::init ran earlier in this same fn (smoke_device_map_arm); SPI is freshly allocated and owned by F37; single-CPU pre-init.
                 unsafe { arch_irq::gic::enable_intid(spi); }
                 klog::write_raw(b"[INFO]  msi-spi alloc=");
                 klog::write_dec_u64(spi as u64);

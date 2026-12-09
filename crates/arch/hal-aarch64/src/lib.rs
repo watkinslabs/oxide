@@ -68,6 +68,9 @@ mod pt_regs;
 // built for the host (see vbar.rs's install_default_compiles_on_host test).
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 mod badstack;
+// Fatal-park quiesce of the GIC CPU interface, system-register or memory-mapped.
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub mod gic_park;
 mod regs;
 // Oops register dump — compiled only where the fault path prints (`fault.rs`).
 #[cfg(any(feature = "debug-irq", feature = "debug-watchdog"))]

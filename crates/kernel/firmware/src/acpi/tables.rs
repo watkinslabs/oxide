@@ -129,6 +129,10 @@ pub unsafe fn decode_madt(pa: u64, hhdm_offset: u64) {
             (t, l)
         };
         if elen < 2 || off + elen > length { break; }
+        if matches!(etype, super::madt_gic::MADT_GICC | super::madt_gic::MADT_GICD | super::madt_gic::MADT_GICR) {
+            // SAFETY: `[off, off + elen)` was bounded against the table's declared length above.
+            super::madt_gic::record(unsafe { core::slice::from_raw_parts(p.add(off), elen) });
+        }
         // SAFETY: same — `elen` was bounded against `length` above; every subsequent decode below stays within `[off, off+elen)`.
         unsafe {
             match etype {
