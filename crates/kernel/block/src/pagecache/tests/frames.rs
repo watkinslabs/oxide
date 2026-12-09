@@ -106,8 +106,8 @@ fn reclaim_does_not_drop_a_page_a_user_page_table_maps() {
     pc.ensure_frame(INO, 0).expect("frame");
     set_all_mapped(true);
 
-    // Reclaim clears a REFERENCED page's bit and moves on, so it takes more than
-    // one pass to reach the eviction decision at all.
+    // Several passes, so a page kept once and then activated is still asked
+    // about after it comes back to the inactive list.
     for _ in 0..4 { shrink(8); }
     assert!(pc.frame_of(INO, 0).is_some(), "reclaim must not take a page out from under a mapper");
 
@@ -116,4 +116,22 @@ fn reclaim_does_not_drop_a_page_a_user_page_table_maps() {
     for _ in 0..4 { freed += shrink(8); }
     assert_eq!(freed, 1, "an unmapped clean page is exactly what reclaim frees");
     assert_eq!(pc.frame_of(INO, 0), None);
+}
+
+/// A mapped page reclaim cannot take is activated on its second encounter, so
+/// it stops occupying the frontier the clean unmapped pages are taken from.
+#[test]
+fn a_mapped_page_is_kept_once_then_activated_off_the_reclaim_frontier() {
+    let _m = fresh_machine();
+    with_frames();
+    let pc = PageCache::new();
+    assert!(pc.insert_new(INO, 0, page(7), 0, usize::MAX));
+    set_all_mapped(true);
+    let p = pc.mapping(INO).unwrap().get(0).unwrap();
+    assert_eq!(shrink(8), 0);
+    assert!(p.flags().contains(crate::types::PageFlags::REFERENCED), "first meeting: kept and marked");
+    assert!(!p.is_active());
+    assert_eq!(shrink(8), 0);
+    assert!(p.is_active(), "second meeting: activated");
+    set_all_mapped(false);
 }
