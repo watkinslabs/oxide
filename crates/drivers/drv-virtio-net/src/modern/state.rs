@@ -297,29 +297,14 @@ pub fn uninstall_modern(device_key: DeviceKey) -> bool {
     if iface_published && !super::netdev::unregister_netdev(device_key) { return false; }
     let registered_removed = remove_registered_iface(device_key).is_some();
     let runtime_removed = super::netdev::remove_net_runtime(device_key).is_some();
-    let rx_runtime_empty_after = super::rx::remove_rx_runtime_for(device_key);
-    let rx_runtime_removed = rx_runtime_empty_after.is_some();
-    let (state, last_device) = {
+    let rx_runtime_removed = super::rx::remove_rx_runtime_for(device_key).is_some();
+    let state = {
         let mut guard = MODERN_DEVS.lock();
-        let pos = guard.iter().position(|state| state.device_key == device_key);
-        match pos {
-            Some(pos) => {
-                let state = guard.remove(pos);
-                (Some(state), guard.is_empty())
-            }
-            None => (None, false),
-        }
+        guard.iter().position(|state| state.device_key == device_key).map(|pos| guard.remove(pos))
     };
-    let state = match state {
-        Some(state) => state,
-        None => {
-            super::rx::release_rx_shared_runtime_if_last(rx_runtime_empty_after.unwrap_or(false));
-            return registered_removed || runtime_removed || rx_runtime_removed;
-        }
+    let Some(state) = state else {
+        return registered_removed || runtime_removed || rx_runtime_removed;
     };
-    if last_device {
-        super::rx::release_rx_shared_runtime_if_last(rx_runtime_empty_after.unwrap_or_else(super::rx::rx_runtime_empty));
-    }
     if !reset_transport(state.cfg_va) {
         return false;
     }
@@ -339,28 +324,14 @@ pub fn uninstall_modern(device_key: DeviceKey) -> bool {
 /// but make TX/RX paths fail closed and stop all device/runtime activity.
 /// # C: O(NCPU)
 pub fn shutdown_modern(device_key: DeviceKey) -> bool {
-    let rx_runtime_empty_after = super::rx::remove_rx_runtime_for(device_key);
-    let (state, last_device) = {
+    let rx_runtime_removed = super::rx::remove_rx_runtime_for(device_key).is_some();
+    let state = {
         let mut guard = MODERN_DEVS.lock();
-        let pos = guard.iter().position(|state| state.device_key == device_key);
-        match pos {
-            Some(pos) => {
-                let state = guard.remove(pos);
-                (Some(state), guard.is_empty())
-            }
-            None => (None, false),
-        }
+        guard.iter().position(|state| state.device_key == device_key).map(|pos| guard.remove(pos))
     };
-    let state = match state {
-        Some(state) => state,
-        None => {
-            super::rx::release_rx_shared_runtime_if_last(rx_runtime_empty_after.unwrap_or(false));
-            return rx_runtime_empty_after.is_some();
-        }
+    let Some(state) = state else {
+        return rx_runtime_removed;
     };
-    if last_device {
-        super::rx::release_rx_shared_runtime_if_last(rx_runtime_empty_after.unwrap_or_else(super::rx::rx_runtime_empty));
-    }
     if !reset_transport(state.cfg_va) {
         return false;
     }

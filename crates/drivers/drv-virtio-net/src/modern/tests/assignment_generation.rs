@@ -5,6 +5,9 @@ use super::super::rx::assignment::{completion, RxAssignments, INITIAL_GENERATION
 use super::{clear_test_state, ensure_net_runtime, first_iface_ip_for, install_rx_runtime,
     key, state, VirtioNetDev, MODERN_DEVS, TEST_STATE_LOCK};
 
+/// NAPI weight handed to one poll in these fixtures.
+const RX_BUDGET: usize = net::backlog::NAPI_POLL_WEIGHT;
+
 fn retired_assignments() -> RxAssignments {
     let assignments = RxAssignments::new(1);
     assert_eq!(assignments.current(), INITIAL_GENERATION);
@@ -126,15 +129,15 @@ fn used_ring_drops_stale_completion_then_delivers_reposted_buffer() {
     let mut delivered = 0;
     let mut delivered_metadata = None;
 
-    assert_eq!(super::super::rx_poll_for(key(7), &owner, generation, |_, _| delivered += 1), 0);
+    assert_eq!(super::super::rx_poll_for(key(7), &owner, generation, RX_BUDGET, |_, _| delivered += 1).delivered, 0);
     assert_eq!(delivered, 0);
     memory[USED + 2..USED + 4].copy_from_slice(&2u16.to_le_bytes());
     memory[USED + 12..USED + 16].copy_from_slice(&0u32.to_le_bytes());
     memory[USED + 16..USED + 20].copy_from_slice(&FRAME_TOTAL.to_le_bytes());
-    assert_eq!(super::super::rx_poll_for(key(7), &owner, generation, |_, metadata| {
+    assert_eq!(super::super::rx_poll_for(key(7), &owner, generation, RX_BUDGET, |_, metadata| {
         delivered += 1;
         delivered_metadata = Some(metadata);
-    }), 1);
+    }).delivered, 1);
     assert_eq!(delivered, 1);
     let metadata = delivered_metadata.unwrap();
     assert_eq!(metadata.checksum, net::PacketChecksum::Valid);
@@ -187,10 +190,10 @@ fn stale_equal_generation_owner_cannot_consume_reprobe_ring() {
     memory[USED + 4..USED + 8].copy_from_slice(&0u32.to_le_bytes());
     memory[USED + 8..USED + 12].copy_from_slice(&FRAME_TOTAL.to_le_bytes());
 
-    assert_eq!(super::super::rx_poll_for(key(8), &stale_owner, generation, |_, _| {}), 0);
+    assert_eq!(super::super::rx_poll_for(key(8), &stale_owner, generation, RX_BUDGET, |_, _| {}).delivered, 0);
     assert_eq!(super::modern_state_for(key(8)).unwrap().rx_last_used, 0);
     assert_eq!(super::super::rx_poll_for(
-        key(8), &replacement_owner, replacement_generation, |_, _| {},
-    ), 1);
+        key(8), &replacement_owner, replacement_generation, RX_BUDGET, |_, _| {},
+    ).delivered, 1);
     clear_test_state();
 }

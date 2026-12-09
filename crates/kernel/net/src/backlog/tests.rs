@@ -163,41 +163,6 @@ fn softnet_stat_columns_are_positional() {
     assert_eq!(cols[14], 5, "process_queue length");
 }
 
-// ---- poll list -----------------------------------------------------------
-
-static POLLED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-fn probe_poll() { POLLED.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
-
-#[test]
-fn poll_list_registration_is_idempotent_and_reversible() {
-    use core::sync::atomic::Ordering;
-    super::napi::unregister_poll(probe_poll);
-    POLLED.store(0, Ordering::Relaxed);
-    assert!(super::napi::register_poll(probe_poll));
-    assert!(super::napi::register_poll(probe_poll), "second register is a no-op");
-    let before = super::napi::registered();
-    super::napi::poll_all();
-    assert_eq!(POLLED.load(Ordering::Relaxed), 1, "one entry, polled once");
-    super::napi::unregister_poll(probe_poll);
-    assert_eq!(super::napi::registered(), before - 1);
-    super::napi::poll_all();
-    assert_eq!(POLLED.load(Ordering::Relaxed), 1, "unregistered entry is not polled");
-}
-
-#[test]
-fn registering_a_poll_claims_the_net_rx_slot() {
-    // A driver poll registered before anything raises NET_RX must still find a
-    // handler installed, or its frames would be queued with nothing to drain
-    // them. Registration installs; the observable is that the slot's handler
-    // pointer is non-null afterwards.
-    super::napi::unregister_poll(probe_poll);
-    assert!(super::napi::register_poll(probe_poll));
-    super::napi::unregister_poll(probe_poll);
-    assert!(super::action::installed());
-    let previous = softirq::set_handler(softirq::Slot::NetRx, super::action::net_rx_action);
-    assert!(!previous.is_null(), "NET_RX slot was already claimed by the drain");
-}
-
 // ---- the drain pass ------------------------------------------------------
 
 #[test]

@@ -17,14 +17,21 @@ pub fn install() {
 /// True once [`install`] has claimed the slot. # C: O(1)
 pub fn installed() -> bool { INSTALLED.load(Ordering::Acquire) }
 
-/// One drain pass over every RX source: registered device polls, then the
-/// per-CPU backlog fed by the loopback poll list. Returns true when work
-/// remains — the budget or the poll list ran out before the queues did.
+/// One drain pass over every RX source: the NAPI instances on this CPU's poll
+/// list (only those an IRQ scheduled), then the per-CPU backlog fed by
+/// `netif_rx` and the loopback poll list. Returns true when work remains —
+/// the budget or the time limit ran out before the queues did.
 /// # Ctx: NET_RX bottom half (or the hosted equivalent)
-/// # C: O(NETDEV_BUDGET frames + registered polls)
+/// # C: O(NETDEV_BUDGET frames + scheduled instances)
 pub fn net_rx_run() -> bool {
-    super::napi::poll_all();
-    crate::global_stack().do_net_rx()
+    let start = crate::sock_clock::monotonic_ns_safe();
+    let limit = start.saturating_add(super::limits::NETDEV_BUDGET_USECS * 1000);
+    let pass = super::poll_list::PollList::this_cpu()
+        .run(super::limits::NETDEV_BUDGET, || crate::sock_clock::monotonic_ns_safe() >= limit);
+    let stack = crate::global_stack();
+    if pass.squeezed { stack.note_time_squeeze(); }
+    let backlog_more = stack.do_net_rx();
+    pass.more || backlog_more
 }
 
 /// NET_RX softirq handler. Re-raises itself when the pass ran out of budget,

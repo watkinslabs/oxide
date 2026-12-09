@@ -28,16 +28,21 @@ pub(crate) fn set_softirq_iface(device_key: DeviceKey, iface: net::NetIfaceId,
     runtimes.push(RxRuntime { device_key, iface, owner, generation, net_runtime, ip });
 }
 
-/// Install one device's RX runtime and shared handlers. # C: O(1)
+/// Install one device's RX runtime and its NAPI instance. False when no
+/// instance is free; the runtime is then not installed. # C: O(MAX_RX_NAPI)
 pub(crate) fn install_rx_runtime(device_key: DeviceKey, iface: net::NetIfaceId,
                                  owner: Arc<dyn net::NetDev>, generation: u64,
-                                 net_runtime: Arc<super::super::netdev::NetRuntime>) {
+                                 net_runtime: Arc<super::super::netdev::NetRuntime>) -> bool {
+    if !super::napi::attach(device_key) { return false; }
     set_softirq_iface(device_key, iface, owner, generation, net_runtime, [0, 0, 0, 0]);
-    super::install_rx_softirq_handler();
+    true
 }
 
-/// Snapshot device runtimes for one softirq drain. # C: O(N devices)
-pub(super) fn snapshot() -> alloc::vec::Vec<RxRuntime> { RX_RUNTIMES.lock().clone() }
+/// One device's runtime, cloned for a NAPI poll. # C: O(N devices)
+#[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
+pub(super) fn runtime_for(device_key: DeviceKey) -> Option<RxRuntime> {
+    RX_RUNTIMES.lock().iter().find(|runtime| runtime.device_key == device_key).cloned()
+}
 
 /// Retain the matching network runtime for one RX poll. # C: O(N devices)
 pub(super) fn net_runtime_for(device_key: DeviceKey, owner: &Arc<dyn net::NetDev>,
@@ -86,19 +91,27 @@ pub(crate) fn set_rx_generation_for_owner(device_key: DeviceKey, owner: &dyn net
     }
 }
 
-/// Clear all retained RX runtimes in test teardown. # C: O(N devices)
-pub(crate) fn clear_rx_runtime() { RX_RUNTIMES.lock().clear(); }
-
-/// Remove one device runtime and report whether the registry became empty. # C: O(N devices)
-pub(crate) fn remove_rx_runtime_for(device_key: DeviceKey) -> Option<bool> {
-    let mut runtimes = RX_RUNTIMES.lock();
-    let pos = runtimes.iter().position(|runtime| runtime.device_key == device_key)?;
-    runtimes.remove(pos);
-    Some(runtimes.is_empty())
+/// Clear all retained RX runtimes and their NAPI instances in test teardown.
+/// # C: O(N devices)
+pub(crate) fn clear_rx_runtime() {
+    let keys: alloc::vec::Vec<DeviceKey> = RX_RUNTIMES.lock().drain(..).map(|runtime| runtime.device_key).collect();
+    for key in keys { super::napi::detach(key); }
 }
 
-/// Report whether no receive device runtime remains. # C: O(1)
-pub(crate) fn rx_runtime_empty() -> bool { RX_RUNTIMES.lock().is_empty() }
+/// Remove one device runtime, then disable and release its NAPI instance
+/// (its in-flight poll finds no runtime and completes empty). Reports whether
+/// the registry became empty. # Ctx: process # C: O(N devices)
+pub(crate) fn remove_rx_runtime_for(device_key: DeviceKey) -> Option<bool> {
+    let empty = {
+        let mut runtimes = RX_RUNTIMES.lock();
+        let pos = runtimes.iter().position(|runtime| runtime.device_key == device_key)?;
+        runtimes.remove(pos);
+        runtimes.is_empty()
+    };
+    super::napi::detach(device_key);
+    Some(empty)
+}
+
 
 /// Read one device's configured IPv4 address. # C: O(N devices)
 pub(crate) fn first_iface_ip_for(device_key: DeviceKey) -> Option<net::Ipv4Addr> {
