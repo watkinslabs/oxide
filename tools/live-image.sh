@@ -53,11 +53,11 @@ case "$arch" in
 esac
 [ -f "$kernel" ] || die "no kernel at $kernel — run: make kernel artifacts ARCH=$arch"
 
-# .iso, because that is what this is: grub2-mkrescue builds an ISO 9660 with
-# El Torito and the root is appended as a GPT partition, which is the isohybrid
-# shape every live distribution ships. `file` calls it "ISO 9660 CD-ROM
-# filesystem data (DOS/MBR boot sector) ... (bootable)".
-out="${OXIDE_LIVE_IMG:-$HERE/target/oxide-live-${profile}-${arch}.iso}"
+# .img: the published medium is used as a raw boot disk (dd to USB, or a VM
+# hard disk). It is still the isohybrid grub2-mkrescue builds -- ISO 9660 with
+# El Torito plus the root appended as a GPT partition -- so it also boots as a
+# CD, but the disk is what is documented and supported.
+out="${OXIDE_LIVE_IMG:-$HERE/target/oxide-live-${profile}-${arch}.img}"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 
 # The root is named, not numbered: the rescue image lays down partitions of
