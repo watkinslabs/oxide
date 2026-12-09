@@ -322,7 +322,7 @@ fn socket_file_duplicate_and_fork_release_after_final_close() {
     let parent = vfs::FdTable::new();
     let fd = parent.alloc(file).unwrap();
     let dup = parent.dup(fd).unwrap();
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
 
     parent.close(fd).unwrap();
     parent.close(dup).unwrap();

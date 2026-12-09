@@ -325,7 +325,7 @@ fn final_file_release_closes_connection_before_socket_object_drop() {
     let fdt = vfs::FdTable::new();
     let fd = fdt.alloc(file(sock.clone())).unwrap();
     let dup = fdt.dup(fd).unwrap();
-    let child = fdt.fork_clone();
+    let child = fdt.fork_clone().unwrap();
 
     fdt.close(fd).unwrap();
     fdt.close(dup).unwrap();
@@ -394,7 +394,7 @@ fn accepted_connection_duplicate_and_fork_release_only_after_final_close() {
     let fdt = vfs::FdTable::new();
     let fd = fdt.alloc(file(accepted)).unwrap();
     let dup = fdt.dup(fd).unwrap();
-    let child = fdt.fork_clone();
+    let child = fdt.fork_clone().unwrap();
 
     fdt.close(fd).unwrap();
     fdt.close(dup).unwrap();

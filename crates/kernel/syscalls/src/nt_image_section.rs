@@ -92,7 +92,7 @@ pub(crate) fn select_image(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf
             let path = core::str::from_utf8(path).ok()?;
             let vp = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path, vfs::LookupFlags::default()).ok()?;
             let opened = crate::execve_common::image_file(&vp).ok()?;
-            Some((crate::pathresolve::read_exec_inode(vp.inode())?, opened))
+            Some((crate::pathresolve::read_exec_inode(vp.inode()).ok()?, opened))
         })?;
     Ok(match selected {
         crate::nt_builtin_image::Selected::File => (blob, None),

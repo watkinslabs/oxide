@@ -140,7 +140,7 @@ pub enum ForceMode {
     /// `HANDLER_SIG_DFL` — always reset to SIG_DFL, keep the task killable.
     SigDfl,
     /// `HANDLER_EXIT` — reset to SIG_DFL and mark the action `SA_IMMUTABLE`;
-    /// the process dies no matter what (`force_fatal_sig`, seccomp KILL).
+    /// the process dies no matter what (`force_exit_sig`, seccomp KILL).
     Exit,
 }
 

@@ -260,3 +260,17 @@ fn mmap_page_zero_displaces_no_segment() {
         .filter(|(s, _)| *s != crate::persona::PAGE_ZERO_VA).collect();
     assert_eq!(before, after, "the SVr4 page displaced a loaded segment");
 }
+
+/// A segment's kernel-owned tail (its `.bss`) is sized by the image, so an
+/// image whose tail is larger than free memory fails the load with `Enomem`
+/// (exec's ENOMEM before its point of no return) instead of aborting in the
+/// allocator. 64 TiB of p_memsz is a real allocation the host cannot satisfy.
+#[test]
+fn a_tail_larger_than_memory_is_enomem_not_an_abort() {
+    let mut blob = elf(false, 0x40_0000, None);
+    blob[EHDR + 40..EHDR + 48].copy_from_slice(&(1u64 << 46).to_le_bytes()); // p_memsz
+    let as_ = AddressSpace::new(0x1_0000).expect("AS::new");
+    let rnd = full(true);
+    as_.set_mmap_layout(rnd.mmap_base(8 << 20), true);
+    assert!(matches!(load_static_blob(&blob, &as_, &rnd), Err(crate::LoadError::Enomem)));
+}

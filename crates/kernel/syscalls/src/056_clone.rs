@@ -312,7 +312,10 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     } else if let Some(parent) = sched::live::current_arc() {
         child.set_parent_weak(Some(alloc::sync::Arc::downgrade(&parent)));
     }
-    fd_table::inherit(cur, &child, flags);
+    if fd_table::inherit(cur, &child, flags).is_err() {
+        sched::ucounts::uncharge_task(&child);
+        return errno(Errno::Enomem);
+    }
     io_context::inherit(cur, &child, flags);
 
     let child_sigactions = if (flags & CLONE_CLEAR_SIGHAND) != 0 {

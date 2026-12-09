@@ -88,7 +88,11 @@ pub(crate) fn place_image(
         // a kernel-owned copy: an image mapped from its file to the last page
         // costs no bytes here at all.
         let tail_from = (sp.file_end - vstart) as usize;
-        let mut padded = alloc::vec![0u8; buf_len - tail_from];
+        // Sized by the segment (a large `.bss` is all tail), so reserved
+        // fallibly: an image larger than free memory fails with `Enomem`.
+        let mut padded = alloc::vec::Vec::new();
+        padded.try_reserve_exact(buf_len - tail_from).map_err(|_| LoadError::Enomem)?;
+        padded.resize(buf_len - tail_from, 0u8);
         let copy_lo = tail_from.max(head_pad);
         let copy_hi = buf_len.min(head_pad + raw_data.len());
         if copy_hi > copy_lo {
@@ -151,7 +155,10 @@ pub(crate) fn place_image(
             });
         }
         if s.vend > s.file_end {
-            let data: Arc<[u8]> = as_.stash_bytes(s.padded.into_boxed_slice());
+            // The mapping keeps the tail as `Arc<[u8]>`; that block is a
+            // second tail-sized allocation, so it is fallible too.
+            let data = Arc::<[u8]>::try_clone_from_ref(&s.padded[..]).map_err(|_| LoadError::Enomem)?;
+            drop(s.padded);
             let hint = UserVirtAddr::new(s.file_end).ok_or(LoadError::Einval)?;
             let _ = as_
                 .mmap(

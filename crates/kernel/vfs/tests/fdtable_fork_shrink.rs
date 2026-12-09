@@ -36,7 +36,7 @@ fn fork_shrinks_to_open_highwater() {
     // Close every fd above 0 (highest open becomes fd 0).
     for &fd in fds.iter().skip(1) { parent.close(fd).unwrap(); }
 
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
     assert_eq!(child.capacity(), WORD,
         "child right-sized to one word (highest open fd 0 → 64 slots), not the parent high-water");
     assert!(parent.capacity() >= 200, "parent capacity is NOT shrunk by fork");
@@ -49,7 +49,7 @@ fn fork_shrinks_to_open_highwater() {
 #[test]
 fn fork_of_empty_is_empty() {
     let parent = FdTable::new();
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
     assert_eq!(child.capacity(), 0, "no open fd → child needs no slots");
 }
 
@@ -62,7 +62,7 @@ fn fork_capacity_tracks_highest_not_count() {
     for _ in 0..100 { fds.push(parent.alloc(mk_file()).unwrap()); }
     // Keep only fd 70 open.
     for &fd in fds.iter() { if fd != 70 { parent.close(fd).unwrap(); } }
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
     assert_eq!(child.capacity(), 2 * WORD,
         "highest open fd 70 lives in word 1 → child holds 2 words (128 slots)");
     assert!(child.get(70).is_ok(), "the single high open fd survives");
@@ -75,7 +75,7 @@ fn fork_capacity_tracks_highest_not_count() {
 fn fork_tables_independent() {
     let parent = FdTable::new();
     let fd = parent.alloc(mk_file()).unwrap();
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
     assert!(child.get(fd).is_ok() && parent.get(fd).is_ok(), "both see the inherited fd");
     child.close(fd).unwrap();
     assert!(child.get(fd).is_err(), "closed in child");

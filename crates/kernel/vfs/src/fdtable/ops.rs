@@ -285,24 +285,28 @@ impl FdTable {
         let i = fd as usize;
         if g.is_open(i) && !g.is_reserved(i) { Ok(g.get_cloexec(i)) } else { Err(VfsError::Ebadf) }
     }
-    pub fn fork_clone(&self) -> Self {
+    /// Linux `dup_fd`: a private copy of the table. Its arrays are sized by
+    /// the highest open descriptor, so they are reserved before any file is
+    /// referenced and a failure is `Enomem` with nothing to undo.
+    pub fn fork_clone(&self) -> KResult<Self> {
         let g = self.inner.lock();
         let words = sane_fdtable_words(&g.open_fds);
         let nfiles = words * WORD_BITS;
-        let mut files: Vec<Option<crate::FileRef>> = Vec::with_capacity(nfiles);
+        let mut files: Vec<Option<crate::FileRef>> = Vec::new();
+        let (mut open_fds, mut cloexec, mut reserved) = (Vec::new(), Vec::new(), Vec::new());
+        files.try_reserve_exact(nfiles).map_err(|_| VfsError::Enomem)?;
+        for v in [&mut open_fds, &mut cloexec, &mut reserved] {
+            v.try_reserve_exact(words).map_err(|_| VfsError::Enomem)?;
+        }
         for slot in g.files.iter().take(nfiles) {
             if let Some(f) = slot.as_ref() { crate::file::fire_clone_hook(f); }
             files.push(slot.clone());
         }
         files.resize_with(nfiles, || None);
-        Self { inner: sync::Spinlock::new(FdTableInner {
-            files,
-            open_fds: g.open_fds[..words].iter().zip(&g.reserved[..words])
-                .map(|(open, reserved)| open & !reserved).collect(),
-            cloexec: g.cloexec[..words].iter().zip(&g.reserved[..words])
-                .map(|(flags, reserved)| flags & !reserved).collect(),
-            reserved: alloc::vec![0; words],
-        }) }
+        open_fds.extend(g.open_fds[..words].iter().zip(&g.reserved[..words]).map(|(open, rsv)| open & !rsv));
+        cloexec.extend(g.cloexec[..words].iter().zip(&g.reserved[..words]).map(|(flags, rsv)| flags & !rsv));
+        reserved.resize(words, 0);
+        Ok(Self { inner: sync::Spinlock::new(FdTableInner { files, open_fds, cloexec, reserved }) })
     }
     pub fn fork_clone_close_range(&self, first: u32, last: u32, cloexec_only: bool) -> Self {
         let g = self.inner.lock();

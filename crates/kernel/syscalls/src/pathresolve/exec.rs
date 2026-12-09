@@ -15,14 +15,13 @@ use super::lookup::resolve_path_raw;
 /// Errors come back already negated for the caller to forward:
 ///   * `ENOENT` / `ENOTDIR` / `ELOOP` — from the lookup itself
 ///   * `EACCES` — not a regular file, no execute permission, or a `noexec` mount
-///   * `EIO` — the image could not be read
+///   * `ENOMEM` / `EIO` — the image could not be held or read ([`read_exec_inode`])
 /// # C: O(components) + O(size/PAGE)
 pub fn open_exec(path: &[u8]) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), i64> {
     let s = vfs::path_from_bytes(path);
     let vp = resolve_path_raw(&s, false).map_err(crate::namei_common::errno_from_vfs)?;
     exec_permission(&vp)?;
-    let blob = read_exec_inode(vp.inode())
-        .ok_or(-(syscall::errno::Errno::Eio.as_i32() as i64))?;
+    let blob = read_exec_inode(vp.inode()).map_err(|e| -(e.as_i32() as i64))?;
     Ok((blob, vp))
 }
 
@@ -68,20 +67,10 @@ fn exec_permission_as(vp: &vfs::VfsPath, cred: &vfs::Cred) -> Result<(), i64> {
         .map_err(crate::namei_common::errno_from_vfs)
 }
 
-/// # C: O(size/PAGE)
-pub fn read_exec_inode(inode: &vfs::InodeRef) -> Option<alloc::vec::Vec<u8>> {
-    if inode.file_type() != vfs::FileType::Regular { return None; }
-    let total = inode.size() as usize;
-    let mut out = alloc::vec::Vec::with_capacity(total);
-    out.resize(total, 0u8);
-    let mut off = 0usize;
-    while off < total {
-        match inode.read(off as u64, &mut out[off..]) {
-            Ok(0) => break,
-            Ok(n) => off += n,
-            Err(_) => return None,
-        }
-    }
-    out.truncate(off);
-    Some(out)
+/// The whole image of a regular file. `ENOMEM` when its buffer cannot be
+/// allocated (the exec fails before its point of no return); `EIO` for a
+/// non-regular file or a failed read. # C: O(size/PAGE)
+pub fn read_exec_inode(inode: &vfs::InodeRef) -> Result<alloc::vec::Vec<u8>, syscall::errno::Errno> {
+    if inode.file_type() != vfs::FileType::Regular { return Err(syscall::errno::Errno::Eio); }
+    crate::exec_ponr::read_image(inode.size(), |off, buf| inode.read(off, buf).map_err(|_| ()))
 }

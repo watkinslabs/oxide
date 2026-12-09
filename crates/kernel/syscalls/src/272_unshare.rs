@@ -119,7 +119,10 @@ pub fn sys_unshare(args: &SyscallArgs) -> i64 {
     let new_fd_table = if unshare_files {
         // SAFETY: current task owns its fd-table slot; publication happens only
         // after every requested namespace replacement has succeeded.
-        unsafe { cur.fd_table_ref().map(|table| Arc::new(table.fork_clone())) }
+        match unsafe { cur.fd_table_ref().map(|table| table.fork_clone()).transpose() } {
+            Ok(table) => table.map(Arc::new),
+            Err(e) => return crate::namei_common::errno_from_vfs(e),
+        }
     } else {
         None
     };

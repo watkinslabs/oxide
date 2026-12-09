@@ -102,7 +102,7 @@ fn si_user_is_the_code_a_substituted_record_carries() {
 
 #[test]
 fn an_sa_immutable_signal_never_reaches_the_tracer() {
-    // A forced-fatal signal (`force_fatal_sig`, seccomp `RET_KILL_*`) marks its
+    // A forced-fatal signal (`force_exit_sig`, seccomp `RET_KILL_*`) marks its
     // action `SA_IMMUTABLE`. The tracer's signal-delivery stop is skipped for
     // it, so the tracer cannot resume with signal 0 and cancel the death.
     for s in [SIGSEGV, SIGSYS, SIGILL, SIGUSR1] {

@@ -5,31 +5,41 @@ use core::sync::atomic::Ordering;
 
 #[test]
 fn cmdline_empty_argv_is_empty_string() {
-    assert_eq!(crate::argv_to_cmdline(&[]).as_bytes(), b"");
+    assert_eq!(crate::argv_to_cmdline(&[]).unwrap().as_bytes(), b"");
 }
 
 #[test]
 fn cmdline_single_arg_has_trailing_nul() {
     let argv: &[&[u8]] = &[b"/init"];
-    assert_eq!(crate::argv_to_cmdline(argv).as_bytes(), b"/init\0");
+    assert_eq!(crate::argv_to_cmdline(argv).unwrap().as_bytes(), b"/init\0");
 }
 
 #[test]
 fn cmdline_multiple_args_nul_separated() {
     let argv: &[&[u8]] = &[b"sh", b"-c", b"echo hi"];
-    assert_eq!(crate::argv_to_cmdline(argv).as_bytes(), b"sh\0-c\0echo hi\0");
+    assert_eq!(crate::argv_to_cmdline(argv).unwrap().as_bytes(), b"sh\0-c\0echo hi\0");
 }
 
 #[test]
 fn cmdline_drops_non_ascii_bytes() {
     let argv: &[&[u8]] = &[b"a\xC3\xA9b"];
-    assert_eq!(crate::argv_to_cmdline(argv).as_bytes(), b"ab\0");
+    assert_eq!(crate::argv_to_cmdline(argv).unwrap().as_bytes(), b"ab\0");
 }
 
 #[test]
 fn cmdline_preserves_internal_spaces() {
     let argv: &[&[u8]] = &[b"hello world"];
-    assert_eq!(crate::argv_to_cmdline(argv).as_bytes(), b"hello world\0");
+    assert_eq!(crate::argv_to_cmdline(argv).unwrap().as_bytes(), b"hello world\0");
+}
+
+/// Exec builds this record before its point of no return: an argument set
+/// larger than free memory must come back as `None` (exec's ENOMEM), not
+/// abort in the allocator. 2^14 views of one 64 MiB buffer ask for 1 TiB.
+#[test]
+fn cmdline_allocation_failure_is_none() {
+    let big = alloc::vec![0u8; 1 << 26];
+    let argv: alloc::vec::Vec<&[u8]> = alloc::vec![big.as_slice(); 1 << 14];
+    assert!(crate::argv_to_cmdline(&argv).is_none());
 }
 
 #[test]
