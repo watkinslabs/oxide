@@ -68,6 +68,9 @@ mod pt_regs;
 // built for the host (see vbar.rs's install_default_compiles_on_host test).
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 mod badstack;
+// EFI runtime-services call context: runtime page table, IRQs masked, FP kept.
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub mod efi_rt;
 // Fatal-park quiesce of the GIC CPU interface, system-register or memory-mapped.
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub mod gic_park;

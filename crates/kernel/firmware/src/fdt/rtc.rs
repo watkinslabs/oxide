@@ -1,13 +1,14 @@
-//! Persistent-clock owner for the ARM PrimeCell PL031.
+//! `rtc-pl031`: the ARM PrimeCell PL031 RTC described by the retained tree.
 //!
 //! The retained device tree selects one enabled MMIO resource. Production
-//! maps that resource exactly once and retains the owned mapping here; all
-//! clock users read the same `RTC_DR` register through this owner.
+//! maps that resource exactly once and retains the owned mapping here; the
+//! device registers with the RTC owner (`timekeeper::rtc`).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const RTC_DR: u64 = 0x00;
-const NS_PER_SEC: u64 = 1_000_000_000;
+/// Driver name.
+pub const NAME: &str = "rtc-pl031";
 
 /// Published register VA. Zero means no admitted/mapped PL031.
 static RTC_BASE_VA: AtomicU64 = AtomicU64::new(0);
@@ -18,10 +19,7 @@ use sync::{Spinlock, TaskList};
 static RTC_MAPPING: Spinlock<Option<mmio_map::Mapping>, TaskList> = Spinlock::new(None);
 
 #[inline]
-fn seconds_to_ns(seconds: u32) -> u64 { u64::from(seconds).saturating_mul(NS_PER_SEC) }
-
-#[inline]
-fn read_dr(read: impl FnOnce() -> u32) -> u64 { seconds_to_ns(read()) }
+fn read_dr(read: impl FnOnce() -> u32) -> i64 { i64::from(read()) }
 
 /// Discover and map the retained tree's first enabled `arm,pl031` resource.
 /// Idempotent: the mapping is created once and remains owned for kernel life.
@@ -57,9 +55,14 @@ pub fn init() -> bool {
 #[cfg(not(target_arch = "aarch64"))]
 pub fn init() -> bool { false }
 
-/// Read persistent Unix time in nanoseconds from PL031 `RTC_DR`.
-/// # C: O(1)
-pub fn unix_time_ns() -> Option<u64> {
+/// Probe: the retained tree's PL031, mapped, as an RTC device.
+/// # C: O(struct_block_size + mapped pages)
+pub fn probe() -> Option<timekeeper::rtc::RtcDevice> {
+    init().then_some(timekeeper::rtc::RtcDevice { name: NAME, read_time })
+}
+
+/// Unix seconds from PL031 `RTC_DR`. # C: O(1)
+pub fn read_time() -> Option<i64> {
     let base = RTC_BASE_VA.load(Ordering::Acquire);
     if base == 0 { return None; }
     let address = base.checked_add(RTC_DR)? as *const u32;
@@ -73,12 +76,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rtc_dr_is_unix_seconds_scaled_once() {
-        assert_eq!(read_dr(|| 1_700_000_001), 1_700_000_001_000_000_000);
+    fn rtc_dr_is_unix_seconds() {
+        assert_eq!(read_dr(|| 1_700_000_001), 1_700_000_001);
+        assert_eq!(read_dr(|| u32::MAX), i64::from(u32::MAX), "unsigned counter");
     }
 
     #[test]
-    fn absent_mapping_has_no_persistent_reading() {
-        assert_eq!(unix_time_ns(), None);
+    fn absent_mapping_has_no_reading_and_no_device() {
+        assert_eq!(read_time(), None);
+        assert!(probe().is_none());
     }
 }

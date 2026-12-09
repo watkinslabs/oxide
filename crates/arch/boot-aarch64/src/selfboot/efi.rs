@@ -19,6 +19,29 @@ const ACPI_20_TABLE_GUID: [u8; 16] = [
     0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81,
 ];
 
+/// `EFI_RT_PROPERTIES_TABLE_GUID` (eb66918a-7eef-402a-842e-931d21c38ae9) in
+/// EFI mixed-endian byte order; its table says which runtime services remain
+/// supported after ExitBootServices.
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+const RT_PROPERTIES_TABLE_GUID: [u8; 16] = [
+    0x8a, 0x91, 0x66, 0xeb, 0xef, 0x7e, 0x2a, 0x40,
+    0x84, 0x2e, 0x93, 0x1d, 0x21, 0xc3, 0x8a, 0xe9,
+];
+/// `EFI_RT_PROPERTIES_TABLE.RuntimeServicesSupported` offset and the
+/// SetVirtualAddressMap bit in it.
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+const RT_PROPERTIES_SUPPORTED: usize = 4;
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+const RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP: u32 = 0x0080;
+/// `EFI_SYSTEM_TABLE.RuntimeServices` and
+/// `EFI_RUNTIME_SERVICES.SetVirtualAddressMap` slots.
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+const SYSTAB_RUNTIME: usize = 0x58;
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+const RT_SET_VIRTUAL_ADDRESS_MAP: usize = 0x38;
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+const EFI_LOADER_DATA: u32 = 2;
+
 /// EFI loaded-image protocol GUID (gEfiLoadedImageProtocolGuid,
 /// 5b1b31a1-9562-11d2-8e3f-00a0c969723b) in EFI mixed-endian byte order.
 /// Its interface carries the command line the bootloader passed us.
@@ -186,22 +209,33 @@ pub unsafe extern "C" fn efi_stub_setup(handle: u64, systab: *const u8) -> u64 {
         // break early — UEFI may carry either or both, and we want each.
         let mut dtb: u64 = 0;
         let mut rsdp: u64 = 0;
+        let mut rt_supported_svam = true;
         let mut i: u64 = 0;
         while i < num_entries {
             let ent = cfg_table.add((i * 24) as usize);
             let mut fdt_hit = true;
             let mut acpi_hit = true;
+            let mut rt_prop_hit = true;
             let mut k = 0usize;
             while k < 16 {
                 let b = *ent.add(k);
                 if b != FDT_TABLE_GUID[k]  { fdt_hit = false; }
                 if b != ACPI_20_TABLE_GUID[k] { acpi_hit = false; }
+                if b != RT_PROPERTIES_TABLE_GUID[k] { rt_prop_hit = false; }
                 k += 1;
             }
             if fdt_hit  { dtb  = *(ent.add(16) as *const u64); }
             if acpi_hit { rsdp = *(ent.add(16) as *const u64); }
+            if rt_prop_hit {
+                let table = *(ent.add(16) as *const *const u8);
+                let mask = *(table.add(RT_PROPERTIES_SUPPORTED) as *const u32);
+                rt_supported_svam = mask & RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP != 0;
+            }
             i += 1;
         }
+        // Without SetVirtualAddressMap the runtime regions keep their
+        // physical addresses and the firmware is called on them as they are.
+        let novamap = !rt_supported_svam;
         // Publish the RSDP for build_boot_info (FDT goes back in x0).
         EFI_RSDP_PA.store(rsdp, core::sync::atomic::Ordering::Release);
         // …and the system table itself, which is what a LATER kernel needs:
@@ -240,6 +274,14 @@ pub unsafe extern "C" fn efi_stub_setup(handle: u64, systab: *const u8) -> u64 {
         let status = allocate_pool(EFI_ACPI_RECLAIM_MEMORY, capacity, &mut buf);
         if status != 0 { return status; }
         if buf.is_null() { return LOAD_ERROR; }
+        // The SetVirtualAddressMap argument: runtime descriptors only, so no
+        // larger than the map itself. Allocated now, while allocation is legal.
+        let mut virtmap: *mut u8 = core::ptr::null_mut();
+        if !novamap {
+            let status = allocate_pool(EFI_LOADER_DATA, capacity, &mut virtmap);
+            if status != 0 || virtmap.is_null() { return if status != 0 { status } else { LOAD_ERROR }; }
+        }
+        let mut virtmap_count = 0usize;
         let firmware_dtb = dtb;
         let result = exit_with_map(|| {
             size = capacity as u64;
@@ -249,7 +291,10 @@ pub unsafe extern "C" fn efi_stub_setup(handle: u64, systab: *const u8) -> u64 {
                 || size > u32::MAX as u64 { return Err(LOAD_ERROR); }
             // The complete map stays in its own firmware allocation. Only the final key is consumed.
             super::efi_memmap::retain(buf, size as u32, stride as u32, version);
-            let map = core::slice::from_raw_parts(buf, size as usize);
+            let map = core::slice::from_raw_parts_mut(buf, size as usize);
+            let out: &mut [u8] = if novamap { &mut [] } else { core::slice::from_raw_parts_mut(virtmap, capacity) };
+            virtmap_count = crate::efi_memmap_edit::assign_virtmap(map, stride as usize, novamap, out)
+                .ok_or(LOAD_ERROR)?;
             for total in &EFI_TYPE_PAGES { total.store(0, Ordering::Relaxed); }
             for d in map.chunks_exact(stride as usize) {
                 let ty = u32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
@@ -267,8 +312,23 @@ pub unsafe extern "C" fn efi_stub_setup(handle: u64, systab: *const u8) -> u64 {
                 let free_pool: extern "C" fn(*mut u8) -> u64 =
                     core::mem::transmute(*(boot_services.add(BS_FREE_POOL) as *const u64));
                 free_pool(buf);
+                if !virtmap.is_null() { free_pool(virtmap); }
             }
             return status;
+        }
+        if !novamap {
+            // Install the runtime virtual map. Past the point of no return: on
+            // failure every runtime region is stamped as unmapped, and the
+            // kernel leaves runtime services off.
+            type SetVirtualAddressMapFn = extern "C" fn(usize, usize, u32, *mut u8) -> u64;
+            let runtime = *(systab.add(SYSTAB_RUNTIME) as *const *const u8);
+            let svam: SetVirtualAddressMapFn =
+                core::mem::transmute(*(runtime.add(RT_SET_VIRTUAL_ADDRESS_MAP) as *const u64));
+            let status = svam(virtmap_count * stride as usize, stride as usize, version, virtmap);
+            if status != 0 {
+                let map = core::slice::from_raw_parts_mut(buf, size as usize);
+                crate::efi_memmap_edit::mark_no_virtual_mapping(map, stride as usize);
+            }
         }
         dtb
     }

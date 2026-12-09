@@ -52,6 +52,59 @@ pub fn mark_no_virtual_mapping(map: &mut [u8], desc_size: usize) {
     }
 }
 
+/// Base of the runtime-services virtual window the boot assigns. Below every
+/// user mapping a runtime call can see: the window lives only in the runtime
+/// page table, never in a task's address space.
+pub const RT_VIRTUAL_BASE: u64 = 512 << 20;
+/// Runtime regions start on this boundary, so a 4 KiB and a 64 KiB page kernel
+/// can each map the same assignment.
+const RT_VIRTUAL_ALIGN: u64 = 64 << 10;
+/// Section size: a region that can use section mappings gets a section-aligned
+/// virtual base.
+const RT_SECTION: u64 = 2 << 20;
+/// Offset of `PhysicalStart` / `NumberOfPages` in a descriptor.
+const OFF_PHYS_ADDR: usize = 8;
+const OFF_PAGES: usize = 24;
+const EFI_PAGE_BYTES: u64 = 4096;
+
+fn field(d: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(d[off..off + 8].try_into().unwrap_or([0; 8]))
+}
+
+/// Assign every runtime region in `map` its runtime virtual address and copy
+/// those descriptors into `out` (the SetVirtualAddressMap argument); returns
+/// the descriptor count, or `None` when `out` is too small.
+///
+/// Regions are packed upward from [`RT_VIRTUAL_BASE`]: each physical start is
+/// rounded down to 64 KiB, and the virtual base rounded up to 2 MiB when the
+/// region is 2 MiB-aligned and at least that large, else to 64 KiB, keeping the
+/// physical offset within the rounded block. `novamap` (the firmware cannot
+/// change its address map) assigns virtual = physical and copies nothing.
+/// # C: O(map_len / desc_size)
+pub fn assign_virtmap(map: &mut [u8], desc_size: usize, novamap: bool, out: &mut [u8]) -> Option<usize> {
+    if desc_size < MIN_DESC_SIZE { return Some(0); }
+    let (mut base, mut count) = (RT_VIRTUAL_BASE, 0usize);
+    for d in map.chunks_exact_mut(desc_size) {
+        if field(d, OFF_ATTRIBUTE) & EFI_MEMORY_RUNTIME == 0 { continue; }
+        let phys = field(d, OFF_PHYS_ADDR);
+        let mut virt = phys;
+        if !novamap {
+            let size = field(d, OFF_PAGES).checked_mul(EFI_PAGE_BYTES)?;
+            let block = phys & !(RT_VIRTUAL_ALIGN - 1);
+            let size = size.checked_add(phys - block)?;
+            let align = if phys % RT_SECTION == 0 && size >= RT_SECTION { RT_SECTION } else { RT_VIRTUAL_ALIGN };
+            base = base.checked_add(align - 1)? & !(align - 1);
+            virt = base.checked_add(phys - block)?;
+            base = base.checked_add(size)?;
+        }
+        d[OFF_VIRT_ADDR..OFF_VIRT_ADDR + 8].copy_from_slice(&virt.to_le_bytes());
+        if novamap { continue; }
+        out.get_mut(count * desc_size..(count + 1) * desc_size)?.copy_from_slice(d);
+        count += 1;
+    }
+    Some(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +174,47 @@ mod tests {
         let before = m.clone();
         mark_no_virtual_mapping(&mut m, STRIDE);
         assert_eq!(m, before);
+    }
+
+    /// Runtime regions are packed from the window base: 64 KiB-rounded, a
+    /// 2 MiB-aligned 2 MiB region on a section boundary, the in-block offset
+    /// preserved, non-runtime regions neither assigned nor copied.
+    #[test]
+    fn runtime_regions_get_packed_window_addresses_and_only_they_are_copied() {
+        let mut m: Vec<u8> = Vec::new();
+        m.extend(desc(5, 0xbe41_3000, 0, 3, EFI_MEMORY_RUNTIME));      // 12 KiB, off 0x3000
+        m.extend(desc(7, 0x4000_0000, 0, 0x1000, 0xf));                // RAM
+        m.extend(desc(6, 0xbe60_0000, 0, 512, EFI_MEMORY_RUNTIME));    // 2 MiB at a 2 MiB boundary
+        m.extend(desc(11, 0x0901_0000, 0, 1, EFI_MEMORY_RUNTIME));     // MMIO page
+        let mut out = alloc::vec![0u8; m.len()];
+        assert_eq!(assign_virtmap(&mut m, STRIDE, false, &mut out), Some(3));
+        assert_eq!(virt_of(&m, 0), RT_VIRTUAL_BASE + 0x3000);
+        assert_eq!(virt_of(&m, 1), 0, "RAM untouched");
+        // First block is 64 KiB-rounded 0x3000+12 KiB = 0x6000 bytes; the
+        // section-aligned region then starts on the next 2 MiB boundary.
+        assert_eq!(virt_of(&m, 2), RT_VIRTUAL_BASE + RT_SECTION);
+        assert_eq!(virt_of(&m, 3), RT_VIRTUAL_BASE + 2 * RT_SECTION);
+        assert_eq!(phys_of(&out, 0), 0xbe41_3000);
+        assert_eq!(phys_of(&out, 1), 0xbe60_0000);
+        assert_eq!(phys_of(&out, 2), 0x0901_0000);
+        assert_eq!(virt_of(&out, 2), virt_of(&m, 3), "copy carries the assignment");
+    }
+
+    /// Without SetVirtualAddressMap support the runtime regions keep physical
+    /// addresses, and there is nothing to hand the firmware.
+    #[test]
+    fn novamap_keeps_physical_addresses() {
+        let mut m = desc(5, 0xbe41_3000, 0xdead, 3, EFI_MEMORY_RUNTIME);
+        let mut out = alloc::vec![0u8; 0];
+        assert_eq!(assign_virtmap(&mut m, STRIDE, true, &mut out), Some(0));
+        assert_eq!(virt_of(&m, 0), 0xbe41_3000);
+    }
+
+    /// An output buffer that cannot hold every runtime descriptor is refused.
+    #[test]
+    fn a_short_virtmap_buffer_is_refused() {
+        let mut m = desc(5, 0xbe41_3000, 0, 3, EFI_MEMORY_RUNTIME);
+        let mut out = alloc::vec![0u8; STRIDE - 1];
+        assert_eq!(assign_virtmap(&mut m, STRIDE, false, &mut out), None);
     }
 }
