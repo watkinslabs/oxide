@@ -198,12 +198,13 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     let img = match elf_load::load_image(
         exec_image, Some(&crate::execve_common::open_interp), &new_as, &rnd) {
         Ok(i) => i,
-        Err(_) => return -(Errno::Enoexec.as_i32() as i64),
+        Err(e) => return crate::execve_common::load_errno(e),
     };
     // Linux `load_elf_binary` tail: SVr4 `MMAP_PAGE_ZERO` emulation, mapped
     // after every PT_LOAD so a segment can never be displaced by it.
     crate::exec_persona::map_page_zero(&cur, &new_as, creds.per_clear);
     let Some(vdso_ehdr) = crate::vdso::map_into(&new_as) else { return -(Errno::Enomem.as_i32() as i64) };
+    let strings = match crate::execve_common::exec_strings(argv_vec, envp_vec) { Ok(s) => s, Err(rc) => return rc };
     let old_tid = cur.ptrace_pid_message(cur);
     if let Err(e) = super::de_thread::run(&cur) { return -(e.as_i32() as i64); }
     crate::io_uring::cancel_task(cur);
@@ -215,6 +216,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
         Some(guard) => guard,
         None => return syscall::restart::restart_nointr(),
     };
+    let ponr = crate::execve_common::point_of_no_return(cur);
     let incoming = alloc::sync::Arc::clone(&new_as);
     // SAFETY: exec owns this task's MM slot; the callback only switches the
     // hardware root and residency while replace_mm_with excludes local IRQs.
@@ -224,10 +226,10 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
         <hal_aarch64::mmu_ops::ArmMmu as hal::MmuOps>::activate(new_root);
         if let Some(old) = cur.mm_ref() { old.clear_cpu(me); }
     }) };
-    unshare_fd_table_and_close_on_exec(&cur);
+    if let Err(rc) = unshare_fd_table_and_close_on_exec(&cur) { return ponr.fail(rc); }
     let execfd = match crate::execve_common::install_execfd(&cur, execfd_file) {
         Ok(fd) => fd,
-        Err(rc) => return rc,
+        Err(rc) => return ponr.fail(rc),
     };
     reset_caught_signals(&cur);
     reset_per_execve_state(&cur);
@@ -240,14 +242,13 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     // Linux's `create_elf_tables()`: AT_RANDOM is 16
     // `get_random_bytes()` bytes drawn per exec.
     let random16 = crate::auxrandom::at_random_bytes();
-    let argv_slices: alloc::vec::Vec<&[u8]> = argv_vec.iter().map(|v| v.as_slice()).collect();
-    let envp_slices: alloc::vec::Vec<&[u8]> = envp_vec.iter().map(|v| v.as_slice()).collect();
+    let crate::execve_common::ExecStrings { argv: argv_slices, envp: envp_slices, cmdline, environ } = strings;
     let stack_plan = match elf_load::stack::plan_initial_stack(
         exec_user_stack_top, exec_user_stack_len as u64,
         &argv_slices[..argc], &envp_slices[..envc], &bprm.filename, &rnd, execfd.is_some(),
     ) {
         Some(p) => p,
-        None => return -(Errno::Enomem.as_i32() as i64),
+        None => return ponr.fail(-(Errno::Enomem.as_i32() as i64)),
     };
     // The active TTBR0 and task mm now name this new image. Populate the
     // planned initial-stack pages before any direct kernel-side user write.
@@ -256,13 +257,13 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     // guard taken above, which is exactly what excludes a sibling execve.
     let mm = match unsafe { cur.mm_ref() } {
         Some(mm) => mm,
-        None => return -(Errno::Enomem.as_i32() as i64),
+        None => return ponr.fail(-(Errno::Enomem.as_i32() as i64)),
     };
     if pmm::user_as::prefault_user_range(mm, stack_plan.start(), stack_plan.write_len()).is_err() {
-        return -(Errno::Enomem.as_i32() as i64);
+        return ponr.fail(-(Errno::Enomem.as_i32() as i64));
     }
-    cur.set_cmdline(Some(sched::argv_to_cmdline(&argv_slices[..argc])));
-    cur.set_environ(Some(sched::argv_to_cmdline(&envp_slices[..envc])));
+    cur.set_cmdline(Some(cmdline));
+    cur.set_environ(Some(environ));
     // SAFETY: the block borrows only `path_owned`, a kernel-side copy of the
     // exec path already read out of user memory, and the file-capability lookup
     // it performs runs in this task's own execve.
@@ -317,7 +318,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     drop(old_mm);
     if let Some(vp) = exec_vp { ::fs::inotify::fire_open_exec(vp.inode()); }
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
-        return -(e.as_i32() as i64);
+        return ponr.fail(-(e.as_i32() as i64));
     }
     let layout = match elf_load::stack::build_user_stack_in(mm,
             stack_plan,
@@ -339,7 +340,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
             <hal_aarch64::ArmCpuOps as hal::CpuOps>::cpu_min_sigstksz(),
         ) {
         Some(l) => l,
-        None => return -(Errno::Enomem.as_i32() as i64),
+        None => return ponr.fail(-(Errno::Enomem.as_i32() as i64)),
     };
     let new_sp = layout.sp;
     // Publish code/data/brk and argv/env/stack through the same commit point

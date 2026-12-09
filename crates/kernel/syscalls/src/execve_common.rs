@@ -37,6 +37,66 @@ pub(crate) fn nproc_admits(cur: &sched::Task) -> Option<i64> {
     Some(-(Errno::Eagain.as_i32() as i64))
 }
 
+/// Exec past its point of no return (Linux `bprm->point_of_no_return`): the
+/// old image is gone, so no failure may reach it. Obtained only through
+/// [`point_of_no_return`], once the new mm is about to be installed; every
+/// later failure of the ELF and PE execs leaves through [`NoReturn::fail`].
+///
+/// Linux marks the point before `de_thread`; here `de_thread` and the
+/// `exec_update` retry precede it. `de_thread` fails only with a fatal signal
+/// pending, where the mark forces nothing, and the retry re-runs the exec on an
+/// intact image, so neither outcome changes.
+pub(crate) struct NoReturn<'a>(&'a sched::Task);
+
+/// Cross exec's point of no return. # C: O(1)
+pub(crate) fn point_of_no_return(cur: &sched::Task) -> NoReturn<'_> { NoReturn(cur) }
+
+impl NoReturn<'_> {
+    /// `bprm_execve`'s failure arm: SIGSEGV the task unless a fatal signal is
+    /// already pending, then hand back `rc`, which no user code observes.
+    /// # C: O(1)
+    pub(crate) fn fail(&self, rc: i64) -> i64 {
+        if crate::exec_ponr::fails_fatally(true, sched::live::fatal_kill_pending(self.0)) {
+            sched::live::force_fatal_sig(sched::Signum::Sigsegv);
+        }
+        rc
+    }
+}
+
+/// The argument and environment views the stack writer takes and the
+/// `/proc` records exec publishes, built before the point of no return so their
+/// argument-sized allocations fail the exec with ENOMEM instead of after it.
+pub(crate) struct ExecStrings<'a> {
+    pub argv: alloc::vec::Vec<&'a [u8]>,
+    pub envp: alloc::vec::Vec<&'a [u8]>,
+    pub cmdline: alloc::string::String,
+    pub environ: alloc::string::String,
+}
+
+/// Build [`ExecStrings`]. `Err` is `-ENOMEM`. # C: O(argument bytes)
+pub(crate) fn exec_strings<'a>(argv: &'a [alloc::vec::Vec<u8>], envp: &'a [alloc::vec::Vec<u8>])
+    -> Result<ExecStrings<'a>, i64>
+{
+    let nomem = -(Errno::Enomem.as_i32() as i64);
+    let views = |v: &'a [alloc::vec::Vec<u8>]| -> Result<alloc::vec::Vec<&'a [u8]>, i64> {
+        let mut out = alloc::vec::Vec::new();
+        out.try_reserve_exact(v.len()).map_err(|_| nomem)?;
+        out.extend(v.iter().map(|s| s.as_slice()));
+        Ok(out)
+    };
+    let (argv, envp) = (views(argv)?, views(envp)?);
+    let cmdline = sched::argv_to_cmdline(&argv).ok_or(nomem)?;
+    let environ = sched::argv_to_cmdline(&envp).ok_or(nomem)?;
+    Ok(ExecStrings { argv, envp, cmdline, environ })
+}
+
+/// The errno a failed ELF load returns: `ENOMEM` for memory it could not get,
+/// `ENOEXEC` for an image it cannot run. # C: O(1)
+pub(crate) fn load_errno(e: elf_load::LoadError) -> i64 {
+    let errno = if matches!(e, elf_load::LoadError::Enomem) { Errno::Enomem } else { Errno::Enoexec };
+    -(errno.as_i32() as i64)
+}
+
 /// B46: reset caught signal handlers to SIG_DFL per execve(2) ABI.
 /// "All signals that were being caught by the calling thread (set
 /// to a value other than SIG_DFL and SIG_IGN) are reset to the
@@ -181,7 +241,7 @@ pub(crate) fn open_exec_target(path: &[u8], opened: Option<vfs::VfsPath>)
 {
     let Some(vp) = opened else { return open_exec_image(path); };
     crate::pathresolve::exec_permission(&vp)?;
-    let blob = crate::pathresolve::read_exec_inode(vp.inode()).ok_or(-(Errno::Eio.as_i32() as i64))?;
+    let blob = crate::pathresolve::read_exec_inode(vp.inode()).map_err(|e| -(e.as_i32() as i64))?;
     Ok((blob, Some(vp)))
 }
 
@@ -223,7 +283,7 @@ impl elf_load::binprm::BinprmEnv for KernelBinprm {
         open_exec_image(path).map(|(blob, vp)| ExecImage { blob, vp }).map_err(ExecErr)
     }
     fn clone_open(&mut self, pinned: &vfs::VfsPath) -> Result<ExecImage, ExecErr> {
-        let blob = crate::pathresolve::read_exec_inode(pinned.inode()).ok_or(ExecErr::from(Errno::Eio))?;
+        let blob = crate::pathresolve::read_exec_inode(pinned.inode()).map_err(ExecErr::from)?;
         Ok(ExecImage { blob, vp: Some(pinned.clone()) })
     }
     fn misc(&mut self, head: &[u8; elf_load::uapi::BINPRM_BUF_SIZE], interp: &[u8])
@@ -366,6 +426,7 @@ pub(crate) fn read_user_string_vector(
         if buf.len() as u64 >= ARG_MAX_STR { return Err(Errno::E2big); }
         *total = (*total).checked_add(buf.len()).ok_or(Errno::E2big)?;
         if *total > ARG_MAX_BYTES { return Err(Errno::E2big); }
+        out.try_reserve(1).map_err(|_| Errno::Enomem)?;
         out.push(buf);
     }
     Err(Errno::E2big)

@@ -170,9 +170,10 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
     // The child owns an independent descriptor snapshot, as after fork and
     // exec; a shared Arc would make parent-side closes visible in the child.
     if let Some(fd) = cur.clone_fd_table() {
+        let Ok(table) = attrs::child_descriptors(&fd) else { return Err(crate::nt_dispatch::STATUS_NO_MEMORY) };
         // SAFETY: replace_fd_table runs on the unpublished child, which no other
         // context can reach before publication.
-        unsafe { child.replace_fd_table(Some(Arc::new(attrs::child_descriptors(&fd)))); }
+        unsafe { child.replace_fd_table(Some(Arc::new(table))); }
     }
     let startup = continuation.startup();
     // SAFETY: arm_user_entry_with_argument writes the unpublished child's

@@ -94,7 +94,7 @@ fn close_on_exec_cannot_cancel_inflight_reservation() {
 fn fork_clone_does_not_inherit_parent_reservations() {
     let table = FdTable::new();
     let reserved = table.get_unused_fd_flags(OpenFlags::O_CLOEXEC, 8).unwrap();
-    let child = table.fork_clone();
+    let child = table.fork_clone().unwrap();
 
     assert_eq!(child.count(), 0);
     assert!(matches!(child.get(reserved), Err(VfsError::Ebadf)));

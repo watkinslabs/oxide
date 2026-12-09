@@ -149,40 +149,8 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     }
     let argc = argv_vec.len();
     let envc = envp_vec.len();
-    // [X5 xdg] Ground-truth probe: does `systemd --user` (uid 979) receive
-    // XDG_RUNTIME_DIR in its execve envp? Answers set-but-dropped vs never-set.
-    // Gated behind debug-syscall; matches any execve whose path contains
-    // "systemd" run as a non-root uid (the per-user manager), and dumps the
-    // ruid plus whether/what XDG_RUNTIME_DIR is present in envp.
     #[cfg(feature = "debug-syscall")]
-    {
-        use core::sync::atomic::Ordering;
-        let ruid = cur.security.creds.ruid.load(Ordering::Acquire);
-        let is_systemd = path_owned.windows(7).any(|w| w == b"systemd");
-        if is_systemd && ruid != 0 {
-            let mut xdg: Option<&[u8]> = None;
-            for e in envp_vec.iter() {
-                if e.starts_with(b"XDG_RUNTIME_DIR=") {
-                    xdg = Some(&e[b"XDG_RUNTIME_DIR=".len()..]);
-                    break;
-                }
-            }
-            klog::write_raw(b"[X5 xdg] exec path=");
-            klog::write_raw(&path_owned);
-            klog::write_raw(b" ruid=");
-            klog::write_dec_u64(ruid as u64);
-            klog::write_raw(b" envc=");
-            klog::write_dec_u64(envc as u64);
-            match xdg {
-                Some(v) => {
-                    klog::write_raw(b" XDG_RT=SET val=");
-                    klog::write_raw(v);
-                }
-                None => klog::write_raw(b" XDG_RT=UNSET"),
-            }
-            klog::write_raw(b"\n");
-        }
-    }
+    super::entry::trace_user_manager_env(cur, path_owned, envp_vec);
     if ::fs::inotify::perm_marks_present() {
         if let Ok(p) = core::str::from_utf8(&path_owned) {
             if let Ok(vp) = crate::pathresolve::resolve_path_raw(p, true) {
@@ -275,7 +243,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     let img = match elf_load::load_image(
         exec_image, Some(&crate::execve_common::open_interp), &new_as, &rnd) {
         Ok(i) => i,
-        Err(_) => return -(Errno::Enoexec.as_i32() as i64),
+        Err(e) => return crate::execve_common::load_errno(e),
     };
     #[cfg(feature = "debug-faultdiag")]
     {
@@ -300,6 +268,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     // after every PT_LOAD so a segment can never be displaced by it.
     crate::exec_persona::map_page_zero(&cur, &new_as, creds.per_clear);
     let Some(vdso_ehdr) = crate::vdso::map_into(&new_as) else { return -(Errno::Enomem.as_i32() as i64) };
+    let strings = match crate::execve_common::exec_strings(argv_vec, envp_vec) { Ok(s) => s, Err(rc) => return rc };
     let old_tid = cur.ptrace_pid_message(cur);
     if let Err(e) = super::de_thread::run(&cur) { return -(e.as_i32() as i64); }
     crate::io_uring::cancel_task(cur);
@@ -311,6 +280,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
         Some(guard) => guard,
         None => return syscall::restart::restart_nointr(),
     };
+    let ponr = crate::execve_common::point_of_no_return(cur);
     use hal::MmuOps;
     let incoming = alloc::sync::Arc::clone(&new_as);
     // SAFETY: exec owns this task's MM slot; the callback only switches the
@@ -336,26 +306,25 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
         (*ctx_ptr).fs_base = 0;
         (*ctx_ptr).gs_base = 0;
     }
-    unshare_fd_table_and_close_on_exec(&cur);
+    if let Err(rc) = unshare_fd_table_and_close_on_exec(&cur) { return ponr.fail(rc); }
     // Linux `begin_new_exec`: the binary an open-binary handler kept is
     // installed after close-on-exec, as the lowest free descriptor.
     let execfd = match crate::execve_common::install_execfd(&cur, execfd_file) {
         Ok(fd) => fd,
-        Err(rc) => return rc,
+        Err(rc) => return ponr.fail(rc),
     };
     reset_caught_signals(&cur);
     reset_per_execve_state(&cur);
     // Linux's `create_elf_tables()`: AT_RANDOM is 16
     // `get_random_bytes()` bytes drawn per exec.
     let random16 = crate::auxrandom::at_random_bytes();
-    let argv_slices: alloc::vec::Vec<&[u8]> = argv_vec.iter().map(|v| v.as_slice()).collect();
-    let envp_slices: alloc::vec::Vec<&[u8]> = envp_vec.iter().map(|v| v.as_slice()).collect();
+    let crate::execve_common::ExecStrings { argv: argv_slices, envp: envp_slices, cmdline, environ } = strings;
     let stack_plan = match elf_load::stack::plan_initial_stack(
         exec_user_stack_top, exec_user_stack_len as u64,
         &argv_slices[..argc], &envp_slices[..envc], &bprm.filename, &rnd, execfd.is_some(),
     ) {
         Some(p) => p,
-        None => return -(Errno::Enomem.as_i32() as i64),
+        None => return ponr.fail(-(Errno::Enomem.as_i32() as i64)),
     };
     // Populate only the bytes the initial-stack writer will touch. This is
     // after the CR3/mm swap, so the resolver installs leaves in this new mm.
@@ -364,13 +333,13 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     // guard taken above, which is exactly what excludes a sibling execve.
     let mm = match unsafe { cur.mm_ref() } {
         Some(mm) => mm,
-        None => return -(Errno::Enomem.as_i32() as i64),
+        None => return ponr.fail(-(Errno::Enomem.as_i32() as i64)),
     };
     if pmm::user_as::prefault_user_range(mm, stack_plan.start(), stack_plan.write_len()).is_err() {
-        return -(Errno::Enomem.as_i32() as i64);
+        return ponr.fail(-(Errno::Enomem.as_i32() as i64));
     }
-    cur.set_cmdline(Some(sched::argv_to_cmdline(&argv_slices[..argc])));
-    cur.set_environ(Some(sched::argv_to_cmdline(&envp_slices[..envc])));
+    cur.set_cmdline(Some(cmdline));
+    cur.set_environ(Some(environ));
     // SAFETY: the block borrows only `path_owned`, a kernel-side copy of the
     // exec path already read out of user memory, and the file-capability lookup
     // it performs runs in this task's own execve.
@@ -423,7 +392,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     drop(old_mm);
     if let Some(vp) = exec_vp { ::fs::inotify::fire_open_exec(vp.inode()); }
     if let Err(e) = crate::exec_time::promote_time_namespace_at_exec(cur) {
-        return -(e.as_i32() as i64);
+        return ponr.fail(-(e.as_i32() as i64));
     }
     #[cfg(feature = "debug-swap")]
     trace_swap_exec_stage(&path_owned, b"after-vdso-map");
@@ -447,7 +416,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_min_sigstksz(),
         ) {
         Some(l) => l,
-        None => return -(Errno::Enomem.as_i32() as i64),
+        None => return ponr.fail(-(Errno::Enomem.as_i32() as i64)),
     };
     let new_sp = layout.sp;
     #[cfg(feature = "debug-swap")]
@@ -466,7 +435,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     // arg/nr slots the old save block exposed; the whole GPR set is now
     // reachable, so all of it is cleared like Linux does.
     let regs = hal_x86_64::current_pt_regs();
-    if regs.is_null() { return -(Errno::Enomem.as_i32() as i64); }
+    if regs.is_null() { return ponr.fail(-(Errno::Enomem.as_i32() as i64)); }
     // SAFETY: dispatch context on this task's own kernel stack; current_pt_regs() is its live syscall entry frame and we are its sole writer.
     let frame = unsafe { &mut *regs };
     let entry_state = hal_x86_64::PtRegs {
