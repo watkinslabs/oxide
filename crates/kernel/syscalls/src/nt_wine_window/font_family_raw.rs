@@ -134,8 +134,8 @@ pub(crate) fn justification(extra: i32, breaks: i32, vport_cx: i32, wnd_cx: i32)
 /// # C: O(1) plus one prefetch word, one canonical snapshot and the callback
 pub(crate) fn route(ordinal: u64, args: &[u64],
     read: impl FnOnce(Prefetch) -> Option<u64>,
-    snapshot: impl FnOnce(u64) -> Option<ipc::win32_gdi::Font>,
-    enter: impl FnOnce(abi::QueryRequest) -> u64,
+    snapshot: impl FnOnce(u64) -> Option<(ipc::win32_gdi::Font, ipc::win32_gdi::FontSpace)>,
+    enter: impl FnOnce(abi::QueryRequest, ipc::win32_gdi::FontSpace) -> u64,
     immediate: impl FnOnce(Request) -> u64) -> Option<u64> {
     let count = argument_count(ordinal)?;
     let failure = query_kind(ordinal).map(abi::failure).unwrap_or(0);
@@ -149,13 +149,14 @@ pub(crate) fn route(ordinal: u64, args: &[u64],
         Ok(other) => return Some(immediate(other)),
         Err(result) => return Some(result),
     };
+    let mut space = ipc::win32_gdi::FontSpace::IDENTITY;
     if request.dc != 0 {
-        let Some(font) = snapshot(request.dc) else { return Some(failure); };
-        request.height = font.height; request.width = font.width;
-        request.weight = font.weight; request.italic = u32::from(font.italic); request.face = font.face;
+        let Some((font, device)) = snapshot(request.dc) else { return Some(failure); };
+        if !crate::nt_wine_font_query_contract::place_font(&mut request, &font, device) { return Some(failure); }
+        space = device;
     }
     if !request.valid() { return Some(failure); }
-    Some(enter(request))
+    Some(enter(request, space))
 }
 
 #[path = "font_family_raw/build.rs"]

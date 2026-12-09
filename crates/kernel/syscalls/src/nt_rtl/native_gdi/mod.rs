@@ -11,5 +11,5 @@ pub(crate) use service::{dispatch, has_font_backend};
 pub(crate) use context::{begin, begin_kernel_text};
 pub(crate) use measure::begin_measure;
 pub(crate) use measure_trace::refused as measure_refused;
-pub(crate) use query::begin_query;
+pub(crate) use query::{begin_query, begin_query_in};
 pub(crate) use face::{realize_face, menu_metrics_for_current, dialog_char_size};

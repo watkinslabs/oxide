@@ -3,7 +3,7 @@ use super::{Prefetch, Request};
 
 /// Route one raw win32u font-family ordinal. # C: O(1) plus canonical owner cost
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
-    super::route(ordinal, args, prefetch, snapshot, crate::nt_native_gdi::begin_query, immediate)
+    super::route(ordinal, args, prefetch, snapshot, crate::nt_native_gdi::begin_query_in, immediate)
 }
 
 fn prefetch(needed: Prefetch) -> Option<u64> {
@@ -14,8 +14,8 @@ fn prefetch(needed: Prefetch) -> Option<u64> {
     }
 }
 
-fn snapshot(dc: u64) -> Option<ipc::win32_gdi::Font> {
-    crate::nt_gdi::text_snapshot_for_current(dc).ok().map(|state| state.font)
+fn snapshot(dc: u64) -> Option<(ipc::win32_gdi::Font, ipc::win32_gdi::FontSpace)> {
+    crate::nt_gdi::font_snapshot_for_current(dc).ok()
 }
 
 fn immediate(request: Request) -> u64 {
