@@ -1,8 +1,8 @@
 /* Focused userspace probe (x86_64 PE) for the elevated installer re-run:
  * the profile a process started under the linked administrator token sees
  * (token user, environment, HKCU shell folders), whether that process may
- * create the per-machine install locations, and whether a version resource
- * rewritten in place reads back.
+ * create the per-machine install locations, whether a version resource
+ * rewritten in place reads back, and how many threads it may create.
  *
  *   msi_profile.exe [unit]       exit status: number of failed steps
  */
@@ -138,6 +138,33 @@ static void shared_view_writes(void)
     DeleteFileA(path);
 }
 
+static DWORD WINAPI quick(void *arg) { return 0; }
+static DWORD WINAPI parked(void *event) { WaitForSingleObject(event, INFINITE); return 0; }
+
+/* Thread creation over a long run: created and reaped one at a time, then
+ * held alive together; the first refusal and its error. */
+static void thread_churn(void)
+{
+    enum { SERIAL = 3000, HELD = 300 };
+    HANDLE held[HELD], event = CreateEventA(NULL, TRUE, FALSE, NULL), thread;
+    unsigned i, alive = 0;
+    DWORD error = 0;
+    for (i = 0; i < SERIAL; i++) {
+        if (!(thread = CreateThread(NULL, 0, quick, NULL, 0, NULL))) { error = GetLastError(); break; }
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+    }
+    printf("msi_profile[%s]: serial threads %u of %u (error %lu)\n", side, i, SERIAL, error);
+    step("serial thread churn", i == SERIAL);
+    for (alive = 0; alive < HELD; alive++)
+        if (!(held[alive] = CreateThread(NULL, 0, parked, event, 0, NULL))) { error = GetLastError(); break; }
+    printf("msi_profile[%s]: held threads %u of %u (error %lu)\n", side, alive, HELD, error);
+    step("held threads", alive == HELD);
+    SetEvent(event);
+    for (i = 0; i < alive; i++) { WaitForSingleObject(held[i], INFINITE); CloseHandle(held[i]); }
+    CloseHandle(event);
+}
+
 /* Rewrite the version resource of a copy of version.dll, then read it back. */
 static void version_rewrite(void)
 {
@@ -221,6 +248,7 @@ int main(int argc, char **argv)
         machine_locations();
         shared_view_writes();
         version_rewrite();
+        thread_churn();
         printf("msi_profile[child]: %d failures\n", failures);
         return failures;
     }
@@ -234,7 +262,7 @@ int main(int argc, char **argv)
             GetExitCodeProcess(pi.hProcess, &code);
             failures += code;
             CloseHandle(linked.LinkedToken);
-        } else { side = "unsplit"; machine_locations(); shared_view_writes(); version_rewrite(); }
+        } else { side = "unsplit"; machine_locations(); shared_view_writes(); version_rewrite(); thread_churn(); }
         CloseHandle(token);
     }
     printf("msi_profile: %d failures\n", failures);

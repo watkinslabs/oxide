@@ -37,6 +37,10 @@ pub const PROGRAM_FILES_X86: &str = concat!(dos_root!(), "/c/Program Files (x86)
 /// Machine trees whose folders Administrators may add to (`31x§2`): the
 /// system folder and both per-machine install folders.
 pub const ADMINISTRATOR_TREES: [&str; 3] = [SYSTEM_ROOT, PROGRAM_FILES, PROGRAM_FILES_X86];
+/// Machine folders Administrators may add to without the grant reaching
+/// below them: the system drive's root (an administrative install's target
+/// folder sits there), whose profile and data trees keep their own owners.
+pub const ADMINISTRATOR_FOLDERS: [&str; 1] = [DOS_DRIVE_C];
 /// Drive `Z:`, linked to the Unix root.
 pub const DOS_DRIVE_Z: &str = concat!(dos_root!(), "/z");
 

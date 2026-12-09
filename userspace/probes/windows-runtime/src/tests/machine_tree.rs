@@ -57,9 +57,10 @@ fn a_missing_tree_grants_nothing_and_a_file_root_is_refused() {
 }
 
 /// An elevated installer creates its product folder below `C:\Program Files`
-/// and `C:\Program Files (x86)` (an elevated per-machine install succeeds in
-/// the installer conformance units): both install trees take the grant the
-/// system folder takes; a profile tree does not.
+/// and `C:\Program Files (x86)`, and an administrative install its target
+/// folder at `C:\` (both succeed elevated in the installer conformance
+/// units): both install trees take the grant the system folder takes, the
+/// drive root takes it for itself alone, and a profile tree does not.
 #[test]
 fn the_install_folders_take_the_administrators_grant_with_the_system_folder() {
     let base = base("machine");
@@ -69,8 +70,9 @@ fn the_install_folders_take_the_administrators_grant_with_the_system_folder() {
     for dir in ["windows", "windows/system32", "Program Files", "Program Files/Common Files", "Program Files (x86)", "users", "users/oxide"] {
         fs::set_permissions(drive.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    assert_eq!(grant_machine(&base, gid()).unwrap(), Granted { dirs: 5 });
-    for dir in ["windows", "windows/system32", "Program Files", "Program Files/Common Files", "Program Files (x86)"] {
+    fs::set_permissions(&drive, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(grant_machine(&base, gid()).unwrap(), Granted { dirs: 6 });
+    for dir in ["", "windows", "windows/system32", "Program Files", "Program Files/Common Files", "Program Files (x86)"] {
         assert_eq!(mode(&drive.join(dir)), 0o3775, "{dir}");
     }
     for dir in ["users", "users/oxide"] { assert_eq!(mode(&drive.join(dir)), 0o755, "{dir} is not a machine tree"); }

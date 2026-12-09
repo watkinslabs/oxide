@@ -97,6 +97,7 @@ has one system drive shared by every account, so the same split applies
 | `C:\windows` | `/windows/c/windows` | root:wheel, 03775 | image staging; machine setup grants |
 | `C:\windows\system32` | `/windows/c/windows/system32` | root:wheel, 03775, real directory | image staging, with a root-owned copy of every runtime module; machine setup refreshes and grants |
 | `C:\windows\inf`, `Fonts`, `globalization\sorting`, `system32\drivers\etc`, `system32\spool\...`, `system32\winmetadata`, NLS tables, module placeholders | below `C:\windows` | root | machine setup (`wine.inf` install) |
+| `C:\` (the folder itself; `users`, `ProgramData` keep their own owners) | `/windows/c` | root:wheel, 03775 | image staging; machine setup grants it alone: an administrative install's target folder sits there |
 | `C:\Program Files`, `C:\Program Files (x86)` and every folder below | `/windows/c/Program Files`, `/windows/c/Program Files (x86)` | root:wheel, 03775 | machine setup (`wine.inf` install), then grants as `C:\windows`: an elevated installer adds its product folder |
 | common shell folders | `/windows/c/...` | root | machine setup |
 | machine configuration directory: install record `.update-timestamp`, machine hive | `/var/lib/oxide/windows` | root, 0755; record 0644 | machine setup |
