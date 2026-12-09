@@ -49,7 +49,7 @@ pub(crate) fn create_popup_window(owner: u64, menu: u32, rect: WindowRect) -> Op
     // The desktop has to learn about the window before anything is drawn into
     // it, the same way it learns about an application's own: a window the
     // compositor never heard of is a menu nobody can see.
-    if crate::nt_window::bridge::publish_create_current(hwnd, WS_POPUP, 0).is_err() {
+    if crate::nt_window::bridge::publish_create_current(hwnd, false).is_err() {
         reject(b"publish", hwnd);
         if let Some(window) = WindowId::from_raw(u32::try_from(hwnd).ok()?) { with_entry(|entry| { let _ = entry.windows.lock().destroy(window); }); }
         return None;

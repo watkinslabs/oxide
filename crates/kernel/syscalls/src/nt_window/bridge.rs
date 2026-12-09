@@ -100,12 +100,6 @@ fn update_snapshot(state: &WindowManager, hwnd: u64) -> Result<Option<Snapshot>,
     snapshot(state, hwnd).map(Some).ok_or(())
 }
 
-/// A window is created hidden: WS_VISIBLE, which is the window's visibility,
-/// stays out of the record until the creation show sets it.
-fn create_snapshot(state: &mut WindowManager, hwnd: u64, style: u32, ex_style: u32) -> Option<Snapshot> {
-    state.set_window_styles(window(hwnd)?, style & !ipc::win32_window::WS_VISIBLE, ex_style).ok()?;
-    snapshot(state, hwnd)
-}
 
 fn reparent_payload(state:&WindowManager,hwnd:u64)->Option<Vec<u8>>{
     let parent=state.get(window(hwnd)?)?.parent.map_or(0,|id|id.raw() as u64);
@@ -120,10 +114,14 @@ impl Snapshot {
     fn wm_state(&self, monitors: &[wire::Monitor]) -> Option<wire::wm_state::WmState> {
         self.top_level.then(|| wire::wm_state::decide(self.style, self.ex_style, self.rect, monitors))
     }
-    fn create_payload(&self, style: u32, exstyle: u32) -> Option<Vec<u8>> {
+    /// The record's styles; the display reads `requested_visible` (the
+    /// creation's WS_VISIBLE, which the record holds only after the creation
+    /// show) as the window's intent to be shown.
+    fn create_payload(&self, requested_visible: bool) -> Option<Vec<u8>> {
         let mut payload = self.rect.encode_window().ok()?.to_vec();
         payload.extend_from_slice(&self.parent.to_le_bytes());
-        payload.extend_from_slice(&style.to_le_bytes()); payload.extend_from_slice(&exstyle.to_le_bytes());
+        let style = self.style | if requested_visible { ipc::win32_window::WS_VISIBLE } else { 0 };
+        payload.extend_from_slice(&style.to_le_bytes()); payload.extend_from_slice(&self.ex_style.to_le_bytes());
         Some(payload)
     }
 }
@@ -239,14 +237,14 @@ mod live {
     use crate::nt_compositor::{self as transport, Completion, TransportError};
     const CONTROL_TIMEOUT_NS: u64 = 5_000_000_000;
 
-    fn current_snapshot(hwnd: u64, style: u32, ex_style: u32) -> Result<(Arc<ThreadGroup>, Snapshot), TransportError> {
+    fn current_snapshot(hwnd: u64) -> Result<(Arc<ThreadGroup>, Snapshot), TransportError> {
         let cur = sched::live::current().ok_or(TransportError::Disconnected)?;
         if !cur.is_nt_personality() { return Err(TransportError::Invalid); }
         let group = Arc::clone(&cur.thread_group);
         let value = {
-            let mut entries = super::super::GUI.lock();
-            let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&group))).ok_or(TransportError::Unknown)?;
-            let value = create_snapshot(&mut entry.windows.lock(), hwnd, style, ex_style).ok_or(TransportError::Unknown)?;
+            let entries = super::super::GUI.lock();
+            let entry = entries.iter().find(|e| e.group.ptr_eq(&Arc::downgrade(&group))).ok_or(TransportError::Unknown)?;
+            let value = snapshot(&entry.windows.lock(), hwnd).ok_or(TransportError::Unknown)?;
             value
         };
         Ok((group, value))
@@ -290,12 +288,12 @@ mod live {
     /// Invoke before WM_NCCREATE/WM_CREATE, outside GUI lock so callbacks can paint.
     /// Backend Create ACK precedes canonical readiness; rejection calls destruction.
     /// # C: O(windows + title) + bounded ACK wait; # Sleeps: yes
-    pub(crate) fn publish_create_current(hwnd: u64, style: u32, exstyle: u32) -> Result<(), TransportError> {
-        let (group, value) = current_snapshot(hwnd, style, exstyle)?;
+    pub(crate) fn publish_create_current(hwnd: u64, requested_visible: bool) -> Result<(), TransportError> {
+        let (group, value) = current_snapshot(hwnd)?;
         if value.ready || !value.displayed { return Ok(()); }
         // The null display driver creates the window and displays nothing: it
         // never becomes presentation-ready, so its later updates publish nothing.
-        let payload = value.create_payload(style, exstyle).ok_or(TransportError::Invalid)?;
+        let payload = value.create_payload(requested_visible).ok_or(TransportError::Invalid)?;
         if shown(send(&group, Opcode::Create, hwnd, payload))? == Shown::NullDriver { return Ok(()); }
         let result = set_ready(&group, hwnd, true)
             .and_then(|()| publish(&group, Opcode::Title, hwnd, value.title.clone()))

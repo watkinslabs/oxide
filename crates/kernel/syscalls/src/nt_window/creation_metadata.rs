@@ -12,11 +12,12 @@ pub(crate) fn window_call_context_current(hwnd: u64) -> Option<(ipc::win32_windo
     Some((record, record.owner_tid == current.tid as u64))
 }
 
-/// Record the creation styles, DPI awareness context, encoding, instance and owner. A window is created
-/// hidden: WS_VISIBLE stays out of the record until the creation show sets it.
-/// # C: O(processes + windows); # Sleeps: usercopy (thread DPI word)
+/// Record the creation styles, DPI awareness context, encoding, instance and owner. `ex_style` is the
+/// creation's fitted one (`fix_ex_style`); the record takes the creation corrections
+/// (`creation_record_styles`), so WS_VISIBLE stays out until the creation show sets it.
+/// The one writer of a new window's styles. # C: O(processes + windows); # Sleeps: usercopy (thread DPI word)
 pub(crate) fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64, ansi: bool) -> Result<(), ()> {
-    let style = style & !ipc::win32_window::styles::WS_VISIBLE;
+    let (style, ex_style) = ipc::win32_window::creation_record_styles(style, ex_style);
     let dpi_context = super::creation_dpi_context_for_current();
     let current = sched::live::current().ok_or(())?;
     let window = valid_window(hwnd).ok_or(())?;

@@ -125,7 +125,7 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     let _ = super::desktop::adopt_for_current(hwnd);
     // The display window exists before WM_NCCREATE: the application can paint
     // from inside either creation message.
-    if let Err(error) = bridge::publish_create_current(hwnd, params.style as u32, params.ex_style) {
+    if let Err(error) = bridge::publish_create_current(hwnd, params.style as u32 & WS_VISIBLE != 0) {
         // A window that cannot be published is a NULL CreateWindowEx, and an
         // application whose main window is NULL exits immediately; the
         // transport reason is the difference between that exit and a silent one.
