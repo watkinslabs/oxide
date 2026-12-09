@@ -1220,6 +1220,7 @@ dependencies = [
  "sched",
  "scmi",
  "sync",
+ "syscall",
  "thermal",
  "timekeeper",
  "vfs",
@@ -1636,6 +1637,7 @@ dependencies = [
  "power",
  "procfs",
  "pstore",
+ "rtc",
  "sched",
  "scsi",
  "security",
@@ -2262,6 +2264,7 @@ dependencies = [
  "network-namespace",
  "nscg",
  "pmm",
+ "rtc",
  "sched",
  "security",
  "slab",
@@ -2402,6 +2405,22 @@ name = "regulator"
 version = "0.1.0"
 dependencies = [
  "sync",
+ "vfs",
+]
+
+[[package]]
+name = "rtc"
+version = "0.1.0"
+dependencies = [
+ "drv",
+ "klog",
+ "kstrtox",
+ "sched",
+ "sync",
+ "syscall",
+ "timekeeper",
+ "timer",
+ "uaccess",
  "vfs",
 ]
 
@@ -2946,6 +2965,7 @@ dependencies = [
  "pmm",
  "power",
  "power-supply",
+ "rtc",
  "sched",
  "security",
  "sync",
@@ -3012,6 +3032,7 @@ dependencies = [
  "hal-aarch64",
  "hal-x86_64",
  "sync",
+ "syscall",
 ]
 
 [[package]]

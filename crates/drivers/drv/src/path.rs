@@ -15,6 +15,7 @@ const MEM_ROOT: &str = "devices/virtual/mem";
 const MISC_ROOT: &str = "devices/virtual/misc";
 const PCI_ROOT: &str = "devices/pci0000:00";
 const PLATFORM_ROOT: &str = "devices/platform";
+const RTC_ROOT: &str = "devices/virtual/rtc";
 const SOUND_ROOT: &str = "devices/virtual/sound";
 const TTY_ROOT: &str = "devices/virtual/tty";
 const VIRTIO_ROOT: &str = "devices/virtio";
@@ -48,6 +49,7 @@ pub fn device_root_canon(bus: &str) -> Option<&'static str> {
         "drm" => DRM_ROOT,
         "mem" => MEM_ROOT,
         "misc" => MISC_ROOT,
+        "rtc" => RTC_ROOT,
         "sound" => SOUND_ROOT,
         "graphics" => GRAPHICS_ROOT,
         "tty" => TTY_ROOT,

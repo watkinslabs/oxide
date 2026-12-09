@@ -176,7 +176,7 @@ fn pl031_uses_root_bus_cells_and_requires_an_enabled_exact_match() {
         .begin("rtc@9020000").prop("reg", &enabled_reg)
         .prop_str("compatible", "arm,primecell\0arm,pl031").end()
         .end().finish();
-    assert_eq!(pl031_rtc(&blob), Some(Pl031Rtc { base_pa: 0x0902_0000, size: 0x1000 }));
+    assert_eq!(pl031_rtc(&blob), Some(Pl031Rtc { base_pa: 0x0902_0000, size: 0x1000, interrupts: None }));
 }
 
 #[test]
@@ -221,4 +221,23 @@ fn bootargs_via_prefix_reads_nothing_from_a_prefix_that_is_not_a_blob() {
     // A mapper that cannot supply the length it was asked for yields nothing
     // rather than parsing a short blob.
     assert_eq!(bootargs_via_prefix(&blob[..8], |_| None), None);
+}
+
+#[test]
+fn pl031_carries_its_gic_interrupt_specifier() {
+    let mut reg = [0u8; 12];
+    reg[..8].copy_from_slice(&0x0901_0000u64.to_be_bytes());
+    reg[8..].copy_from_slice(&0x1000u32.to_be_bytes());
+    let mut irq = [0u8; 12];
+    for (i, cell) in [0u32, 2, 4].iter().enumerate() { irq[i * 4..i * 4 + 4].copy_from_slice(&cell.to_be_bytes()); }
+    let blob = Fdt::new().begin("")
+        .prop_u32("#address-cells", 2).prop_u32("#size-cells", 1)
+        .begin("pl031@9010000").prop_str("compatible", "arm,pl031\0arm,primecell")
+        .prop("reg", &reg).prop("interrupts", &irq).end()
+        .end().finish();
+    let rtc = pl031_rtc(&blob).expect("pl031");
+    assert_eq!(rtc.interrupts, Some([0, 2, 4]));
+    assert_eq!(crate::gic_intid([0, 2, 4]), Some((34, true)), "SPI 2 level-high");
+    assert_eq!(crate::gic_intid([1, 14, 1]), Some((30, false)), "PPI 14 edge");
+    assert_eq!(crate::gic_intid([2, 0, 0]), None);
 }

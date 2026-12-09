@@ -56,3 +56,60 @@ pub fn tm_to_time64(tm: &RtcTime) -> i64 {
     mktime((tm.year + TM_YEAR_BASE) as u32, (tm.mon + 1) as u32, tm.mday as u32,
            tm.hour as u32, tm.min as u32, tm.sec as u32)
 }
+
+/// Seconds between 0000-03-01 and 1970-01-01.
+const SHIFT_DAYS: i64 = 719_468;
+const SECS_PER_DAY: i64 = 86_400;
+/// Days in 400 Gregorian years.
+const DAYS_PER_ERA: u32 = 146_097;
+/// Neri–Schneider year-of-century multiplier.
+const YEAR_MUL: u64 = 2_939_745;
+/// Day-of-year → month/day affine map.
+const MONTH_MUL: u32 = 2_141;
+const MONTH_ADD: u32 = 132_377;
+/// January 1 in the March-based computational year.
+const JAN1_YDAY: u32 = 306;
+/// Days of January and common February before March.
+const JAN_FEB_DAYS: u32 = 31 + 28;
+
+/// Broken-down UTC for Unix seconds `time` (Neri–Schneider calendar).
+/// `yday` is one past the zero-based day of the year and `isdst` is 0, as
+/// the RTC library produces them. # C: O(1)
+pub fn time64_to_tm(time: i64) -> RtcTime {
+    let t = time + SHIFT_DAYS * SECS_PER_DAY;
+    let udays = t.div_euclid(SECS_PER_DAY) as u32;
+    let secs = t.rem_euclid(SECS_PER_DAY) as i32;
+    let wday = ((udays + 3) % 7) as i32;
+    let v = 4 * udays + 3;
+    let century = v / DAYS_PER_ERA;
+    let day_of_century = v % DAYS_PER_ERA / 4;
+    let v = 4 * day_of_century + 3;
+    let prod = YEAR_MUL * u64::from(v);
+    let year_of_century = (prod >> 32) as u32;
+    let day_of_year = (prod as u32) / YEAR_MUL as u32 / 4;
+    let year = 100 * century + year_of_century;
+    let leap = if year_of_century != 0 { year_of_century % 4 == 0 } else { century % 4 == 0 };
+    let v = MONTH_MUL * day_of_year + MONTH_ADD;
+    let month = v >> 16;
+    let day = (v as u16) as u32 / MONTH_MUL;
+    let jan_or_feb = day_of_year >= JAN1_YDAY;
+    let year = year + u32::from(jan_or_feb);
+    let month = if jan_or_feb { month - 12 } else { month };
+    let yday = if jan_or_feb { day_of_year - JAN1_YDAY } else { day_of_year + JAN_FEB_DAYS + u32::from(leap) };
+    let hour = secs / 3600;
+    let min = (secs - hour * 3600) / 60;
+    RtcTime {
+        sec: secs - hour * 3600 - min * 60, min, hour, mday: day as i32 + 1, mon: month as i32,
+        year: year as i32 - TM_YEAR_BASE, wday, yday: yday as i32 + 1, isdst: 0,
+    }
+}
+
+/// Nanoseconds since the epoch, rounded up to whole seconds, as broken-down
+/// time (`rtc_ktime_to_tm`). # C: O(1)
+pub fn ktime_to_tm(ns: i64) -> RtcTime {
+    let secs = ns.div_euclid(1_000_000_000);
+    time64_to_tm(if ns.rem_euclid(1_000_000_000) != 0 { secs + 1 } else { secs })
+}
+
+/// `rtc_tm_to_ktime`: whole seconds of `tm` in nanoseconds. # C: O(1)
+pub fn tm_to_ktime(tm: &RtcTime) -> i64 { tm_to_time64(tm).saturating_mul(1_000_000_000) }

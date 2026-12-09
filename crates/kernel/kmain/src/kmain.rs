@@ -64,6 +64,7 @@ pub use boot_info::{BootInfo, BootMemKind, BootMemRegion};
 // - `early`: boot CPU, allocator, memory, and early subsystem bring-up.
 // - `runtime`: IRQ, console, SMP, and runtime hook installation.
 // - `acpi_sci`: x86 FADT SCI routing into the ACPI event owner.
+// - `rtc_irq`: RTC alarm interrupt routing, then RTC class bring-up.
 // - `rootfs`: PCI, mounts, rootfs, and first-userspace handoff.
 // - `hooks`: shared tick and diagnostics hooks used by the boot path.
 // - `tests`: crate-local layout checks.
@@ -76,6 +77,8 @@ mod kmain {
     pub mod runtime;
     #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
     pub mod acpi_sci;
+    #[cfg(target_os = "oxide-kernel")]
+    pub mod rtc_irq;
     // Joins the device model and the interrupt controllers to the suspend
     // sequence (`32a§5`, `32a§7`).
     #[cfg(target_os = "oxide-kernel")]

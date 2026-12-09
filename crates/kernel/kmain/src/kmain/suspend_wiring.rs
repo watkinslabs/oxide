@@ -11,12 +11,6 @@
 
 use power::suspend::stats::STATS;
 
-#[cfg(target_arch = "x86_64")]
-fn cmos_read_time() -> Option<i64> {
-    let seconds = hal_x86_64::read_rtc_unix_secs();
-    (seconds != 0).then(|| i64::try_from(seconds).ok()).flatten()
-}
-
 /// Probe the platform RTCs and register them with the RTC owner
 /// (`timekeeper::rtc`) before realtime is seeded; `rtc0` then serves hctosys
 /// and system-sleep accounting. ARM probes after FDT retention, EFI runtime
@@ -25,9 +19,6 @@ fn cmos_read_time() -> Option<i64> {
 /// # C: O(struct_block_size + mapped pages + firmware)
 /// # Ctx: early boot CPU
 pub fn init_persistent_clock() {
-    #[cfg(target_arch = "x86_64")]
-    let _ = timekeeper::rtc::register(timekeeper::rtc::RtcDevice { name: "rtc_cmos", read_time: cmos_read_time });
-    #[cfg(target_arch = "aarch64")]
     let _ = firmware::rtc::probe_all();
 }
 

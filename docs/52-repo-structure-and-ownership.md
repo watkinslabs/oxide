@@ -663,6 +663,17 @@ Constraints:
     another filesystem crate, and none depends on `syscalls` — the registry
     depends on them. A mechanism two of them share moves to its own owner
     (`§5` rules 22–23); a sideways dependency is forbidden.
+22. RTC ownership is split by layer, one owner each. `timekeeper::rtc` owns
+    registered clocks (identity, driver operations, feature word, probe order,
+    `rtc0`, hctosys and the persistent-clock reading); it depends only on
+    `sync` and the errno type, so early boot reads it before `vfs` exists.
+    `crates/kernel/rtc` owns the class interface over that registry: class
+    state, the alarm/update timer queue, update and periodic emulation,
+    `/dev/rtcN` operations and the attribute and proc contracts. `sysfs` and
+    `procfs` project it and keep no device list. Drivers (`rtc_cmos`,
+    `rtc-efi`, `rtc-pl031`) live in `crates/kernel/firmware` and report an
+    interrupt through `timekeeper::rtc::update_irq`; kernel init routes their
+    interrupt lines, because `firmware` sits below the IRQ owner.
 
 ## 8
 
@@ -708,6 +719,9 @@ Temporary exceptions are allowed only with:
 
 ## 12
 
+- 2026-12-09: Added `crates/kernel/rtc` (RTC class) over the
+  `timekeeper::rtc` device owner; CMOS clock moved from `hal-x86_64` into
+  `firmware::rtc_cmos`.
 - 2026-09-03: Made scheduler task/entity/runqueue state exclusive to `sched` and
   split cgroup identity/file ownership from scheduler task-group execution state.
 - 2026-08-20: Added canonical firmware-owned ACPI `_PRW` device and shared

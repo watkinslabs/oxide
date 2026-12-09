@@ -64,6 +64,7 @@ pub mod ctl_kexec;
 pub mod kcore;
 pub mod sysrq;
 #[cfg(target_os = "oxide-kernel")] pub mod pressure;
+#[cfg(any(target_os = "oxide-kernel", test))] pub mod driver_rtc;
 #[cfg(any(target_os = "oxide-kernel", test))] pub mod limits_render;
 #[cfg(any(target_os = "oxide-kernel", test))] pub mod keys;
 #[cfg(any(target_os = "oxide-kernel", test))] pub mod sysvipc;

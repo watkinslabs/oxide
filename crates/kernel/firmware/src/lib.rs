@@ -26,6 +26,8 @@ pub mod efi;
 pub mod fdt;
 pub mod psci;
 pub mod rtc;
+#[cfg(target_arch = "x86_64")]
+pub mod rtc_cmos;
 pub mod memreserve;
 pub mod smbios;
 
@@ -195,6 +197,15 @@ pub fn acpi_sci_characteristics(flags: u32) -> (bool, bool) {
     let trigger = (flags >> TRIGGER_SHIFT) & FIELD_MASK;
     let polarity = flags & FIELD_MASK;
     (trigger == 0 || trigger == LEVEL, polarity == 0 || polarity == ACTIVE_LOW)
+}
+/// Decode an ISA interrupt source override: a field left "conforming"
+/// takes the ISA bus default, edge-triggered and active-high. # C: O(1)
+pub fn isa_irq_characteristics(flags: u32) -> (bool, bool) {
+    const FIELD_MASK: u32 = 3;
+    const TRIGGER_SHIFT: u32 = 2;
+    const LEVEL: u32 = 3;
+    const ACTIVE_LOW: u32 = 3;
+    ((flags >> TRIGGER_SHIFT) & FIELD_MASK == LEVEL, flags & FIELD_MASK == ACTIVE_LOW)
 }
 /// True if firmware published an SPCR serial console. # C: O(1)
 pub fn spcr_present() -> bool { SPCR_PRESENT.load(Ordering::Acquire) }

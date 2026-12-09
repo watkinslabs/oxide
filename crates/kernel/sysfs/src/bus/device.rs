@@ -54,7 +54,9 @@ pub(super) fn dev_uevent_env(dev: &drv::Device) -> Vec<String> {
     if dev.bus == "block" {
         env.push(String::from("DEVTYPE=disk"));
     }
-    if dev.bus != "input" {
+    // MODALIAS comes from a bus's uevent callback; a class device (misc,
+    // mem, rtc, tty, ...) has no bus and reports none.
+    if is_nesting_bus(dev.bus) {
         env.push(alloc::format!("MODALIAS={}", modalias(dev)));
     }
     if let Some(drvname) = dev.bound() {

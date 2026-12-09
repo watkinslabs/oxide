@@ -127,3 +127,25 @@ pub fn get_time() -> Option<(EfiTime, EfiTimeCap)> {
     };
     (status == EFI_SUCCESS).then_some((t, cap))
 }
+
+/// `SetTime()`; the firmware status, `None` when the service is unavailable.
+/// # C: O(firmware)
+/// # Ctx: task context; masks IRQs for the call
+pub fn set_time(t: &EfiTime) -> Option<u64> {
+    if !supported(RT_SUPPORTED_SET_TIME) { return None; }
+    let (root, rt) = (RT_ROOT.load(Ordering::Acquire), RT_TABLE_VA.load(Ordering::Acquire));
+    let time = *t;
+    let _serial = RT_LOCK.lock();
+    type SetTimeFn = unsafe extern "C" fn(*const EfiTime) -> u64;
+    // SAFETY: `root` maps every runtime region including the services table at
+    // `rt`; the SetTime slot holds an AAPCS64 entry point valid under it, and
+    // the in-pointer is a live kernel-stack record in TTBR1.
+    let status = unsafe {
+        hal_aarch64::efi_rt::call(root, || {
+            let entry = core::ptr::read_volatile((rt + RT_SET_TIME as u64) as *const u64);
+            let set_time: SetTimeFn = core::mem::transmute(entry);
+            set_time(&time)
+        })
+    };
+    Some(status)
+}

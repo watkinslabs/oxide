@@ -90,6 +90,8 @@ pub fn register_static_files() {
     // never report different boot ids.
     let boot_id = crate::random_uuid::leak_boot_id_line();
 
+    // `/proc/driver/rtc` appears with the hctosys device.
+    rtc::set_proc_publisher(crate::driver_rtc::publish);
     // /proc/self/cgroup resolves the calling task's real cgroup path at read time.
     crate::reg::register("/proc/self/cgroup", make_proc_cgroup(None));
     crate::reg::register("/proc/self/status", make_proc_self_status());

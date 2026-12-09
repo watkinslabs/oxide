@@ -355,6 +355,9 @@ pub(crate) fn init_network_and_pci() {
     // registers none, which is the same answer Linux gives on the same
     // firmware.
     step("firmware::acpi::init_devices", publish_acpi_devices);
+    // RTC alarm interrupt first, so the class publishes each clock with its
+    // final feature set.
+    step("rtc::init", super::rtc_irq::init);
     // The virtual capture device. A machine with no camera on any bus still
     // presents `/dev/video0`, so the whole V4L2 path — negotiation, buffers,
     // controls, events — is real rather than machinery with no caller.

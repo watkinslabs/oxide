@@ -10,3 +10,5 @@ pub fn init_from_fdt() -> bool { false }
 pub fn supported(_mask: u32) -> bool { false }
 /// # C: O(1)
 pub fn get_time() -> Option<(EfiTime, EfiTimeCap)> { None }
+/// # C: O(1)
+pub fn set_time(_t: &EfiTime) -> Option<u64> { None }

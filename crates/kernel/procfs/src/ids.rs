@@ -98,6 +98,8 @@ pub(crate) const CPU_IDLE_ATTR: u64 = 0x3000_2600;
 pub(crate) const PRESSURE_CPU: u64 = 0x3000_1A00;
 pub(crate) const PRESSURE_MEMORY: u64 = 0x3000_1A01;
 pub(crate) const PRESSURE_IO: u64 = 0x3000_1A02;
+/// `/proc/driver/rtc`.
+pub(crate) const DRIVER_RTC: u64 = 0x3000_1A10;
 pub(crate) const PROC_ROOT: u64 = 0x3000_0001;
 /// `/proc/self` magic symlink. # C: O(1)
 pub(crate) const PROC_DEVICE_TREE_LINK: u64 = 0x3000_0090;

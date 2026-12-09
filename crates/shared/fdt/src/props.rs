@@ -26,6 +26,29 @@ pub struct SimpleFramebuffer {
 pub struct Pl031Rtc {
     pub base_pa: u64,
     pub size: u64,
+    /// First three `interrupts` cells (GIC type, number, flags), if present.
+    pub interrupts: Option<[u32; 3]>,
+}
+
+/// GIC interrupt-specifier type cell: shared peripheral interrupt.
+pub const GIC_SPI: u32 = 0;
+/// GIC interrupt-specifier type cell: private peripheral interrupt.
+pub const GIC_PPI: u32 = 1;
+/// First SPI and PPI INTIDs.
+const GIC_SPI_BASE: u32 = 32;
+const GIC_PPI_BASE: u32 = 16;
+/// Specifier flag nibble: level-sensitive high or low.
+const IRQ_TYPE_LEVEL_MASK: u32 = 0xc;
+
+/// GIC INTID and level-sensitivity for a three-cell GIC specifier.
+/// # C: O(1)
+pub fn gic_intid(spec: [u32; 3]) -> Option<(u32, bool)> {
+    let level = spec[2] & IRQ_TYPE_LEVEL_MASK != 0;
+    match spec[0] {
+        GIC_SPI => Some((GIC_SPI_BASE.checked_add(spec[1])?, level)),
+        GIC_PPI => Some((GIC_PPI_BASE.checked_add(spec[1])?, level)),
+        _ => None,
+    }
 }
 
 fn framebuffer_format(name: &[u8]) -> Option<(u8, (u8, u8), (u8, u8), (u8, u8))> {
@@ -63,6 +86,7 @@ pub fn pl031_rtc(bytes: &[u8]) -> Option<Pl031Rtc> {
     let mut compatible = false;
     let mut enabled = true;
     let mut reg = None;
+    let mut interrupts = None;
     let mut found = None;
     walk(bytes, |event| {
         match event {
@@ -71,6 +95,7 @@ pub fn pl031_rtc(bytes: &[u8]) -> Option<Pl031Rtc> {
                 compatible = false;
                 enabled = true;
                 reg = None;
+                interrupts = None;
             }
             Event::Prop { name, data, depth: 0 } => match name {
                 b"#address-cells" => address_cells = read_be_u32(data, 0).unwrap_or(0),
@@ -79,6 +104,8 @@ pub fn pl031_rtc(bytes: &[u8]) -> Option<Pl031Rtc> {
             },
             Event::Prop { name, data, depth } if depth == candidate_depth => match name {
                 b"compatible" => compatible = contains_string(data, b"arm,pl031"),
+                b"interrupts" => interrupts = (|| Some([read_be_u32(data, 0).ok()?,
+                    read_be_u32(data, 4).ok()?, read_be_u32(data, 8).ok()?]))(),
                 b"status" => enabled = matches!(data.split(|byte| *byte == 0).next(), Some(b"okay" | b"ok")),
                 b"reg" => {
                     let offset = address_cells as usize * 4;
@@ -93,7 +120,7 @@ pub fn pl031_rtc(bytes: &[u8]) -> Option<Pl031Rtc> {
                         if base_pa != 0 && size >= core::mem::size_of::<u32>() as u64
                             && base_pa.checked_add(size).is_some()
                         {
-                            found = Some(Pl031Rtc { base_pa, size });
+                            found = Some(Pl031Rtc { base_pa, size, interrupts });
                             return Flow::Stop;
                         }
                     }
