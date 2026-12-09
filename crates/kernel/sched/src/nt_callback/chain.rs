@@ -75,6 +75,13 @@ impl<S: StackTop> Chain<S> {
     /// As `pop`, handing back only the level's stack: a waiting frame that
     /// read the level in place keeps no copy of it. # C: O(1)
     pub fn pop_stack(&mut self) -> Option<S> { self.levels.pop().map(|level| level.stack) }
+    /// Swap the newest level's stack for `stack`, handing back the old one: a
+    /// window-system conversion inside a callback (`31fd§8`). The waiting
+    /// frame lives on the older stack, so `saved_sp` is unaffected.
+    /// `Err(stack)` with no level active. # C: O(1)
+    pub fn replace_newest_stack(&mut self, stack: S) -> Result<S, S> {
+        match self.levels.last_mut() { Some(level) => Ok(core::mem::replace(&mut level.stack, stack)), None => Err(stack) }
+    }
     /// Entry top with every level active: the newest stack, else `base`. # C: O(1)
     pub fn entry_top(&self, base: *mut u8) -> *mut u8 { self.levels.last().map_or(base, |level| level.stack.top()) }
     /// Entry top once the newest level completes: the next-newest stack, else

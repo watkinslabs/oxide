@@ -72,3 +72,15 @@ fn push_builds_level_in_place() {
     assert_eq!((level.stack.0, level.saved_sp, level.reply, level.exception_list), (0x2000, 0, None, 0x77));
     assert!(level.fp.iter().all(|byte| *byte == 0), "FP set starts zeroed");
 }
+
+#[test]
+fn a_conversion_swaps_only_the_newest_level_stack() {
+    let mut chain = Chain::new();
+    let base = BASE as *mut u8;
+    assert_eq!(chain.replace_newest_stack(Fake(0x9000)).err().map(|s| s.0), Some(0x9000), "no level: the base stack is the caller's");
+    chain.push(Fake(0x2000), 0).unwrap();
+    chain.push(Fake(0x3000), 0).unwrap();
+    assert_eq!(chain.replace_newest_stack(Fake(0x7000)).ok().map(|s| s.0), Some(0x3000));
+    assert_eq!(chain.entry_top(base) as usize, 0x7000, "the next entry lands on the replacement");
+    assert_eq!(chain.entry_top_after_return(base) as usize, 0x2000, "the waiting level's stack is untouched");
+}

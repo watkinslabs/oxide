@@ -19,10 +19,10 @@ FROZEN 2026-12-01. Dep: 01,02,06,14,20,21,31b,31d,52,53,54. Synchronous kernel�
 
 | Item | Contract |
 |---|---|
-| Per level | Each active callback owns one guarded kernel stack from the task-stack allocator (`KSTACK_BYTES`), tagged with the owning tid |
+| Per level | Each active callback owns one guarded kernel stack from the task-stack allocator, of the size of the entry stack it is called from (§8), tagged with the owning tid |
 | Entry top | Per-task `entry_top`: the top of the newest stack in the chain (the base stack when the chain is empty). Every publication that today reads `task.kernel_stack` reads `entry_top`: x86 TSS RSP0 and the syscall-entry per-CPU slot; aarch64 EL0 entry SP and the EL1 bad-stack bound |
 | Frame location | The user-register frame (`PtRegs` / `SvcFrame`) of the current entry is derived from `entry_top`; the waiting frame below an older top stays addressable through its chain entry |
-| Depth | At most `NT_CALLBACK_DEPTH = 64` levels; a call past it, or a failed stack allocation, returns `STATUS_STACK_OVERFLOW` without entering user mode |
+| Depth | At most `NT_CALLBACK_DEPTH = 64` levels; a call past it, a failed stack allocation, or a call with under `CALLOUT_RESERVE` stack left (§8) returns `STATUS_STACK_OVERFLOW` without entering user mode |
 | Release | A level's stack is freed after control is back on the older stack; a thread that exits with levels active frees every chain stack with the task, after it is off-CPU |
 
 ## 3 User entry (per arch)
@@ -87,3 +87,17 @@ Kernel-side state carried by the level and restored on return: x86 MXCSR and x87
 | Answer | Callback's `NtCallbackReturn` status; its pointer/length written to `ret_ptr`/`ret_len` |
 | Refusal | Thread not PE-entered or a system thread (`31n§2`) → `STATUS_INVALID_PARAMETER`; `len` > 1 MiB → `STATUS_STACK_OVERFLOW`; unreadable `args` or unwritable outputs → `STATUS_ACCESS_VIOLATION` |
 | Test | Hosted admission test on the ungated decision (positive control: system thread admitted fails it) |
+
+## 8 Window-system kernel stack
+
+| Item | Contract |
+|---|---|
+| Sizes | One allocator, one slot shape (`sched::kstack`): `Thread` = 16 KiB (`THREAD_SIZE`), `Large` = 72 KiB; a slot is one guard page plus a `Large` stack, a stack maps the slot's top pages and every unmapped byte below it is guard |
+| Conversion point | Syscall dispatch entry, before any service decode or entry work: a raw window-table ordinal (`0x1000 \| index`) from an NT task, claimed by the raw-ordinal origin check, entering on a `Thread`-size entry stack |
+| Conversion | Allocate a `Large` stack, charge its growth to the task's kernel-stack memcg (base stack only), copy the entry's user frame to its top, install it where the old entry stack was (base stack, else the newest level's), publish it, restart the entry on it; the old stack is freed by the restarted entry |
+| Failure | Stack or charge unavailable → the syscall returns `STATUS_NO_MEMORY` on the old stack, unconverted |
+| Callback levels | A level's stack has the entry stack's size; a later window service converts a `Thread` level the same way |
+| Callout reserve | `sync::call` admission: not NT → `STATUS_INVALID_PARAMETER`, then under `CALLOUT_RESERVE` (one page) left on the current stack → `STATUS_STACK_OVERFLOW` |
+| Kernel window procedure | A kernel-run (internal-message) procedure with under one page left is not run; the send answers 0 |
+| Arches | Conversion runs on x86-64, the only NT arch; aarch64 entry stacks stay `Thread` |
+| Test | Hosted: conversion decision (window table only, NT only, `Thread` only, claim asked last); callout ordering and reserve; one-page procedure margin; slot geometry and size tag; level-stack swap. Stack-chain gate `nt-nested-send-16`: syscall entry + 16 nested internal-message turns fits `Large` less the procedure margin |

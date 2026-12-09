@@ -18,7 +18,7 @@
 // leaked per-CPU interrupt-stack tops, and the running task's stack — need the
 // kernel, and they are passed in.
 
-use super::{KSTACK_VA_BASE, MAX_STACKS, PAGE, SLOT_BYTES};
+use super::{KSTACK_VA_BASE, MAX_STACKS, SLOT_BYTES, StackSize};
 
 /// Which stack a slot is. The names match what the fault report prints.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -41,13 +41,13 @@ impl StackKind {
     }
 }
 
-/// One slot of the kstack window: an unmapped guard page then the stack.
+/// One slot of the kstack window: unmapped guard bytes, then the stack.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Span {
     pub slot: usize,
-    /// First byte of the guard page.
+    /// First byte of the guard (the slot's base).
     pub guard_lo: u64,
-    /// Lowest addressable stack byte; also one past the guard page.
+    /// Lowest addressable stack byte; also one past the guard.
     pub stack_lo: u64,
     /// One past the highest stack byte.
     pub stack_hi: u64,
@@ -75,18 +75,25 @@ pub fn unused_bytes(stack: &[u8]) -> usize {
     stack.iter().position(|&b| b != 0).unwrap_or(stack.len())
 }
 
-/// The slot containing `va`, or `None` outside the window.
+/// The slot index containing `va`, or `None` outside the window.
 ///
 /// Takes an address, not a one-past-the-end bound: a stack's `top` is the first
-/// byte of the NEXT slot's guard page, so passing it names the wrong slot.
+/// byte of the NEXT slot, so passing it names the wrong slot.
 /// # C: O(1)
-pub const fn span_of(va: u64) -> Option<Span> {
+pub const fn slot_of(va: u64) -> Option<usize> {
     if va < KSTACK_VA_BASE { return None; }
-    let off = va - KSTACK_VA_BASE;
-    let slot = (off / SLOT_BYTES) as usize;
-    if slot >= MAX_STACKS { return None; }
+    let slot = ((va - KSTACK_VA_BASE) / SLOT_BYTES) as usize;
+    if slot >= MAX_STACKS { None } else { Some(slot) }
+}
+
+/// The span of the slot containing `va` for a stack of `size`: the stack
+/// occupies the top of the slot and every unmapped byte below it is guard.
+/// # C: O(1)
+pub const fn span_in(va: u64, size: StackSize) -> Option<Span> {
+    let Some(slot) = slot_of(va) else { return None; };
     let guard_lo = KSTACK_VA_BASE + slot as u64 * SLOT_BYTES;
-    Some(Span { slot, guard_lo, stack_lo: guard_lo + PAGE, stack_hi: guard_lo + SLOT_BYTES })
+    let stack_hi = guard_lo + SLOT_BYTES;
+    Some(Span { slot, guard_lo, stack_lo: stack_hi - size.bytes() as u64, stack_hi })
 }
 
 /// Slot tags, written when a slot is handed out and cleared when it is freed.
@@ -95,6 +102,18 @@ pub const fn span_of(va: u64) -> Option<Span> {
 pub const TAG_NONE: u8 = 0;
 pub const TAG_TASK: u8 = 1;
 pub const TAG_IRQ: u8 = 2;
+/// Size bit of a tag: the slot holds a `Large` stack.
+pub const TAG_LARGE: u8 = 0x80;
+
+/// Tag for a stack of `kind_tag` and `size`. # C: O(1)
+pub const fn tag_of(kind_tag: u8, size: StackSize) -> u8 {
+    match size { StackSize::Thread => kind_tag, StackSize::Large => kind_tag | TAG_LARGE }
+}
+
+/// Size class a tag records; an untagged slot reads as `Thread`. # C: O(1)
+pub const fn size_from_tag(tag: u8) -> StackSize {
+    if tag & TAG_LARGE != 0 { StackSize::Large } else { StackSize::Thread }
+}
 
 /// Name a slot from its tag.
 ///
@@ -104,7 +123,7 @@ pub const TAG_IRQ: u8 = 2;
 /// task stack.
 /// # C: O(1)
 pub const fn kind_from_tag(tag: u8) -> StackKind {
-    match tag { TAG_IRQ => StackKind::Irq, TAG_TASK => StackKind::Task, _ => StackKind::Unowned }
+    match tag & !TAG_LARGE { TAG_IRQ => StackKind::Irq, TAG_TASK => StackKind::Task, _ => StackKind::Unowned }
 }
 
 /// Whether a slot's stack pages may be read. A slot is tagged only after its

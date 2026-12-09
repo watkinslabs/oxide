@@ -4,13 +4,10 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const STATUS_INVALID_SYSTEM_SERVICE: u64 = 0xc000_001c;
-/// Table 1 of the generated syscall id space: `0x1000 | index`.
-const WIN32U_TABLE: u64 = 0x1000;
-const TABLE_MASK: u64 = !0xfff;
 const WORDS: usize = 0x1000 / 64;
 
 /// # C: O(1)
-pub(crate) const fn is_win32u_ordinal(nr: u64) -> bool { nr & TABLE_MASK == WIN32U_TABLE }
+pub(crate) const fn is_win32u_ordinal(nr: u64) -> bool { syscall::nt::ordinals::is_window_ordinal(nr) }
 
 /// The argument index carrying the method code of a multiplexer ordinal. A
 /// multiplexer refused by ordinal alone reports nothing about which of its

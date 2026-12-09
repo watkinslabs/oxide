@@ -128,6 +128,9 @@ pub struct Task {
     /// callback level's stack, else `kernel_stack` (`31fd§2`). Every entry-stack
     /// publication and user-frame lookup reads this, never `kernel_stack`.
     pub entry_top: AtomicPtr<u8>,
+    /// The entry stack a window-system conversion replaced (`31fd§8`), held
+    /// until the task runs on its replacement. Never the running stack.
+    pub retired_stack: Spinlock<Option<crate::kstack::GuardedStack>, TaskListClass>,
 
     /// Per-thread native NT APC records, retained until user APC delivery.
     pub nt_apc_queue: crate::nt_apc::Queue,

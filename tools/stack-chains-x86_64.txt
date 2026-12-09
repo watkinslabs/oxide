@@ -39,3 +39,32 @@ syscalls::nt_user_callback::sync::call
 -> syscalls::nt_user_callback::sync::park
 -> oxide_nt_callback_enter
 end
+
+# KI-2346: the callback owner's own frames below its stack-margin admission
+# (`nt_kstack::CALLOUT_RESERVE`, one page): the level's image and entry frame
+# are built by `prepare`. Measured 2272 B; the budget is the reserve itself.
+chain nt-callout-reserve 4096
+syscalls::nt_user_callback::sync::call
+>> syscalls::nt_user_callback::sync::prepare::<syscalls::nt_user_callback::sync::unix_dispatch::{closure#1}>
+-> *
+end
+
+# KI-2346: window-manager sends nest on one kernel stack. The deepest static
+# syscall entry to a send, then 16 cross-thread internal-message turns (send,
+# wait, run the incoming send, kernel-run procedure, nested send) must fit the
+# large window-system stack less the one-page procedure margin (`31fd§8`):
+# budget 72 KiB - 4 KiB.
+chain nt-nested-send-16 69632
+oxide_syscall_entry
+-> syscalls::nt_dispatch::dispatch_service
+-> syscalls::nt_window::send::live::send_as
+repeat 16
+>> syscalls::nt_window::send::live::send_foreign
+>> syscalls::nt_window::send::live::wait_until
+>> syscalls::nt_window::send::live::pump_current
+>> syscalls::nt_window::send::live::deliver
+>> syscalls::nt_window::winproc::kernel::call_window_proc
+>> syscalls::nt_window::activation::kernel::display_focus_for_current
+>> syscalls::nt_window::send::live::send_as
+endrepeat
+end

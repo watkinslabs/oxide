@@ -242,6 +242,7 @@ impl Task {
             registered_rings: Spinlock::new(None),
             io_uring_work: Spinlock::new(None),
             nt_user_callbacks: Spinlock::new(crate::nt_callback::chain::Chain::new()),
+            retired_stack: Spinlock::new(None),
             entry_top: AtomicPtr::new(core::ptr::null_mut()),
             nt_apc_queue: crate::nt_apc::Queue::new(),
             nt_activation_stack: Spinlock::new(crate::nt_activation::Stack::new()),
@@ -317,22 +318,11 @@ impl Task {
     pub unsafe fn install_stack(&mut self) -> bool {
         self.debug_check_canary("install_stack");
         // C213: guard-paged kernel stack (Linux CONFIG_VMAP_STACK) — an
-        // unmapped guard page below the 16 KiB stack turns an overflow into an
-        // immediate #PF instead of a silent scribble of the adjacent block.
-        // `mut` used only by the canary fill below (debug builds).
-        #[cfg_attr(not(any(feature = "debug-smp", feature = "debug-stack-guard")), allow(unused_mut))]
-        let mut stack = match crate::kstack::alloc() { Some(s) => s, None => return false };
+        // unmapped guard below the stack turns an overflow into an immediate
+        // #PF instead of a silent scribble of the adjacent block.
+        let mut stack = match crate::kstack::alloc(crate::kstack::StackSize::Thread) { Some(s) => s, None => return false };
         let top = stack.top();
-        #[cfg(any(feature = "debug-smp", feature = "debug-stack-guard"))]
-        {
-            let s = stack.as_mut_slice();
-            let guard_len = core::cmp::min(TASK_STACK_GUARD_BYTES, s.len());
-            s[..guard_len].fill(TASK_STACK_GUARD);
-            if s.len() >= TASK_STACK_WATERMARK_OFF + guard_len {
-                s[TASK_STACK_WATERMARK_OFF..TASK_STACK_WATERMARK_OFF + guard_len]
-                    .fill(TASK_STACK_GUARD);
-            }
-        }
+        fill_debug_guard(&mut stack);
         *self.stack.lock() = Some(stack);
         crate::kstack::note_owner(top, self.tid);
         self.kernel_stack.store(top, Ordering::Release);
@@ -361,7 +351,9 @@ impl Task {
         // their waiting frames never resume (`31fd§5`).
         let levels = self.nt_user_callbacks.lock().clear();
         self.entry_top.store(core::ptr::null_mut(), Ordering::Release);
+        let retired = self.retired_stack.lock().take();
         drop(levels);
+        drop(retired);
         drop(released);
     }
 
@@ -398,5 +390,21 @@ impl Task {
         const { assert!(core::mem::size_of::<C>() <= ARCH_CTX_SIZE,
             "Context size exceeds ARCH_CTX_SIZE; bump the constant in `crates/sched`"); }
         self.arch_ctx.get() as *mut C
+    }
+}
+
+/// `debug-stack-guard` / `debug-smp`: fill the canary bands
+/// `debug_check_canary` reads at the low end of a task's stack. Every stack a
+/// task's `stack` slot ever holds is filled here. # C: O(guard bytes)
+#[cfg_attr(not(any(feature = "debug-smp", feature = "debug-stack-guard")), allow(unused_variables))]
+pub(crate) fn fill_debug_guard(stack: &mut crate::kstack::GuardedStack) {
+    #[cfg(any(feature = "debug-smp", feature = "debug-stack-guard"))]
+    {
+        let s = stack.as_mut_slice();
+        let guard_len = core::cmp::min(TASK_STACK_GUARD_BYTES, s.len());
+        s[..guard_len].fill(TASK_STACK_GUARD);
+        if s.len() >= TASK_STACK_WATERMARK_OFF + guard_len {
+            s[TASK_STACK_WATERMARK_OFF..TASK_STACK_WATERMARK_OFF + guard_len].fill(TASK_STACK_GUARD);
+        }
     }
 }

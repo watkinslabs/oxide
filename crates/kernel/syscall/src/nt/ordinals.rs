@@ -24,6 +24,8 @@ pub const TABLE_SLOTS: usize = 0x1000;
 pub const TABLE_COUNT: u32 = 4;
 /// The table the runtime's own services occupy.
 pub const RUNTIME_TABLE: u32 = 0;
+/// The window-system service table, next above the runtime's.
+pub const WINDOW_TABLE: u32 = 1;
 /// Empty slot marker. Slots hold the service selector biased by one so that a
 /// zero-valued selector is still distinguishable from an unfilled slot.
 const EMPTY: u16 = 0;
@@ -37,6 +39,10 @@ pub const ORDINAL_NAMESPACE: u64 = 0x4e54_0001_0000_0000;
 pub const fn tagged_ordinal(entry: u64) -> Option<u32> {
     if entry >> 32 == ORDINAL_NAMESPACE >> 32 { Some(entry as u32) } else { None }
 }
+
+/// Whether a raw syscall word is an ordinal of the window-system table
+/// (`0x1000 | index`, nothing above it). # C: O(1)
+pub const fn is_window_ordinal(entry: u64) -> bool { entry >> 12 == WINDOW_TABLE as u64 }
 
 /// Table a raw ordinal word names. # C: O(1)
 pub const fn table_of(id: u32) -> u32 { (id >> 12) & (TABLE_COUNT - 1) }
