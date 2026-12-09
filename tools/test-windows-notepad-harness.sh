@@ -19,6 +19,7 @@ user32_source="$root/userspace/probes/windows-user32/src/lib.rs"
 loader_tests="$root/crates/kernel/exec/src/tests/pe_loader.rs"
 handover_tests="$root/crates/kernel/exec/src/pe_runtime_loader/tests.rs"
 wrapper_source="$root/tools/xtask/src/rootfs_disks/windows_notepad.rs"
+runtime_source="$root/tools/xtask/src/rootfs_disks/windows_notepad/runtime.rs"
 smoke_source="$root/tools/boot-smoke.sh"
 acceptance_source="$root/tools/windows-notepad-acceptance.py"
 fixture="${OXIDE_WINE_NOTEPAD_FIXTURE:-}"
@@ -77,9 +78,9 @@ if [[ "$fixture_mz" != 4d5a || "$fixture_pe" != 50450000 || "$fixture_machine" !
 fi
 
 require_text "smoke admission" "$makefile" "SMOKE_MARKER='[WINDOWS-PE-START] entry='"
-require_text "desktop bridge staging" "$wrapper_source" 'probe_cargo("x86_64", "windows-compositor")'
-require_text "native side staging" "$wrapper_source" 'stage_file(root_img, &host, winlayout::NT_HOST, "native side", "0100755")?;'
-require_text "image-owned ELF dependency closure" "$wrapper_source" 'verify_elf_dependencies(root_img, &[&host, &compositor, &registryd, &profile_creator, &machine_setup])?;'
+require_text "desktop bridge staging" "$runtime_source" 'let compositor = bin("windows-compositor", "windows-compositor")?;'
+require_text "native side staging" "$runtime_source" '(NT_HOST, &host)'
+require_text "image-owned ELF dependency closure" "$wrapper_source" 'verify_elf_dependencies(root_img, &layout.binaries)?;'
 require_text "raw DC lease release routing" "$wine_window_source" 'if ordinal == WINE_RELEASE_DC { return Some(release_window_dc(args.a0, args.a1)); }'
 require_text "descriptor DC lease release routing" "$wine_window_source" 'WINE_RELEASE_DC => release_window_dc(args[0], args[1]),'
 require_text "DC release BOOL conversion" "$wine_window_owner" 'win_bool(crate::nt_gdi::release_window_dc_for_current(hwnd, dc))'

@@ -61,8 +61,8 @@ class Ext4ValidatorTests(unittest.TestCase):
                 "/usr/local/lib/oxide/windows-release/x86_64-unix", "/usr/local/share",
                 "/usr/local/share/oxide", "/usr/local/share/oxide/windows-release",
                 "/usr/local/share/oxide/windows-release/nls", "/usr/share",
-                "/usr/share/applications", "/etc", "/etc/oxide", "/etc/systemd", "/etc/systemd/user",
-                "/var", "/var/lib", "/var/lib/oxide", "/usr/lib",
+                "/usr/share/applications", "/etc", "/etc/oxide",
+                "/var", "/var/lib", "/var/lib/oxide", "/usr/lib", "/usr/lib/systemd", "/usr/lib/systemd/user",
                 "/usr/lib/wine", "/usr/lib64", "/usr/lib64/wine",
                 "/windows", "/windows/c", "/windows/c/windows",
                 "/usr/local/share/oxide/wine-mono", "/usr/local/share/oxide/wine-mono/wine-mono-11.3.0",
@@ -76,8 +76,8 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.write("/usr/local/lib/oxide/windows-release/wine-profile", b"release\n")
         self.write("/usr/local/lib/oxide/windows-release/wine-build-id", (WINE_TREE / "wine-build-id").read_bytes())
         self.write("/usr/local/lib/oxide/nt-host", b"host")
-        self.write("/etc/systemd/user/oxide-windows-registry.socket", b"socket")
-        self.write("/etc/systemd/user/oxide-windows-registry.service", b"service")
+        self.write("/usr/lib/systemd/user/oxide-windows-registry.socket", b"socket")
+        self.write("/usr/lib/systemd/user/oxide-windows-registry.service", b"service")
         self.write("/usr/local/bin/windows-compositor", b"compositor")
         self.write("/usr/local/bin/registryd", b"registry")
         self.write("/usr/local/lib/oxide/windows/x86_64-windows/notepad.exe",

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::icons::Theme;
-use super::DOS_ROOT;
+const DOS_ROOT: &str = winlayout::DOS_ROOT;
 
 pub(super) const MANIFEST: &str = include_str!("apps.manifest");
 const CACHE_ENV: &str = "OXIDE_WINDOWS_APPS_CACHE";
@@ -232,8 +232,7 @@ fn sha256(path: &Path) -> Option<String> {
 /// Install every cached application and return its desktop entries.
 /// # C: O(archive bytes + debugfs writes)
 pub(super) fn stage(image: &Path, theme: &mut Theme) -> Result<Staged, u8> {
-    let cache = std::env::var_os(CACHE_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CACHE));
-    stage_from(image, MANIFEST, &cache, theme)
+    stage_from(image, MANIFEST, &cache(), theme)
 }
 
 /// Each entry names its program's icon, written into `theme`, when the program carries one.
@@ -275,6 +274,34 @@ pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path, theme: &mut
         eprintln!("xtask rootfs: installed Windows app {} {} ({}) files={} at {}", app.name, app.version, app.license, files.len(), app.install);
     }
     Ok(staged)
+}
+
+/// The host application cache. # C: O(1)
+pub(super) fn cache() -> PathBuf { std::env::var_os(CACHE_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CACHE)) }
+
+/// Top-level files each cached application installing into the system
+/// folder places there: those are its files, not runtime copies.
+/// # C: O(archive bytes)
+pub(super) fn system_folder_modules(manifest: &str, cache: &Path) -> Result<Vec<String>, u8> {
+    let apps = parse(manifest).map_err(|error| { eprintln!("xtask rootfs: Windows apps {error}"); 2u8 })?;
+    let mut owned = Vec::new();
+    for app in apps.iter().filter(|app| drive_path(&app.install).as_deref() == Some(super::system32::SYSTEM32)) {
+        let archive = cache.join(format!("{}-{}", app.id, app.version)).join(&app.archive);
+        if !archive.is_file() { continue; }
+        if sha256(&archive).as_deref() != Some(app.sha256.as_str()) { eprintln!("xtask rootfs: Windows app {} archive {} fails its manifest sha256", app.name, archive.display()); return Err(2); }
+        let host = PathBuf::from(format!("target/smoke/windows-apps-owned/{}", app.id));
+        let _ = fs::remove_dir_all(&host);
+        fs::create_dir_all(&host).map_err(|_| 1u8)?;
+        let extracted = extract_command(&fs::canonicalize(&archive).map_err(|_| 1u8)?, &host).stdout(std::process::Stdio::null()).status();
+        if !matches!(extracted, Ok(status) if status.success()) { eprintln!("xtask rootfs: could not extract {}", archive.display()); return Err(2); }
+        let tree = app.root.as_ref().map_or_else(|| host.clone(), |root| host.join(root));
+        let (_, files) = walk(&tree).map_err(|error| { eprintln!("xtask rootfs: Windows app {} {error}", app.name); 2u8 })?;
+        owned.extend(files.into_iter().filter(|file| !file.contains('/') && !app.omit.contains(file)));
+        let _ = fs::remove_dir_all(&host);
+    }
+    owned.sort();
+    owned.dedup();
+    Ok(owned)
 }
 
 pub(super) fn is_regular(image: &Path, path: &str) -> bool {
