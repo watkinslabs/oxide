@@ -2,34 +2,30 @@
 //! low watermark and reclaims through the canonical LRU/pageout transaction
 //! until the current PMM zone reaches high watermark or no owner can release.
 
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use sched::live::{WaitList, wait_event_worker};
 use sync::{Reclaim, Spinlock};
 
 use crate::shrinker::{shrink_node, SWAP_CLUSTER_MAX};
+use crate::user_as::pageout::{reclaim_one_anon_page_in, ReclaimContext};
 use crate::watermark::watermark_snapshot;
 
 struct Request { pending: bool }
 
 static REQUEST: Spinlock<Request, Reclaim> = Spinlock::new(Request { pending: false });
 static WAIT: WaitList = WaitList::new();
-static DIRECT_RECLAIM: AtomicBool = AtomicBool::new(false);
 const HIBERNATE_AGING_PASSES: usize = 3;
 
-/// Run one direct reclaim transaction without recursive entry from pageout's
-/// own zram/swap allocations. Answers whether the transaction freed a page —
-/// the allocation slowpath reads it to decide whether retrying is still worth
-/// anything, and only after it has stopped answering `true` does the
-/// slowpath select an OOM victim. A recursive entry answers `false`: the outer
-/// transaction owns the progress, and this caller must not treat its own
-/// recursion as progress. # C: O(one LRU transaction + shrinker scan)
+/// Run one direct reclaim pass inside the running task's reclaim context.
+/// Answers whether it freed a page — the allocation slowpath reads it to
+/// decide whether retrying is still worth anything, and only after it has
+/// stopped answering `true` does the slowpath select an OOM victim. A task
+/// already inside reclaim answers `false`: its own allocations must not
+/// recurse, and the outer pass owns the progress. Another task's pass never
+/// blocks this one. # C: O(shrinker scan + one LRU transaction)
 pub(crate) fn direct_reclaim_once() -> bool {
-    if DIRECT_RECLAIM.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() { return false; }
-    let progress = shrink_node(SWAP_CLUSTER_MAX, crate::user_as::pageout::reclaim_one_anon_page,
-        crate::shrinker::shrinker_scan);
-    DIRECT_RECLAIM.store(false, Ordering::Release);
-    progress
+    let Some(context) = ReclaimContext::enter() else { return false; };
+    shrink_node(SWAP_CLUSTER_MAX, crate::shrinker::shrinker_scan, || reclaim_one_anon_page_in(&context))
 }
 
 /// Reclaim up to `target` physical pages before hibernation snapshots buddy
@@ -90,8 +86,8 @@ fn reclaim_to_high() {
         let Some(watermark) = watermark_snapshot(snapshot.free_pages) else { return; };
         if watermark.free_pages >= watermark.zone.high { return; }
         let needed = watermark.zone.high.saturating_sub(watermark.free_pages) as usize;
-        if !shrink_node(needed, crate::user_as::pageout::reclaim_one_anon_page,
-            crate::shrinker::shrinker_scan) { return; }
+        let Some(context) = ReclaimContext::enter() else { return; };
+        if !shrink_node(needed, crate::shrinker::shrinker_scan, || reclaim_one_anon_page_in(&context)) { return; }
     }
 }
 
