@@ -1,7 +1,9 @@
-//! Machine tree authority (`31x§2`). The system folder's Windows descriptor
-//! grants Administrators modify on `C:\windows` and `system32` and full
+//! Machine tree authority (`31x§2`). The system folder's and the per-machine
+//! install folders' Windows descriptors grant Administrators modify on
+//! `C:\windows`, `C:\Program Files` and `C:\Program Files (x86)` and full
 //! control inherited by every folder below, while shipped files keep their
-//! installer-only descriptors. The Unix form: every directory of the tree is
+//! installer-only descriptors; an elevated installer adds its product folder
+//! there. The Unix form: every directory of the tree is
 //! group-owned by the administrators group, group-writable, setgid (entries
 //! created in it inherit the group) and sticky (an administrator removes or
 //! replaces only entries it owns, never the installer's). Files are left as
@@ -21,6 +23,18 @@ pub struct Granted { pub dirs: usize }
 
 /// Mode of a machine-tree directory whose mode was `mode`. # C: O(1)
 pub const fn granted_dir_mode(mode: u32) -> u32 { (mode & 0o7777) | DIR_GRANT }
+
+/// Grant `gid` every administrator tree (`winlayout::ADMINISTRATOR_TREES`)
+/// found below `base` (`/` in production); a tree the install did not create
+/// grants nothing. # C: O(trees)
+pub fn grant_machine(base: &Path, gid: u32) -> io::Result<Granted> {
+    let mut granted = Granted::default();
+    for tree in winlayout::ADMINISTRATOR_TREES {
+        let root = base.join(tree.trim_start_matches('/'));
+        granted.dirs += grant(&root, gid).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", root.display())))?.dirs;
+    }
+    Ok(granted)
+}
 
 /// Grant `gid` the tree at `root`: each directory, `root` included, takes
 /// group `gid` and `granted_dir_mode`. Links are never followed and files are

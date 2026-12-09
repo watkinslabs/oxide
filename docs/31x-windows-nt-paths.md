@@ -86,7 +86,7 @@ account directory name is the account name the start publishes (`31e§5`)
 ## 2 Machine tree
 
 Windows writes `C:\windows` and the machine hive at OS setup; its folders'
-descriptors grant Administrators modify (full control inherited by every
+and the per-machine install folders' descriptors grant Administrators modify (full control inherited by every
 folder below) while shipped files keep installer-only descriptors, so a
 standard account only reads the tree and an administrator adds to it. Oxide
 has one system drive shared by every account, so the same split applies
@@ -97,7 +97,8 @@ has one system drive shared by every account, so the same split applies
 | `C:\windows` | `/windows/c/windows` | root:wheel, 03775 | image staging; machine setup grants |
 | `C:\windows\system32` | `/windows/c/windows/system32` | root:wheel, 03775, real directory | image staging, with a root-owned copy of every runtime module; machine setup refreshes and grants |
 | `C:\windows\inf`, `Fonts`, `globalization\sorting`, `system32\drivers\etc`, `system32\spool\...`, `system32\winmetadata`, NLS tables, module placeholders | below `C:\windows` | root | machine setup (`wine.inf` install) |
-| `C:\Program Files`, `C:\Program Files\Common Files`, common shell folders | `/windows/c/...` | root | machine setup |
+| `C:\Program Files`, `C:\Program Files (x86)` and every folder below | `/windows/c/Program Files`, `/windows/c/Program Files (x86)` | root:wheel, 03775 | machine setup (`wine.inf` install), then grants as `C:\windows`: an elevated installer adds its product folder |
+| common shell folders | `/windows/c/...` | root | machine setup |
 | machine configuration directory: install record `.update-timestamp`, machine hive | `/var/lib/oxide/windows` | root, 0755; record 0644 | machine setup |
 
 - Machine setup: `oxide-windows-setup.service`, `Type=notify`, root, every boot,

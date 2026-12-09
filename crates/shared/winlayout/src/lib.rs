@@ -30,6 +30,13 @@ pub const SYSTEM_ROOT: &str = concat!(dos_root!(), "/c/windows");
 pub const SYSTEM32: &str = concat!(dos_root!(), "/c/windows/system32");
 /// DOS spelling of the system folder, trailing separator included.
 pub const SYSTEM32_DOS_PREFIX: &str = "C:\\windows\\system32\\";
+/// `C:\Program Files` and `C:\Program Files (x86)`, the per-machine install
+/// folders.
+pub const PROGRAM_FILES: &str = concat!(dos_root!(), "/c/Program Files");
+pub const PROGRAM_FILES_X86: &str = concat!(dos_root!(), "/c/Program Files (x86)");
+/// Machine trees whose folders Administrators may add to (`31x§2`): the
+/// system folder and both per-machine install folders.
+pub const ADMINISTRATOR_TREES: [&str; 3] = [SYSTEM_ROOT, PROGRAM_FILES, PROGRAM_FILES_X86];
 /// Drive `Z:`, linked to the Unix root.
 pub const DOS_DRIVE_Z: &str = concat!(dos_root!(), "/z");
 
