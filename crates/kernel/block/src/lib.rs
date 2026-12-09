@@ -8,6 +8,8 @@
 // a host-managed drive; every other driver takes the `None` default.
 // `completion.rs` — shared BlockIo softirq completion-handler registry.
 // `elevator.rs` — I/O-priority dispatch order for requests that had to wait.
+// `request_pool.rs` — per-queue request storage completion retires for reuse
+// instead of releasing it from the BlockIo softirq.
 // `crypto.rs` — inline encryption (Linux blk-crypto): the profile a device
 // advertises, the encryption context a request carries, the keyslots a key is
 // programmed into, and the software fallback that serves a context no device
@@ -54,6 +56,7 @@ pub mod pageio;
 pub mod partitions;
 pub mod queue_limits;
 pub mod registry;
+pub mod request_pool;
 pub mod stats;
 pub mod task_io;
 pub mod types;
@@ -66,6 +69,7 @@ pub use durability::Durability;
 pub use flags::RequestFlags;
 pub use pagecache::{CachedPage, PageCache};
 pub use queue_limits::{QueueFeatures, QueueLimits, LINUX_SECTOR_BYTES, MAX_DISCARD_SECTORS};
+pub use request_pool::RequestPool;
 pub use registry::{Disk, Partition, ScsiDiskName, register, unregister, by_name, by_index, partition_by_dev, partition_by_label, partition_by_name, partition_by_uuid, partition_by_uuid_offset, rescan_partitions, reserve_scsi_disk_name, snapshot, start_deferred_partition_scans};
 pub use zoned::{Zone, ZoneCond, ZoneMgmtOp, ZoneReport, ZoneType};
 pub use types::{BlockError, BlockOp, InodeId, KResult, PageFlags, PAGE_BYTES};

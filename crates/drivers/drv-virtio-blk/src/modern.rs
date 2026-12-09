@@ -36,7 +36,17 @@ pub use state::wake_completions;
 #[cfg(test)]
 pub(crate) use state::{note_completion_interrupt_for_tests, sleep_admitted};
 use state::*;
+mod layout;
+use layout::*;
+#[cfg(feature = "debug-boot")]
+mod diag;
+#[cfg(feature = "debug-boot")]
+use diag::*;
 
+mod bounce;
+use bounce::Bounce;
+#[cfg(test)]
+pub(crate) use bounce::pool_cap;
 mod drain;
 mod engine;
 mod post;

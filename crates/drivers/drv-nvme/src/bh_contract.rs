@@ -48,6 +48,20 @@ mod tests {
         }
     }
 
+    /// Completion retires command DMA to the queue's `block::RequestPool`;
+    /// releasing it there takes the global PMM lock from the softirq
+    /// (KI-2269).
+    #[test]
+    fn completion_retires_command_dma_to_the_queue_pool() {
+        let request = SOURCES[0].1;
+        let deliver = request.split("fn deliver_completed").nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next()).expect("completion body");
+        assert!(deliver.contains("dma_pool.put(dma, depth)"), "completion retires to the queue");
+        assert!(!deliver.contains("drop(pending.dma"), "completion must not release command DMA");
+        let fail = request.split("fn fail_owned_requests").nth(1).expect("teardown body");
+        assert!(fail.contains("dma_pool.take_all()"), "teardown releases the retained DMA");
+    }
+
     /// ...and the bottom-half form is actually present, so the check above
     /// cannot pass merely because a file stopped locking anything.
     #[test]

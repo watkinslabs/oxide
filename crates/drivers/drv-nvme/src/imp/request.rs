@@ -7,10 +7,15 @@ pub(super) struct Requests {
     pending: Vec<PendingRequest>,
     deferred: Vec<DeferredRequest>,
     dispatching: bool,
+    /// Command DMA retired by completed commands, reused by the next command
+    /// instead of being released from the completion softirq.
+    dma_pool: block::RequestPool<crate::queue::IoDma>,
 }
 
 impl Requests {
-    pub(super) const fn new() -> Self { Self { pending: Vec::new(), deferred: Vec::new(), dispatching: false } }
+    pub(super) const fn new() -> Self {
+        Self { pending: Vec::new(), deferred: Vec::new(), dispatching: false, dma_pool: block::RequestPool::new() }
+    }
 
     fn has_expired_pending(&self, now_ns: u64) -> bool {
         self.pending.iter().any(|request| crate::lifecycle::async_deadline_expired(now_ns, request.deadline_ns))
@@ -125,7 +130,8 @@ impl NvmeBlk {
         if self.unavailable() { return Err((request, completion, BlockError::Eio)); }
         let (bdf, dma_mask) = { let ctrl = self.ctrl.lock_bh::<crate::imp::NvmeBh>(); (ctrl.bdf(), ctrl.dma_mask()) };
         let mut dma = if plan.count == 0 { None } else {
-            match crate::queue::IoDma::allocate(bdf, dma_mask) {
+            let reused = self.requests.lock_bh::<crate::imp::NvmeBh>().dma_pool.take();
+            match reused.or_else(|| crate::queue::IoDma::allocate(bdf, dma_mask)) {
                 Some(dma) => Some(dma),
                 None => return Err((request, completion, BlockError::Enomem)),
             }
@@ -146,6 +152,12 @@ impl NvmeBlk {
                 request, completion, write: plan.write, lba: plan.lba, count: plan.count, len: plan.len,
                 queued_ns: wait::now_ns(),
             });
+            // Not posted: the queue keeps it. Anything over depth is
+            // released after both locks are dropped.
+            let over = dma.take().and_then(|unposted| requests.dma_pool.put(unposted, ctrl.io_capacity()));
+            drop(requests);
+            drop(ctrl);
+            drop(over);
             return Ok(());
         }
         let Some(cid) = (0..ctrl.io_capacity() as u16)
@@ -235,7 +247,9 @@ impl NvmeBlk {
         }
     }
 
-    fn take_completed(&self) -> Result<Option<(PendingRequest, u16)>, ()> {
+    /// The retired command, its status, and the queue depth its DMA is
+    /// retained against.
+    fn take_completed(&self) -> Result<Option<(PendingRequest, u16, usize)>, ()> {
         let mut ctrl = self.ctrl.lock_bh::<crate::imp::NvmeBh>();
         if self.unavailable() { return Ok(None); }
         let Some(cqe) = ctrl.reap_io() else { return Ok(None); };
@@ -243,10 +257,10 @@ impl NvmeBlk {
         self.irq.configure_cq(cq_pa, cq_head, cq_phase);
         let mut requests = self.requests.lock_bh::<crate::imp::NvmeBh>();
         let Some(index) = requests.pending.iter().position(|request| request.cid == cqe.cid) else { return Err(()); };
-        Ok(Some((requests.pending.remove(index), cqe.status)))
+        Ok(Some((requests.pending.remove(index), cqe.status, ctrl.io_capacity())))
     }
 
-    fn deliver_completed(&self, mut pending: PendingRequest, status: u16) {
+    fn deliver_completed(&self, mut pending: PendingRequest, status: u16, depth: usize) {
         let result = if status != 0 || self.unavailable() {
             Err(BlockError::Eio)
         } else if !pending.write && pending.len != 0 {
@@ -261,15 +275,24 @@ impl NvmeBlk {
         } else {
             Ok(())
         };
-        drop(pending.dma.take());
+        // The CQE retired the command, so the controller is done with its
+        // DMA: retire it to the queue. Only a full pool releases, after the
+        // queue lock is dropped.
+        if let Some(dma) = pending.dma.take() {
+            let over = self.requests.lock_bh::<crate::imp::NvmeBh>().dma_pool.put(dma, depth);
+            drop(over);
+        }
         (pending.completion)(pending.request, result);
     }
 
     pub(super) fn fail_owned_requests(&self) {
-        let (pending, deferred) = {
+        let (pending, deferred, retained) = {
             let mut requests = self.requests.lock_bh::<crate::imp::NvmeBh>();
-            (core::mem::take(&mut requests.pending), core::mem::take(&mut requests.deferred))
+            (core::mem::take(&mut requests.pending), core::mem::take(&mut requests.deferred),
+             requests.dma_pool.take_all())
         };
+        // Retained command DMA belongs to no command; release it with the queue.
+        drop(retained);
         for pending in pending { (pending.completion)(pending.request, Err(BlockError::Eio)); }
         for deferred in deferred { (deferred.completion)(deferred.request, Err(BlockError::Eio)); }
     }
@@ -313,8 +336,8 @@ impl NvmeBlk {
     fn drain_completions(&self) {
         loop {
             match self.take_completed() {
-                Ok(Some((pending, status))) => {
-                    self.deliver_completed(pending, status);
+                Ok(Some((pending, status, depth))) => {
+                    self.deliver_completed(pending, status, depth);
                     self.start_deferred_requests();
                 }
                 Ok(None) => return,
