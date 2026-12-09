@@ -30,5 +30,7 @@ fn a_full_face_name_is_written_terminated_and_read_without_terminator() {
 fn every_callback_record_keeps_a_distinct_size_after_the_face_is_appended() {
     let sizes = [core::mem::size_of::<TextRequest>(), core::mem::size_of::<MeasureRequest>(), core::mem::size_of::<QueryRequest>()];
     assert!(sizes[0] != sizes[1] && sizes[1] != sizes[2] && sizes[0] != sizes[2], "{sizes:?}");
-    assert_eq!(core::mem::size_of::<LogicalFace>(), FACE_NAME_UNITS * 2 + 6);
+    assert_eq!(core::mem::size_of::<LogicalFace>(), FACE_NAME_UNITS * 2 + 8);
+    // No implicit padding: each record is the sum of its fields, so a byte copy covers only initialized bytes.
+    assert_eq!(sizes, [192, 168, 176]);
 }

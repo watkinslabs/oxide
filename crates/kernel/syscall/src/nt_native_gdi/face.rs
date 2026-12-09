@@ -23,12 +23,15 @@ pub struct LogicalFace {
     pub name: [u16; FACE_NAME_UNITS],
     pub charset: u8, pub out_precision: u8, pub quality: u8, pub pitch_and_family: u8,
     pub underline: u8, pub strike_out: u8,
+    /// Explicit tail padding: every record carrying the face stays free of
+    /// implicit padding, so its bytes copy whole. Zero.
+    pub reserved: [u8; 2],
 }
 
 impl LogicalFace {
     /// A request naming no face: zero charset, default pitch and family.
     pub const NONE: Self = Self { name: [0; FACE_NAME_UNITS], charset: 0, out_precision: 0, quality: 0,
-        pitch_and_family: 0, underline: 0, strike_out: 0 };
+        pitch_and_family: 0, underline: 0, strike_out: 0, reserved: [0; 2] };
 
     /// Face name units before the first terminator. # C: O(FACE_NAME_UNITS)
     pub fn face_name(&self) -> &[u16] {

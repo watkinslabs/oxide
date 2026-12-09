@@ -56,7 +56,7 @@ fn utf16_fit_and_copyout_prefix_are_bounded_and_validated() {
 
 #[test]
 fn measurement_empty_text_and_malformed_requests_fail_before_outputs() {
-    assert_eq!(std::mem::size_of::<abi::MeasureRequest>(), 168, "96 bytes of request, then the 70-byte logical face, padded");
+    assert_eq!(std::mem::size_of::<abi::MeasureRequest>(), 168, "96 bytes of request, then the 72-byte logical face");
     assert_eq!(std::mem::size_of::<abi::MeasureOutput>(), 88);
     let valid = request(0);
     for bad in [abi::MeasureRequest { count: abi::MAX_UNITS + 1, ..valid },

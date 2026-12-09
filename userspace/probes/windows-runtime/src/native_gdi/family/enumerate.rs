@@ -37,6 +37,10 @@ fn signature(face: &Face) -> [u32; 6] { face.meta.fs }
 /// size, the cell height and the average width the record reports.
 /// # C: O(font)
 fn enum_metrics(face: &Face) -> Option<([u8; 60], i32, i32, i32)> {
+    *face.cache.enum_metrics.get_or_init(|| compute_enum_metrics(face))
+}
+
+fn compute_enum_metrics(face: &Face) -> Option<([u8; 60], i32, i32, i32)> {
     let identity = Identity { pitch_and_family: face.meta.pitch_and_family, ..Identity::default() };
     match &face.meta.bitmap {
         Some(bitmap) => {
@@ -49,7 +53,7 @@ fn enum_metrics(face: &Face) -> Option<([u8; 60], i32, i32, i32)> {
         None => {
             let em = word(table(&face.bytes, b"head")?, 18)? as i32;
             if em <= 0 { return None; }
-            let tm = RasterFont::from_bytes(&face.bytes, em as f32).ok()?.with_identity(identity).text_metrics_w(face.weight, u32::from(face.italic)).ok()?;
+            let tm = RasterFont::from_outline(&face.outline()?, em as f32).ok()?.with_identity(identity).text_metrics_w(face.weight, u32::from(face.italic)).ok()?;
             let average = word(table(&face.bytes, b"OS/2")?, 2)? as i16 as i32;
             Some((tm, em, read(&tm, 0)?, average))
         }

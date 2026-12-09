@@ -6,7 +6,7 @@ mod raster;
 pub mod fnt;
 pub use client::{Gdi, GdiError, Font, Rect, TextExtent, TextMetrics};
 pub use damage::{DamageError, DamageRegion};
-pub use raster::{RasterError, RasterFont, RasterSurface, FontMeasurement, GlyphRaster, TextOutputError, ETO_CLIPPED, ETO_OPAQUE, BitmapScale, CodePage, Identity};
+pub use raster::{RasterError, RasterFont, RasterSurface, FontMeasurement, GlyphRaster, TextOutputError, ETO_CLIPPED, ETO_OPAQUE, BitmapScale, CodePage, Identity, OutlineFace};
 
 #[cfg(test)]
 mod tests {

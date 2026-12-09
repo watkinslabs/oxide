@@ -11,7 +11,7 @@ fn request() -> abi::TextRequest {
 
 #[test]
 fn callback_abi_bounds_precede_any_pointer_dereference() {
-    assert_eq!(std::mem::size_of::<abi::TextRequest>(), 192, "120 bytes of request, then the 70-byte logical face, padded");
+    assert_eq!(std::mem::size_of::<abi::TextRequest>(), 192, "120 bytes of request, then the 72-byte logical face");
     assert_eq!(std::mem::offset_of!(abi::TextRequest, text), 32);
     assert_eq!(std::mem::offset_of!(abi::TextRequest, advances), 40);
     assert_eq!(std::mem::offset_of!(abi::TextRequest, rect), 48);

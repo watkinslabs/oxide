@@ -1,5 +1,5 @@
 use fontdue::{Font as TrueTypeFont, FontSettings};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use crate::{Gdi, GdiError, Rect};
 use crate::fnt::BitmapFace;
 #[path = "raster_measure.rs"]
@@ -37,7 +37,20 @@ pub enum TextOutputError { Raster(RasterError), Gdi(GdiError) }
 
 /// One realized face: an outline face at an em size, or a bitmap face at an
 /// integer scale, with the identity the selection gave it.
-pub struct RasterFont { kind: Kind, identity: Identity }
+pub struct RasterFont { kind: Kind, identity: Identity, metrics: OnceLock<(i32, u32, [u8; 60])> }
+
+/// A parsed outline face, shared by every realization of it at any size:
+/// a face's outlines are parsed once, not once per size.
+#[derive(Clone)]
+pub struct OutlineFace(Arc<TrueTypeFont>);
+
+impl OutlineFace {
+    /// Parse face `index` of an outline file (0 for a single-face file). # C: O(font_size)
+    pub fn parse(bytes: &[u8], index: u32) -> Result<Self, RasterError> {
+        let settings = FontSettings { collection_index: index, ..FontSettings::default() };
+        TrueTypeFont::from_bytes(bytes, settings).map(|font| Self(Arc::new(font))).map_err(|_| RasterError::InvalidFont)
+    }
+}
 
 enum Kind { Outline(Outline), Bitmap(BitmapRealization) }
 
@@ -47,7 +60,7 @@ enum Kind { Outline(Outline), Bitmap(BitmapRealization) }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Identity { pub charset: u8, pub pitch_and_family: u8, pub underline: bool, pub strike_out: bool }
 
-struct Outline { font: TrueTypeFont, size: f32, width_scale: f32 }
+struct Outline { font: Arc<TrueTypeFont>, size: f32, width_scale: f32 }
 
 pub struct RasterSurface { pub width: u32, pub height: u32, pub pixels: Vec<u32> }
 
@@ -63,26 +76,36 @@ impl RasterFont {
         if !size.is_finite() || size <= 0.0 { return Err(RasterError::InvalidSize); }
         let settings = FontSettings { scale: size, collection_index: index, ..FontSettings::default() };
         let font = TrueTypeFont::from_bytes(bytes, settings).map_err(|_| RasterError::InvalidFont)?;
-        Ok(Self { kind: Kind::Outline(Outline { font, size, width_scale: 1.0 }), identity: Identity::default() })
+        Ok(Self::outline(Arc::new(font), size))
+    }
+
+    /// An already parsed outline face realized at an em size. # C: O(1)
+    pub fn from_outline(face: &OutlineFace, size: f32) -> Result<Self, RasterError> {
+        if !size.is_finite() || size <= 0.0 { return Err(RasterError::InvalidSize); }
+        Ok(Self::outline(Arc::clone(&face.0), size))
+    }
+
+    fn outline(font: Arc<TrueTypeFont>, size: f32) -> Self {
+        Self { kind: Kind::Outline(Outline { font, size, width_scale: 1.0 }), identity: Identity::default(), metrics: OnceLock::new() }
     }
 
     /// A bitmap face realized at its integer scale. # C: O(1)
     pub fn from_bitmap(face: Arc<BitmapFace>, scale: BitmapScale, codepage: Arc<CodePage>) -> Self {
         let identity = Identity { charset: face.header.charset, pitch_and_family: face.header.pitch_and_family, ..Identity::default() };
-        Self { kind: Kind::Bitmap(BitmapRealization::new(face, scale, codepage)), identity }
+        Self { kind: Kind::Bitmap(BitmapRealization::new(face, scale, codepage)), identity, metrics: OnceLock::new() }
     }
 
     /// Apply logical average width to glyph geometry and natural advances, not caller lpDx.
     pub fn with_logical_width(self, width: i32) -> Result<Self, RasterError> {
         let width = width.checked_abs().ok_or(RasterError::InvalidSize)?;
         if width > syscall::nt_native_gdi::MAX_WIDTH { return Err(RasterError::InvalidSize); }
-        let Self { kind, identity } = self;
+        let Self { kind, identity, .. } = self;
         let kind = match kind { Kind::Outline(outline) => Kind::Outline(outline.with_logical_width(width)?), bitmap => bitmap };
-        Ok(Self { kind, identity })
+        Ok(Self { kind, identity, metrics: OnceLock::new() })
     }
 
     /// Give the realization the identity its selection decided. # C: O(1)
-    pub fn with_identity(mut self, identity: Identity) -> Self { self.identity = identity; self }
+    pub fn with_identity(mut self, identity: Identity) -> Self { self.identity = identity; self.metrics = OnceLock::new(); self }
 
     /// The identity this realization reports. # C: O(1)
     pub fn identity(&self) -> Identity { self.identity }
@@ -90,8 +113,16 @@ impl RasterFont {
     /// Whether this realization is a scalable outline face. # C: O(1)
     pub fn scalable(&self) -> bool { matches!(self.kind, Kind::Outline(_)) }
 
-    /// Serialize the complete TEXTMETRICW record of this realization. # C: O(glyphs)
+    /// Serialize the complete TEXTMETRICW record of this realization,
+    /// computed once per weight and slant asked. # C: O(glyphs) first, O(1) after
     pub fn text_metrics_w(&self, weight: i32, italic: u32) -> Result<[u8; 60], RasterError> {
+        if let Some((w, i, bytes)) = self.metrics.get() { if (*w, *i) == (weight, italic) { return Ok(*bytes); } }
+        let bytes = self.compute_text_metrics(weight, italic)?;
+        let _ = self.metrics.set((weight, italic, bytes));
+        Ok(bytes)
+    }
+
+    fn compute_text_metrics(&self, weight: i32, italic: u32) -> Result<[u8; 60], RasterError> {
         let mut bytes = match &self.kind { Kind::Outline(o) => o.text_metrics_w(weight, italic)?, Kind::Bitmap(b) => b.text_metrics_w() };
         let set = |on: bool| if on { TM_ATTRIBUTE_SET } else { 0 };
         bytes[TM_UNDERLINED] = set(self.identity.underline);

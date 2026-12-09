@@ -102,3 +102,27 @@ fn a_transform_this_realization_cannot_apply_is_refused() {
     // Metrics are still answered, as the reference answers them from the cache.
     assert_eq!(outline(GGO_METRICS, 'W' as u32, 0, 0, doubled).map(|(result, _)| result), Some(1));
 }
+
+/// A bitmap face answers glyph metrics and its monochrome cell from the same
+/// cells it draws with; it has no outline to answer in polygon forms.
+#[test]
+fn a_bitmap_face_answers_metrics_and_bitmaps_but_no_polygons() {
+    use std::sync::Arc;
+    let widths: Vec<u16> = (32u8..=126).map(|_| 7).collect();
+    let record = crate::native_gdi::test_fonts::fnt("System", 16, 13, 3, 700, 0, 32, &widths);
+    let face = Arc::new(windows_gdi::fnt::BitmapFace::parse(&record).unwrap());
+    let font = windows_gdi::RasterFont::from_bitmap(face, windows_gdi::BitmapScale { scale_y: 1, scale_x: 1.0, fake_bold: false },
+        Arc::new(windows_gdi::CodePage::identity(1252)));
+    let ask = |format: u32, capacity: u32, output: u64| {
+        let mut request = abi::QueryRequest { first: u32::from(b'A'), flags: format, count: abi::MAT2_WORDS, input: 1,
+            aux: 0x30000, capacity, output, ..request(abi::QUERY_GLYPH_OUTLINE) };
+        request.aux_bytes = abi::aux_prefix(&request);
+        super::super::glyph::execute(&font, &[], &request, &IDENTITY)
+    };
+    let (result, metrics) = ask(GGO_METRICS, 0, 0).expect("bitmap metrics");
+    assert_eq!((result, dword(&metrics, 0), dword(&metrics, 4), dword(&metrics, 12) as i32, short(&metrics, 16)), (1, 7, 16, 13, 7));
+    let (needed, _) = ask(GGO_BITMAP, 0, 0).expect("bitmap size");
+    assert_eq!(needed, 4 * 16, "one 32-bit-aligned row per cell row");
+    assert!(ask(GGO_NATIVE, 0, 0).is_none());
+}
+

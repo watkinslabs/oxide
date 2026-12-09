@@ -36,6 +36,23 @@ pub(super) struct Face {
     /// the vertical copy of a double-byte face.
     pub family: Vec<u16>,
     pub vertical: bool,
+    /// What is derived from the face once and kept: its parsed outlines and
+    /// its enumeration record, as the reference keeps a face's enum data.
+    pub cache: Arc<FaceCache>,
+}
+
+/// Derived once per face, shared by its vertical copy.
+#[derive(Default)]
+pub(super) struct FaceCache {
+    pub outline: std::sync::OnceLock<Option<windows_gdi::OutlineFace>>,
+    pub enum_metrics: std::sync::OnceLock<Option<([u8; 60], i32, i32, i32)>>,
+}
+
+impl Face {
+    /// The face's outlines, parsed on first use. # C: O(font) first, O(1) after
+    pub fn outline(&self) -> Option<windows_gdi::OutlineFace> {
+        self.cache.outline.get_or_init(|| windows_gdi::OutlineFace::parse(&self.bytes, 0).ok()).clone()
+    }
 }
 
 impl Face {
@@ -131,12 +148,13 @@ impl FontList {
         let mut added = 0;
         for meta in metas {
             let meta = Arc::new(meta);
+            let cache = Arc::new(FaceCache::default());
             let vertical = meta.csb0() & FS_DBCS_MASK != 0;
             for copy in [false, true] {
                 if copy && !vertical { continue; }
                 let family = if copy { [&[VERTICAL][..], &meta.family].concat() } else { meta.family.clone() };
                 let face = Face { handle: 0, bytes: Arc::clone(&bytes), path: path.to_vec(), writetime, weight: meta.weight,
-                    italic: meta.italic(), refs: 1, memory, meta: Arc::clone(&meta), family, vertical: copy };
+                    italic: meta.italic(), refs: 1, memory, meta: Arc::clone(&meta), family, vertical: copy, cache: Arc::clone(&cache) };
                 self.insert(face);
                 added += 1;
             }

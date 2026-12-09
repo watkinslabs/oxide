@@ -93,7 +93,7 @@ fn outline_full_record_real_names_and_short_prefix() {
 
 #[test]
 fn query_wire_and_copyout_bounds_reject_untrusted_lengths_before_writes() {
-    assert_eq!(std::mem::size_of::<abi::QueryRequest>(), 176, "104 bytes of request, then the 70-byte logical face, padded");
+    assert_eq!(std::mem::size_of::<abi::QueryRequest>(), 176, "104 bytes of request, then the 72-byte logical face");
     assert_eq!(std::mem::size_of::<abi::QueryOutput>(), 24);
     assert_eq!(std::mem::offset_of!(abi::QueryRequest, input), 48);
     let req = request(abi::QUERY_CHARSET);

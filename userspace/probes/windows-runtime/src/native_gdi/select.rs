@@ -48,7 +48,7 @@ fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
         None => {
             let size = super::native::font_height::pixel_size(&face.bytes, key.height)?;
             let identity = Identity { charset: choice.charset, pitch_and_family: face.meta.pitch_and_family, underline, strike_out };
-            RasterFont::from_bytes(&face.bytes, size).ok()?.with_logical_width(key.width).ok()?.with_identity(identity)
+            RasterFont::from_outline(&face.outline()?, size).ok()?.with_logical_width(key.width).ok()?.with_identity(identity)
         }
         Some(bitmap) => {
             let header = &bitmap.header;
