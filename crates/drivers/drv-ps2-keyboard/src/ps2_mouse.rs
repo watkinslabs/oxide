@@ -8,10 +8,11 @@ pub(crate) struct Packet {
     pub(crate) left: bool,
     pub(crate) right: bool,
     pub(crate) middle: bool,
-    pub(crate) wheel: i8,
-    pub(crate) hwheel: i8,
-    pub(crate) side: bool,
-    pub(crate) extra: bool,
+    pub(crate) wheel: i16,
+    pub(crate) hwheel: i16,
+    /// `None`: this packet carries no side/extra state; the last one stands.
+    pub(crate) side: Option<bool>,
+    pub(crate) extra: Option<bool>,
 }
 
 /// Negotiated PS/2 packet layout. The device-ID reply, not a controller or
@@ -23,56 +24,89 @@ pub(crate) enum PacketMode {
     Explorer,
 }
 
+/// evdev `id.vendor` of every generic-protocol PS/2 mouse.
+pub(crate) const PSMOUSE_VENDOR: u16 = 0x0002;
+/// evdev `phys` of the device on the i8042 auxiliary port.
+pub(crate) const AUX_PHYS: &[u8] = b"isa0060/serio1/input0";
+
 impl PacketMode {
     pub(crate) const fn packet_len(self) -> u8 {
         match self { Self::Bare => 3, Self::Wheel | Self::Explorer => 4 }
     }
+
+    /// evdev name: `<protocol> <vendor> <model>`. # C: O(1)
+    pub(crate) const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Bare => b"PS/2 Generic Mouse",
+            Self::Wheel => b"ImPS/2 Generic Wheel Mouse",
+            Self::Explorer => b"ImExPS/2 Generic Explorer Mouse",
+        }
+    }
+
+    /// evdev `id.product`: the protocol's number in the PS/2 mouse protocol table. # C: O(1)
+    pub(crate) const fn product(self) -> u16 {
+        match self { Self::Bare => 1, Self::Wheel => 5, Self::Explorer => 6 }
+    }
 }
 
+const FLAG_LEFT: u8 = 0x01;
+const FLAG_RIGHT: u8 = 0x02;
+const FLAG_MIDDLE: u8 = 0x04;
+/// Always-one bit of the first packet byte; the assembler's framing anchor.
+const FLAG_SYNC: u8 = 0x08;
+const FLAG_X_SIGN: u8 = 0x10;
+const FLAG_Y_SIGN: u8 = 0x20;
+const AXIS_SIGN_BIAS: i16 = 256;
+const EXPLORER_KIND_MASK: u8 = 0xc0;
 const EXPLORER_VERTICAL: u8 = 0x80;
 const EXPLORER_HORIZONTAL: u8 = 0x40;
-const EXPLORER_BUTTON_MASK: u8 = 0x30;
 const EXPLORER_SIDE: u8 = 0x10;
 const EXPLORER_EXTRA: u8 = 0x20;
 
-const fn sign_extend_4(value: u8) -> i8 {
+const fn sign_extend_4(value: u8) -> i16 {
     let value = value & 0x0f;
-    if value & 0x08 != 0 { (value | 0xf0) as i8 } else { value as i8 }
+    if value & 0x08 != 0 { value as i16 - 0x10 } else { value as i16 }
 }
 
-const fn sign_extend_6(value: u8) -> i8 {
+const fn sign_extend_6(value: u8) -> i16 {
     let value = value & 0x3f;
-    if value & 0x20 != 0 { (value | 0xc0) as i8 } else { value as i8 }
+    if value & 0x20 != 0 { value as i16 - 0x40 } else { value as i16 }
 }
 
-/// Decode one standard, IntelliMouse, or Explorer PS/2 packet. Overflow packets are discarded: the
-/// controller reports saturated deltas and forwarding them creates false input.
-/// # C: O(1)
-pub(crate) fn decode(bytes: [u8; 4], mode: PacketMode) -> Option<Packet> {
+/// Nine-bit two's-complement axis; a zero magnitude byte is zero motion
+/// whatever its sign bit. Overflow bits are not consulted.
+const fn axis(byte: u8, negative: bool) -> i16 {
+    if byte == 0 { 0 } else if negative { byte as i16 - AXIS_SIGN_BIAS } else { byte as i16 }
+}
+
+/// Decode one standard, IntelliMouse, or Explorer PS/2 packet. # C: O(1)
+pub(crate) fn decode(bytes: [u8; 4], mode: PacketMode) -> Packet {
     let flags = bytes[0];
-    if flags & 0x08 == 0 || flags & 0xc0 != 0 { return None; }
-    let dx = i16::from(bytes[1]) - if flags & 0x10 != 0 { 256 } else { 0 };
-    let dy = i16::from(bytes[2]) - if flags & 0x20 != 0 { 256 } else { 0 };
-    Some(Packet {
-        dx,
-        dy: -dy,
-        left: flags & 0x01 != 0,
-        right: flags & 0x02 != 0,
-        middle: flags & 0x04 != 0,
-        wheel: match mode {
-            PacketMode::Bare => 0,
-            PacketMode::Wheel => -(bytes[3] as i8),
-            PacketMode::Explorer if bytes[3] & (EXPLORER_VERTICAL | EXPLORER_HORIZONTAL) == EXPLORER_VERTICAL => -sign_extend_6(bytes[3]),
-            PacketMode::Explorer if bytes[3] & (EXPLORER_VERTICAL | EXPLORER_HORIZONTAL) == 0 => -sign_extend_4(bytes[3]),
-            PacketMode::Explorer => 0,
+    let mut packet = Packet {
+        dx: axis(bytes[1], flags & FLAG_X_SIGN != 0),
+        dy: -axis(bytes[2], flags & FLAG_Y_SIGN != 0),
+        left: flags & FLAG_LEFT != 0,
+        right: flags & FLAG_RIGHT != 0,
+        middle: flags & FLAG_MIDDLE != 0,
+        wheel: 0,
+        hwheel: 0,
+        side: None,
+        extra: None,
+    };
+    match mode {
+        PacketMode::Bare => {}
+        PacketMode::Wheel => packet.wheel = -i16::from(bytes[3] as i8),
+        PacketMode::Explorer => match bytes[3] & EXPLORER_KIND_MASK {
+            EXPLORER_VERTICAL => packet.wheel = -sign_extend_6(bytes[3]),
+            EXPLORER_HORIZONTAL => packet.hwheel = -sign_extend_6(bytes[3]),
+            _ => {
+                packet.wheel = -sign_extend_4(bytes[3]);
+                packet.side = Some(bytes[3] & EXPLORER_SIDE != 0);
+                packet.extra = Some(bytes[3] & EXPLORER_EXTRA != 0);
+            }
         },
-        hwheel: match mode {
-            PacketMode::Explorer if bytes[3] & (EXPLORER_VERTICAL | EXPLORER_HORIZONTAL) == EXPLORER_HORIZONTAL => -sign_extend_6(bytes[3]),
-            _ => 0,
-        },
-        side: mode == PacketMode::Explorer && bytes[3] & (EXPLORER_VERTICAL | EXPLORER_HORIZONTAL | EXPLORER_BUTTON_MASK) == EXPLORER_SIDE,
-        extra: mode == PacketMode::Explorer && bytes[3] & (EXPLORER_VERTICAL | EXPLORER_HORIZONTAL | EXPLORER_BUTTON_MASK) == EXPLORER_EXTRA,
-    })
+    }
+    packet
 }
 
 #[derive(Copy, Clone)]
@@ -88,12 +122,12 @@ impl Assembler {
     /// Consume one auxiliary byte and return a packet only at packet boundary.
     /// # C: O(1)
     pub(crate) fn push(&mut self, byte: u8) -> Option<Packet> {
-        if self.len == 0 && byte & 0x08 == 0 { return None; }
+        if self.len == 0 && byte & FLAG_SYNC == 0 { return None; }
         self.bytes[self.len as usize] = byte;
         self.len += 1;
         if self.len != self.mode.packet_len() { return None; }
         self.len = 0;
-        decode(self.bytes, self.mode)
+        Some(decode(self.bytes, self.mode))
     }
 }
 
@@ -102,12 +136,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packet_requires_sync_and_converts_signed_axes() {
-        assert_eq!(decode([0, 1, 1, 0], PacketMode::Bare), None);
-        let packet = decode([0x19, 0xfe, 0x02, 0], PacketMode::Bare).expect("standard packet");
-        assert_eq!(packet.dx, -2);
-        assert_eq!(packet.dy, -2);
-        assert!(packet.left);
+    fn standard_packet_converts_nine_bit_axes_and_buttons() {
+        let packet = decode([0x39, 0xfe, 0x02, 0], PacketMode::Bare);
+        assert_eq!((packet.dx, packet.dy), (-2, 254));
+        assert!(packet.left && !packet.right && !packet.middle);
+        assert_eq!((packet.side, packet.extra), (None, None));
+    }
+
+    #[test]
+    fn zero_magnitude_is_zero_motion_whatever_the_sign_bit() {
+        let packet = decode([0x38, 0, 0, 0], PacketMode::Bare);
+        assert_eq!((packet.dx, packet.dy), (0, 0));
+    }
+
+    #[test]
+    fn overflow_bits_do_not_suppress_the_packet() {
+        let packet = decode([0xc9, 1, 2, 0], PacketMode::Bare);
+        assert_eq!((packet.dx, packet.dy, packet.left), (1, -2, true));
     }
 
     #[test]
@@ -120,33 +165,38 @@ mod tests {
     }
 
     #[test]
-    fn overflow_packet_does_not_become_false_relative_motion() {
-        assert_eq!(decode([0xc8, 1, 2, 0], PacketMode::Bare), None);
-    }
-
-    #[test]
     fn wheel_packets_consume_the_fourth_byte_and_invert_the_axis() {
         let mut assembler = Assembler::new(PacketMode::Wheel);
         assert_eq!(assembler.push(0x08), None);
         assert_eq!(assembler.push(0), None);
         assert_eq!(assembler.push(0), None);
         assert_eq!(assembler.push(2).map(|packet| packet.wheel), Some(-2));
+        assert_eq!(decode([0x08, 0, 0, 0x80], PacketMode::Wheel).wheel, 128);
     }
 
     #[test]
-    fn explorer_packet_reports_extra_buttons_and_horizontal_wheel() {
-        let packet = decode([0x08, 0, 0, 0x41], PacketMode::Explorer).expect("explorer packet");
-        assert_eq!(packet.wheel, 0);
-        assert_eq!(packet.hwheel, -1);
-        assert!(!packet.side);
-        assert!(!packet.extra);
+    fn explorer_scroll_packets_leave_side_buttons_unreported() {
+        let packet = decode([0x08, 0, 0, 0x41], PacketMode::Explorer);
+        assert_eq!((packet.wheel, packet.hwheel), (0, -1));
+        assert_eq!((packet.side, packet.extra), (None, None));
+        let packet = decode([0x08, 0, 0, 0xa0], PacketMode::Explorer);
+        assert_eq!((packet.wheel, packet.hwheel, packet.side), (32, 0, None));
     }
 
     #[test]
-    fn explorer_vertical_wheel_uses_low_nibble_sign() {
-        let packet = decode([0x08, 0, 0, 0x8f], PacketMode::Explorer).expect("explorer wheel");
-        assert_eq!(packet.wheel, -15);
-        let buttons = decode([0x08, 0, 0, 0x10], PacketMode::Explorer).expect("explorer buttons");
-        assert!(buttons.side);
+    fn explorer_nibble_wheel_carries_both_side_buttons() {
+        let packet = decode([0x08, 0, 0, 0x3f], PacketMode::Explorer);
+        assert_eq!(packet.wheel, 1);
+        assert_eq!((packet.side, packet.extra), (Some(true), Some(true)));
+        let packet = decode([0x08, 0, 0, 0xc1], PacketMode::Explorer);
+        assert_eq!((packet.wheel, packet.side, packet.extra), (-1, Some(false), Some(false)));
+    }
+
+    #[test]
+    fn identity_follows_negotiated_protocol() {
+        assert_eq!(PacketMode::Bare.name(), b"PS/2 Generic Mouse");
+        assert_eq!(PacketMode::Wheel.name(), b"ImPS/2 Generic Wheel Mouse");
+        assert_eq!(PacketMode::Explorer.name(), b"ImExPS/2 Generic Explorer Mouse");
+        assert_eq!([PacketMode::Bare.product(), PacketMode::Wheel.product(), PacketMode::Explorer.product()], [1, 5, 6]);
     }
 }

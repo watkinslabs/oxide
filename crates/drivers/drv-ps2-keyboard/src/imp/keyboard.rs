@@ -16,6 +16,8 @@ const ATKBD_VENDOR: u16 = 0x0001;
 const ATKBD_PRODUCT_TRANSLATED: u16 = 1;
 const NAME_TRANSLATED: &[u8] = b"AT Translated Set 2 keyboard";
 const NAME_RAW: &[u8] = b"AT Raw Set 2 keyboard";
+/// evdev `phys` of the device on the i8042 keyboard port.
+const KBD_PHYS: &[u8] = b"isa0060/serio0/input0";
 
 pub(super) struct Keyboard {
     handle: input::DeviceHandle,
@@ -41,6 +43,9 @@ pub(super) fn install_device() -> bool {
     dev.name[..name.len()].copy_from_slice(name);
     dev.name_len = name.len();
     dev.name_present = true;
+    dev.phys[..KBD_PHYS.len()].copy_from_slice(KBD_PHYS);
+    dev.phys_len = KBD_PHYS.len();
+    dev.phys_present = true;
     set_bit(&mut dev.ev_bits, input::EV_KEY);
     for key in 1..input::KEY_CNT as u16 { set_bit(&mut dev.key_bits.bits, key); }
     let Some(handle) = input::install_and_publish_handle(dev) else { return false; };
