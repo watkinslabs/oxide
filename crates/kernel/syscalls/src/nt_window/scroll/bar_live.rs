@@ -130,7 +130,11 @@ pub(crate) fn fill_info(hwnd: u64, bar: i32, output: u64) -> u64 {
         let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return 0; };
         let entries = GUI.lock();
         let Some(entry) = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return 0; };
-        let value = entry.windows.lock().scroll_bar_info(window, bar, cx, cy, super::proc_abi::DPI);
+        let mut windows = entry.windows.lock();
+        // A standard bar's query allocates its state, as drawing it does.
+        if bar != SB_CTL && windows.allocate_standard_scroll(window).is_err() { return 0; }
+        let value = windows.scroll_bar_info(window, bar, cx, cy, super::proc_abi::DPI);
+        drop(windows);
         value
     };
     let Ok(filled) = filled else { return 0; };
