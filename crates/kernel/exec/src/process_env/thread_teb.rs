@@ -4,7 +4,7 @@
 use hal::UserVirtAddr;
 use pe::Error;
 use alloc::vec;
-use vmm::{AddressSpace, MmapPlacement, VmaBacking, VmaFlags, VmaProt};
+use vmm::{AddressSpace, VmaProt};
 use super::builder::{put_u16, put_u32, put_u64};
 use super::layout::*;
 
@@ -25,8 +25,7 @@ pub fn build_thread_teb_with_stack(process_id: u32, thread_id: u32, peb: u64,
     stack_limit: u64, stack_base: u64, as_: &AddressSpace) -> Result<UserVirtAddr, Error> {
     if (stack_limit == 0) != (stack_base == 0)
         || (stack_limit != 0 && stack_limit >= stack_base) { return Err(Error::Einval); }
-    let reservation = as_.mmap(None, THREAD_TEB_BYTES, VmaProt::READ | VmaProt::WRITE,
-        VmaFlags::PRIVATE, VmaBacking::Anonymous, false).map_err(|_| Error::Einval)?;
+    let reservation = super::reservation::reserve(as_, THREAD_TEB_BYTES, VmaProt::READ | VmaProt::WRITE)?;
     let base = reservation.as_u64();
     let mut teb = vec![0u8; THREAD_TEB_BYTES];
     put_u64(&mut teb, 0x30, base);
@@ -45,14 +44,7 @@ pub fn build_thread_teb_with_stack(process_id: u32, thread_id: u32, peb: u64,
     // later TlsAlloc/TlsSetValue call owns their contents and must not inherit
     // values from the process that created this thread.
     put_u64(&mut teb, TEB_SYSCALL_FRAME_OFFSET, base + THREAD_SYSCALL_FRAME_OFF as u64);
-    crate::nt_unmap::unmap_range(as_, reservation, THREAD_TEB_BYTES).map_err(|_| Error::Einval)?;
-    let data = as_.stash_bytes(teb.into_boxed_slice());
-    if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), THREAD_TEB_BYTES,
-        VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,
-        VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }).is_err() {
-        let _ = crate::nt_unmap::unmap_range(as_, reservation, THREAD_TEB_BYTES);
-        return Err(Error::Einval);
-    }
+    super::reservation::fill(as_, reservation, VmaProt::READ | VmaProt::WRITE, teb)?;
     Ok(reservation)
 }
 
@@ -94,3 +86,7 @@ pub(super) fn init_activation_list(block: &mut [u8], teb_off: usize, teb_address
     put_u64(block, teb_off + offset + POINTER_BYTES, address);
 }
 
+
+#[cfg(test)]
+#[path = "tests/sibling_mmap.rs"]
+mod sibling_mmap;
