@@ -66,8 +66,10 @@ fn do_switch(n: u8) {
             (0, 0)
         }
     };
-    ACTIVE_VT.store(n, Ordering::Release);
+    let prev = ACTIVE_VT.swap(n, Ordering::AcqRel);
+    if prev != 0 && prev != n { LAST_VT.store(prev, Ordering::Release); }
     publish_foreground(n);
+    keyboard::keymap::compute_shiftstate();
     fire_signal(acq_pid, acq_sig);
     fire_switch(n);
 }
@@ -116,7 +118,8 @@ pub fn disallocate(n: u8) -> KResult<()> {
     if ACTIVE_VT.load(Ordering::Acquire) == n { return Err(Error::Busy); }
     let mut g = SLOTS.lock();
     g[(n - 1) as usize] = VtSlot::default();
-    KB_MODE[(n - 1) as usize].store(K_UNICODE, Ordering::Release);
+    drop(g);
+    if let Some(c) = keyboard::keymap::console_of(n) { keyboard::keymap::reset_console(c); }
     Ok(())
 }
 
@@ -134,19 +137,17 @@ pub fn set_kd_mode(n: u8, mode: u32) -> KResult<()> {
     Ok(())
 }
 
+/// `KDSKBMODE` on VT `n`; the keyboard owns the mode. # C: O(NR_KEYS)
 pub fn set_kb_mode(n: u8, mode: u32) -> KResult<()> {
-    if n < 1 || n as usize > MAX_NR_CONSOLES { return Err(Error::Inval); }
-    if mode > K_OFF { return Err(Error::Inval); }
-    KB_MODE[(n - 1) as usize].store(mode, Ordering::Release);
-    Ok(())
+    let c = keyboard::keymap::console_of(n).ok_or(Error::Inval)?;
+    keyboard::keymap::kdskbmode(c, mode as u64).map_err(|_| Error::Inval)
 }
 
-/// Keyboard mode of VT `n` (`KDGKBMODE`); lock-free for IRQ-context readers.
-/// # C: O(1)
-pub fn kb_mode(n: u8) -> Option<u32> {
-    if n < 1 || n as usize > MAX_NR_CONSOLES { return None; }
-    Some(KB_MODE[(n - 1) as usize].load(Ordering::Acquire))
-}
+/// Keyboard mode of VT `n` (`KDGKBMODE`). # C: O(1)
+pub fn kb_mode(n: u8) -> Option<u32> { keyboard::keymap::console_of(n).map(keyboard::keymap::kbd_mode) }
+
+/// Previous foreground VT (1-based). # C: O(1)
+pub fn last_console() -> u8 { LAST_VT.load(Ordering::Acquire) }
 
 pub fn lock_switch(n: u8, locked: bool) -> KResult<()> {
     if n < 1 || n as usize > MAX_NR_CONSOLES { return Err(Error::Inval); }
@@ -172,13 +173,6 @@ pub fn set_vt_mode(n: u8, mode: VtMode, vpid: u32, tid: u32) -> KResult<()> {
     Ok(())
 }
 
-pub fn set_leds(n: u8, leds: u32) -> KResult<()> {
-    if n < 1 || n as usize > MAX_NR_CONSOLES { return Err(Error::Inval); }
-    let mut g = SLOTS.lock();
-    g[(n - 1) as usize].leds = leds;
-    Ok(())
-}
-
 pub fn resize(n: u8, rows: u16, cols: u16) -> KResult<()> {
     if n < 1 || n as usize > MAX_NR_CONSOLES { return Err(Error::Inval); }
     if rows == 0 || cols == 0 { return Err(Error::Inval); }
@@ -198,11 +192,10 @@ pub fn slot(n: u8) -> Option<VtSlotSnap> {
     let s = &g[(n - 1) as usize];
     Some(VtSlotSnap {
         kd_mode: s.kd_mode,
-        kb_mode: KB_MODE[(n - 1) as usize].load(Ordering::Acquire),
+        kb_mode: keyboard::keymap::kbd_mode((n - 1) as usize),
         vt_mode: s.vt_mode,
         owner_vpid: s.owner_vpid,
         owner_tid: s.owner_tid,
-        leds: s.leds,
         cols: s.cols,
         rows: s.rows,
         locked: s.locked,

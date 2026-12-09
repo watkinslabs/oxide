@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use sync::{Spinlock, Tty as Class};
 
-use crate::keyboard::keymap::{self, load_text, Mods};
+use crate::keyboard::keymap::{self, uapi::u, Caps};
 use crate::{set_kb_mode, K_MEDIUMRAW, K_OFF, K_RAW, K_UNICODE, K_XLATE};
 
 const KEY_A: u16 = 30;
@@ -15,11 +15,10 @@ const BTN_LEFT: u16 = input::BTN_LEFT;
 const PLATFORM_ID: u32 = 0x4b42_0001;
 const POINTER_ID: u32 = 0x4b42_0002;
 
-const MAP: &[u8] = br#"
-keymap "Test"
-keycode 30 plain=a shift=A
-keycode 18 plain=U+00E9 shift=U+20AC
-"#;
+const E_ACUTE: u16 = 0x00e9;
+const EURO: u16 = 0x20ac;
+const SHIFT_MAP: u8 = 1;
+const ALL: Caps = Caps { perm: true, tty_config: true, sys_resource: true, sys_admin: true };
 
 static TTY: Spinlock<Vec<u8>, Class> = Spinlock::new(Vec::new());
 fn sink(b: u8) { TTY.lock().push(b); }
@@ -34,8 +33,7 @@ impl Drop for Fixture {
         input::clear_devices_for_tests();
         input::set_native_key_hook(None);
         input::set_native_key_focus(false);
-        keymap::set_mod(Mods::from_bits_truncate(u8::MAX), false);
-        set_kb_mode(1, K_UNICODE).unwrap();
+        keymap::reset_for_tests();
     }
 }
 
@@ -46,8 +44,10 @@ fn fixture() -> Fixture {
     input::clear_devices_for_tests();
     input::set_native_key_hook(None);
     input::set_native_key_focus(false);
-    load_text(MAP).expect("test keymap parses");
-    keymap::set_mod(Mods::from_bits_truncate(u8::MAX), false);
+    keymap::reset_for_tests();
+    // Unicode keysyms (user form `u(codepoint)`) for one key: plain é, shift €.
+    keymap::kdskbent(0, 0, KEY_E_ACUTE as u8, u(E_ACUTE), ALL).unwrap();
+    keymap::kdskbent(0, SHIFT_MAP, KEY_E_ACUTE as u8, u(EURO), ALL).unwrap();
     tty::live::set_kbd_sink(sink);
     let _ = take();
     let mut dev = input::VirtioInputDev::empty_platform_boxed(PLATFORM_ID);

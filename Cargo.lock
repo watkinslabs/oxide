@@ -3288,6 +3288,7 @@ dependencies = [
  "power",
  "sched",
  "sync",
+ "timekeeper",
  "tty",
 ]
 

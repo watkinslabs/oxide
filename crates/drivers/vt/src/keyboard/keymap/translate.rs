@@ -1,129 +1,126 @@
-use crate::keyboard::keymap::{
-    output::Out,
-    state::{active_keymap, is_loaded, mods, Keymap, Mods},
+// One key transition through the foreground console's keyboard mode and the
+// keymap: raw encodings, held-key tracking, keymap selection from the shift
+// and lock state, CapsLock on letters, then the keysym-type handler.
+
+use super::handlers::Kbd;
+use super::kbd::KbdState;
+use super::uapi::{
+    k, ktyp, kval, u, KG_SHIFT, KT_BRL, KT_CONS, KT_CSI, KT_CUR, KT_LATIN, KT_LETTER, KT_LOCK,
+    KT_SHIFT, KT_SLOCK, KT_SPEC, KT_STORED_BASE, K_HOLE, NR_KEYS, VC_CAPSLOCK, VC_REPEAT,
 };
+use crate::keyboard::raw;
+use crate::{K_MEDIUMRAW, K_OFF, K_RAW};
 
-/// Navigation / function keys → ANSI/xterm escape sequences.
-/// # C: O(1)
-fn special_key_seq(kc: u16, app_cursor: bool) -> Option<Out> {
-    let cur = |c: u8| {
-        if app_cursor {
-            Out::seq(&[0x1b, b'O', c])
-        } else {
-            Out::seq(&[0x1b, b'[', c])
-        }
-    };
-    Some(match kc {
-        103 => cur(b'A'),
-        108 => cur(b'B'),
-        106 => cur(b'C'),
-        105 => cur(b'D'),
-        102 => cur(b'H'),
-        107 => cur(b'F'),
-        104 => Out::seq(b"\x1b[5~"),
-        109 => Out::seq(b"\x1b[6~"),
-        110 => Out::seq(b"\x1b[2~"),
-        111 => Out::seq(b"\x1b[3~"),
-        59 => Out::seq(b"\x1bOP"),
-        60 => Out::seq(b"\x1bOQ"),
-        61 => Out::seq(b"\x1bOR"),
-        62 => Out::seq(b"\x1bOS"),
-        63 => Out::seq(b"\x1b[15~"),
-        64 => Out::seq(b"\x1b[17~"),
-        65 => Out::seq(b"\x1b[18~"),
-        66 => Out::seq(b"\x1b[19~"),
-        67 => Out::seq(b"\x1b[20~"),
-        68 => Out::seq(b"\x1b[21~"),
-        87 => Out::seq(b"\x1b[23~"),
-        88 => Out::seq(b"\x1b[24~"),
-        _ => return None,
-    })
+const KEY_LEFTALT: usize = 56;
+const KEY_RIGHTALT: usize = 100;
+const KEY_BRL_DOT1: u16 = 0x1f1;
+const KEY_BRL_DOT8: u16 = 0x1f8;
+const KEY_RELEASE: i32 = 0;
+const KEY_AUTOREPEAT: i32 = 2;
+
+/// Console-level effects of a keysym, applied by the console callback.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Action {
+    /// Switch to console index `n` (0-based).
+    Console(u8),
+    LastConsole,
+    DecConsole,
+    IncConsole,
+    ScrollBack,
+    ScrollForw,
+    Boot,
+    Break,
+    Hold,
+    Sak,
+    ShowRegs,
+    ShowMem,
+    ShowState,
+    SpawnCon,
 }
 
-/// Translate `keycode` under the active layout and modifier state, in
-/// normal (non-application) cursor-key mode. # C: O(1).
-pub fn translate(keycode: u16) -> Out {
-    translate_app(keycode, false)
+/// Where translated bytes and console actions go.
+pub trait Sink {
+    /// `put_queue`: one byte for the foreground console's tty.
+    fn put(&mut self, b: u8);
+    fn action(&mut self, a: Action);
 }
 
-/// Translate `keycode` under the active layout + modifier state, honoring
-/// the foreground VT's DECCKM (`app_cursor`) for the cursor keys.
-/// # C: O(1)
-pub fn translate_app(keycode: u16, app_cursor: bool) -> Out {
-    if let Some(seq) = special_key_seq(keycode, app_cursor) {
-        return seq;
-    }
-    if !is_loaded() {
-        return Out::NONE;
-    }
-    let g = active_keymap();
-    let km = match g.as_ref() {
-        Some(k) => k,
-        None => return Out::NONE,
-    };
-    let m = mods();
+/// Per-event inputs the keyboard does not own.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Ctx {
+    /// Foreground console index (0-based).
+    pub fg: usize,
+    /// Foreground console's DECCKM (application cursor keys).
+    pub app_cursor: bool,
+    /// A focused native window takes text keys; system keys still act.
+    pub native_focus: bool,
+    /// Monotonic milliseconds, for braille chord release timing.
+    pub now_ms: u64,
+}
+
+/// `kbd_keycode`: one EV_KEY transition. # C: O(1), O(NR_KEYS) on shift recompute
+/// # Ctx: keyboard event lock held, IRQs off # Sleeps: no
+pub fn keycode(st: &mut KbdState, ctx: &Ctx, keycode: u16, value: i32, out: &mut impl Sink) {
     let kc = keycode as usize;
-    if kc >= 256 {
-        return Out::NONE;
+    let fg = ctx.fg;
+    let down = value != KEY_RELEASE;
+    st.core.rep = value == KEY_AUTOREPEAT;
+    let mode = st.cons[fg].kbdmode;
+    let mut raw_mode = mode == K_RAW;
+    if raw_mode {
+        let alt = st.key_is_down(KEY_LEFTALT) || st.key_is_down(KEY_RIGHTALT);
+        let _ = raw::emulate(keycode, down, alt, &mut |b| out.put(b));
     }
+    if mode == K_MEDIUMRAW {
+        raw::mediumraw(keycode, down, &mut |b| out.put(b));
+        raw_mode = true;
+    }
+    st.assign_key(kc, down);
+    if st.core.rep && !st.cons[fg].mode(VC_REPEAT) { return; }
 
-    if m.contains(Mods::CTRL) {
-        let plain = km.plain[kc];
-        if let Ok(p) = u8::try_from(plain) {
-            if p.is_ascii_lowercase() {
-                return wrap_meta(m, Out::one(p - b'a' + 1));
-            }
-            if p.is_ascii_uppercase() {
-                return wrap_meta(m, Out::one(p - b'A' + 1));
-            }
-            match p {
-                b'[' | b'{' => return wrap_meta(m, Out::one(0x1b)),
-                b'\\' | b'|' => return wrap_meta(m, Out::one(0x1c)),
-                b']' | b'}' => return wrap_meta(m, Out::one(0x1d)),
-                b' ' => return wrap_meta(m, Out::one(0x00)),
-                _ => {}
+    let kb = st.cons[fg];
+    let shift_final = ((st.core.shift_state | kb.slockstate as u32) ^ kb.lockstate as u32) as usize;
+    let mut map = shift_final;
+    // Modifier-aware cursor/CSI keys fall back to the plain map when the
+    // modifier map has no entry for them; the handler encodes the modifiers.
+    if shift_final != 0 && kc < NR_KEYS {
+        let missing = st.tables.entry(map, kc).is_none_or(|e| e == K_HOLE);
+        if missing {
+            if let Some(plain) = st.tables.entry(0, kc) {
+                let t = ktyp(plain);
+                if t >= KT_STORED_BASE && matches!(t - KT_STORED_BASE, KT_CUR | KT_CSI) { map = 0; }
             }
         }
     }
-
-    if m.contains(Mods::ALTGR) {
-        let tbl = if m.contains(Mods::SHIFT) {
-            &km.shift_altgr
-        } else {
-            &km.altgr
-        };
-        let cp = tbl[kc];
-        if cp != 0 {
-            return wrap_meta(m, Out::from_codepoint(cp));
-        }
+    if st.tables.maps.get(map).is_none_or(Option::is_none) {
+        st.compute_shiftstate();
+        st.cons[fg].slockstate = 0;
+        return;
     }
-
-    let shifted = if is_letter_kc(km, kc) {
-        m.shifted_letter()
+    let mut keysym = if kc < NR_KEYS {
+        st.tables.entry(map, kc).unwrap_or(u(K_HOLE))
+    } else if (KEY_BRL_DOT1..=KEY_BRL_DOT8).contains(&keycode) {
+        u(k(KT_BRL, (keycode - KEY_BRL_DOT1 + 1) as u8))
     } else {
-        m.contains(Mods::SHIFT)
+        return;
     };
-    let cp = if shifted { km.shift[kc] } else { km.plain[kc] };
-    if cp == 0 {
-        return Out::NONE;
-    }
-    wrap_meta(m, Out::from_codepoint(cp))
-}
 
-#[inline]
-fn wrap_meta(m: Mods, o: Out) -> Out {
-    if m.contains(Mods::ALT) {
-        o.with_meta()
-    } else {
-        o
+    let ty = ktyp(keysym);
+    if ty < KT_STORED_BASE {
+        if down && !(raw_mode || mode == K_OFF) && !ctx.native_focus {
+            Kbd { st, ctx, out }.k_unicode(keysym as u32, !down);
+        }
+        return;
     }
-}
-
-fn is_letter_kc(km: &Keymap, kc: usize) -> bool {
-    let cp = km.plain[kc];
-    if cp > 0x7F {
-        return false;
+    let mut ty = ty - KT_STORED_BASE;
+    if ty == KT_LETTER {
+        ty = KT_LATIN;
+        if st.cons[fg].led(VC_CAPSLOCK) {
+            if let Some(e) = st.tables.entry(shift_final ^ (1 << KG_SHIFT), kc) { keysym = e; }
+        }
     }
-    let b = cp as u8;
-    b.is_ascii_lowercase() || b.is_ascii_uppercase()
+    if (raw_mode || mode == K_OFF) && ty != KT_SPEC && ty != KT_SHIFT { return; }
+    if ctx.native_focus && !matches!(ty, KT_SPEC | KT_CONS | KT_SHIFT | KT_LOCK | KT_SLOCK) { return; }
+    Kbd { st: &mut *st, ctx, out }.dispatch(ty, kval(keysym), !down);
+    if ty != KT_SLOCK { st.cons[fg].slockstate = 0; }
 }

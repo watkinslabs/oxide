@@ -182,14 +182,6 @@ fn process_switch_reldisp_refuse_stays() {
 }
 
 #[test]
-fn set_leds_stored() {
-    let _vts = reset();
-    unsafe { init().unwrap(); }
-    set_leds(1, 0b101).unwrap();
-    assert_eq!(slot(1).unwrap().leds, 0b101);
-}
-
-#[test]
 fn resize_stores_grid_rejects_zero() {
     let _vts = reset();
     unsafe { init().unwrap(); }
