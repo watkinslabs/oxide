@@ -1,6 +1,5 @@
 //! Machine-scope staging: unit ordering as data and the staged tree.
 use super::*;
-use std::process::Command;
 
 /// `key=value` lines of one unit section.
 fn lines<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
@@ -30,34 +29,15 @@ fn setup_runs_after_the_registry_and_before_any_account_session() {
     assert_eq!((lines(dropin, "Requires"), lines(dropin, "After")), (vec![SETUP_UNIT], vec![SETUP_UNIT]));
 }
 
-fn debugfs_output(image: &Path, request: &str) -> String {
-    let output = Command::new("debugfs").args(["-R", request]).arg(image).output().unwrap();
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
 #[test]
-fn staging_lays_down_a_root_owned_configuration_directory_and_enabled_units() {
-    let dir = std::env::temp_dir().join(format!("oxide-machine-stage-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir); fs::create_dir_all(&dir).unwrap();
-    let image = dir.join("root.img");
-    fs::File::create(&image).unwrap().set_len(16 * 1024 * 1024).unwrap();
-    assert!(Command::new("mkfs.ext4").args(["-q", "-F"]).arg(&image).status().unwrap().success());
-    let setup = dir.join("windows-setup");
-    fs::write(&setup, b"\x7fELF setup").unwrap();
-    stage(&image, &setup).unwrap();
-    let config = debugfs_output(&image, &format!("stat {CONFIG_DIR}"));
-    assert!(config.contains("Type: directory") && config.contains("Mode:  0755") && config.contains("User:     0   Group:     0"), "{config}");
-    let program = debugfs_output(&image, &format!("stat {SETUP_BIN}"));
-    assert!(program.contains("Type: regular") && program.contains("Mode:  0755"), "{program}");
+fn the_layout_holds_a_root_owned_configuration_directory_and_vendor_units() {
+    let mut tree = super::super::tree::Tree::default();
+    add(&mut tree, Path::new("/bin/true")).unwrap();
+    let config = tree.get(CONFIG_DIR).unwrap();
+    assert_eq!((config.mode, config.gid), (0o755, 0));
+    assert_eq!(tree.get(SETUP_BIN).unwrap().mode, 0o755);
     for unit in [REGISTRY_SOCKET_UNIT, REGISTRY_SERVICE_UNIT, SETUP_UNIT] {
-        assert!(debugfs_output(&image, &format!("stat {UNIT_DIR}/{unit}")).contains("Type: regular"), "{unit}");
+        assert!(tree.get(&format!("/usr/lib/systemd/system/{unit}")).is_some(), "{unit}");
     }
-    assert!(debugfs_output(&image, &format!("stat {DROPIN_DIR}/{DROPIN}")).contains("Type: regular"));
-    for (wants, unit) in ENABLED {
-        let link = debugfs_output(&image, &format!("stat {wants}/{unit}"));
-        assert!(link.contains("Type: symlink") && link.contains(&format!("../{unit}")), "{wants}/{unit}: {link}");
-    }
-    // Staging again replaces the links rather than failing on them.
-    stage(&image, &setup).unwrap();
-    fs::remove_dir_all(dir).unwrap();
+    assert!(tree.get(&format!("/usr/lib/systemd/system/user@.service.d/{DROPIN}")).is_some());
 }

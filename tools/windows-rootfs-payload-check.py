@@ -62,8 +62,8 @@ REQUIRED_FILES = (
     "/usr/local/lib/oxide/nt-host",
     "/usr/local/bin/windows-compositor",
     "/usr/local/bin/registryd",
-    "/etc/systemd/user/oxide-windows-registry.socket",
-    "/etc/systemd/user/oxide-windows-registry.service",
+    "/usr/lib/systemd/user/oxide-windows-registry.socket",
+    "/usr/lib/systemd/user/oxide-windows-registry.service",
     f"{WINDOWS_CATALOG}/notepad.exe",
     f"{WINDOWS_CATALOG}/wordpad.exe",
     # The NT runtime module is what the kernel hands each process over to: it

@@ -6,44 +6,28 @@
 //! per-user template unit that the user manager requires, the same shape as
 //! the per-user runtime directory.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::dbg;
+use super::tree::Tree;
 
-/// `(path, inode mode)`: system-owned profile root and shared areas. The
-/// shared areas let any account create entries it then owns (sticky).
-pub(super) const SYSTEM_DIRS: &[(&str, &str)] = &[
-    ("/windows/c/users", "040755"),
-    ("/windows/c/users/Public", "041777"),
-    ("/windows/c/ProgramData", "041777"),
+/// `(path, mode)`: system-owned profile root and shared areas. The shared
+/// areas let any account create entries it then owns (sticky).
+pub(super) const SYSTEM_DIRS: &[(&str, u32)] = &[
+    ("/windows/c/users", 0o755),
+    ("/windows/c/users/Public", 0o1777),
+    ("/windows/c/ProgramData", 0o1777),
 ];
 pub(super) const CREATOR: &str = "/usr/local/bin/windows-profile";
-pub(super) const UNIT_DIR: &str = "/etc/systemd/system";
-pub(super) const UNIT: &str = "/etc/systemd/system/oxide-windows-profile@.service";
-pub(super) const DROPIN_DIR: &str = "/etc/systemd/system/user@.service.d";
-pub(super) const DROPIN: &str = "/etc/systemd/system/user@.service.d/50-oxide-windows-profile.conf";
+pub(super) const UNIT: &str = "oxide-windows-profile@.service";
+pub(super) const DROPIN: &str = "50-oxide-windows-profile.conf";
 
-/// Stage the system-owned profile directories, the creator and its units.
-/// `C:` itself must already exist. # C: O(debugfs writes)
-pub(super) fn stage(image: &Path, creator: &Path) -> Result<(), u8> {
-    for (path, mode) in SYSTEM_DIRS {
-        super::mkdir(image, path)?;
-        for attribute in [format!("mode {mode}"), "uid 0".into(), "gid 0".into()] { dbg(image, &format!("sif {path} {attribute}"))?; }
-    }
-    super::stage_file(image, creator, CREATOR, "Windows profile creator", "0100755")?;
-    for dir in [UNIT_DIR, DROPIN_DIR] { super::mkdir(image, dir)?; }
-    let unit = write("oxide-windows-profile@.service", unit_text())?;
-    let dropin = write("50-oxide-windows-profile.conf", dropin_text())?;
-    super::stage_file(image, &unit, UNIT, "Windows profile unit", "0100644")?;
-    super::stage_file(image, &dropin, DROPIN, "user manager profile requirement", "0100644")
-}
-
-fn write(name: &str, text: &str) -> Result<PathBuf, u8> {
-    let path = PathBuf::from("target/smoke").join(name);
-    fs::create_dir_all("target/smoke").map_err(|_| 1u8)?;
-    fs::write(&path, text).map_err(|_| 1u8)?;
-    Ok(path)
+/// Add the system-owned profile directories, the creator and its units.
+/// # C: O(1)
+pub(super) fn add(tree: &mut Tree, creator: &Path) -> Result<(), u8> {
+    for (path, mode) in SYSTEM_DIRS { tree.dir(path, *mode, 0); }
+    tree.file(CREATOR, creator.to_path_buf(), super::runtime::EXEC_MODE);
+    super::runtime::unit(tree, super::runtime::SYSTEM_UNIT_DIR, UNIT, unit_text())?;
+    super::runtime::unit(tree, super::runtime::USER_MANAGER_DROPIN_DIR, DROPIN, dropin_text())
 }
 
 /// Instance is the UID, as for the user manager and its runtime directory.
@@ -65,11 +49,11 @@ mod tests {
     #[test]
     fn profile_root_is_system_owned_and_holds_no_account_profile() {
         let (root, mode) = SYSTEM_DIRS[0];
-        assert_eq!((root, mode), ("/windows/c/users", "040755"), "C:\\users is not writable by accounts");
+        assert_eq!((root, mode), ("/windows/c/users", 0o755), "C:\\users is not writable by accounts");
         for (path, mode) in SYSTEM_DIRS {
             assert!(path.starts_with("/windows/c/"));
             if path.starts_with("/windows/c/users/") { assert_eq!(*path, "/windows/c/users/Public", "image stages no account profile"); }
-            assert!(*mode == "040755" || *mode == "041777", "{path} {mode}");
+            assert!(*mode == 0o755 || *mode == 0o1777, "{path} {mode:o}");
         }
     }
     #[test]
@@ -83,6 +67,10 @@ mod tests {
         assert!(unit.contains(" oxide-windows-registry.socket oxide-windows-setup.service\n"));
         assert!(dropin.contains("Requires=oxide-windows-profile@%i.service\n"));
         assert!(dropin.contains("After=oxide-windows-profile@%i.service\n"));
-        assert!(UNIT.ends_with("oxide-windows-profile@.service") && DROPIN.starts_with(DROPIN_DIR) && DROPIN_DIR.ends_with("user@.service.d"));
+        let mut tree = Tree::default();
+        add(&mut tree, Path::new("/bin/true")).unwrap();
+        assert!(tree.get(&format!("{}/{UNIT}", super::super::runtime::SYSTEM_UNIT_DIR)).is_some());
+        assert!(tree.get(&format!("{}/{DROPIN}", super::super::runtime::USER_MANAGER_DROPIN_DIR)).is_some());
+        assert!(super::super::runtime::USER_MANAGER_DROPIN_DIR.ends_with("/user@.service.d"));
     }
 }

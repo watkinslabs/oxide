@@ -92,3 +92,21 @@ fn an_account_link_in_its_profile_is_never_followed() {
     assert!(matches!(copy_into(&template(&users), &users, "bob", uid, gid), Err(ProfileError::Io(_))), "no profile, no copy");
     fs::remove_dir_all(base).unwrap();
 }
+
+/// A previous template a union mount cannot move (`EXDEV`, a lower-layer
+/// directory) is removed in place; any other rename failure stands.
+#[test]
+fn an_unmovable_previous_template_is_removed_in_place() {
+    let dir = std::env::temp_dir().join(format!("oxide-default-retire-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (target, retired) = (dir.join("Default"), dir.join("Default.old"));
+    std::fs::create_dir_all(target.join("Desktop")).unwrap();
+    let exdev = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::CrossesDevices));
+    retire(&target, &retired, exdev).unwrap();
+    assert!(!target.exists() && !retired.exists());
+    std::fs::create_dir_all(&target).unwrap();
+    let denied = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    assert_eq!(retire(&target, &retired, denied).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(target.is_dir(), "only a move the mount refuses falls back to removal");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

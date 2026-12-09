@@ -6,6 +6,6 @@
 //! lookup, the headless capture boot, injection, publication).
 mod build;
 mod capture;
-mod record;
+pub(crate) mod record;
 mod units;
 pub(crate) use build::ensure;
