@@ -2,7 +2,7 @@
 // the IRQ setup needs. All published with release stores / acquire loads so the
 // IRQ handler never observes a half-built driver.
 
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::ps2_mouse::PacketMode;
 
@@ -15,6 +15,9 @@ pub(super) static TRANSLATED: AtomicBool = AtomicBool::new(true);
 pub(super) static KBD_ID: AtomicU16 = AtomicU16::new(0);
 pub(super) static AUX_PRESENT: AtomicBool = AtomicBool::new(false);
 pub(super) static AUX_MODE: AtomicU8 = AtomicU8::new(AUX_MODE_BARE);
+/// Protocol model of the auxiliary device (evdev `id.version`); the vmmouse
+/// backdoor version, else 0.
+pub(super) static AUX_MODEL: AtomicU32 = AtomicU32::new(0);
 pub(super) static AUX_IRQ_ENABLED: AtomicBool = AtomicBool::new(false);
 pub(super) static BSP_APIC_ID: AtomicU64 = AtomicU64::new(0);
 pub(super) static DEVICE_WINDOW_BASE: AtomicU64 = AtomicU64::new(0);
@@ -42,6 +45,7 @@ pub fn irq_enabled() -> bool { IRQ_ENABLED.load(Ordering::Acquire) }
 const AUX_MODE_BARE: u8 = 0;
 const AUX_MODE_WHEEL: u8 = 1;
 const AUX_MODE_EXPLORER: u8 = 2;
+const AUX_MODE_VMMOUSE: u8 = 3;
 
 /// Persist the hardware-negotiated PS/2 packet layout before AUX IRQ delivery. # C: O(1)
 pub(super) fn set_aux_mode(mode: PacketMode) {
@@ -49,6 +53,7 @@ pub(super) fn set_aux_mode(mode: PacketMode) {
         PacketMode::Bare => AUX_MODE_BARE,
         PacketMode::Wheel => AUX_MODE_WHEEL,
         PacketMode::Explorer => AUX_MODE_EXPLORER,
+        PacketMode::VmMouse => AUX_MODE_VMMOUSE,
     };
     AUX_MODE.store(value, Ordering::Release);
 }
@@ -58,6 +63,7 @@ pub(super) fn aux_mode() -> PacketMode {
     match AUX_MODE.load(Ordering::Acquire) {
         AUX_MODE_WHEEL => PacketMode::Wheel,
         AUX_MODE_EXPLORER => PacketMode::Explorer,
+        AUX_MODE_VMMOUSE => PacketMode::VmMouse,
         _ => PacketMode::Bare,
     }
 }
