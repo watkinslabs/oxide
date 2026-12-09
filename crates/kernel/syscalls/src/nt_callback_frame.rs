@@ -5,13 +5,17 @@
 use crate::nt_callback_fp_layout as layout;
 use sched::Task;
 
-/// Save the callee-saved FP set of the live user state. # C: O(FPU image)
+/// Save the callee-saved FP set of the live user state. Never inlined: its
+/// image temporaries must not stay reserved in the waiting frame across a
+/// callback (KI-2346). # C: O(FPU image)
+#[inline(never)]
 pub(crate) fn save_fp(task: &Task, out: &mut [u8; sched::nt_callback::FP_BYTES]) {
     with_fpu_image(task, |image| { extract(image, out); false });
 }
 
 /// Put a saved callee-saved FP set back into the live user state.
-/// # C: O(FPU image)
+/// Never inlined, as `save_fp`. # C: O(FPU image)
+#[inline(never)]
 pub(crate) fn restore_fp(task: &Task, saved: &[u8; sched::nt_callback::FP_BYTES]) {
     with_fpu_image(task, |image| patch(image, saved));
 }

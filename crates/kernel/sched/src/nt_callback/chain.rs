@@ -43,21 +43,38 @@ impl<S: StackTop> Chain<S> {
     pub const fn new() -> Self { Self { levels: Vec::new() } }
     /// # C: O(1)
     pub fn depth(&self) -> usize { self.levels.len() }
-    /// Admit one more level; the returned pointer stays valid until `pop`.
+    /// Admit one more level on `stack`, built in place in the chain's
+    /// storage with no reply and a zeroed FP set; the returned pointer stays
+    /// valid until `pop`. Nothing level-sized is built on the caller's stack,
+    /// which a waiting frame would keep reserved across the callback.
     /// # C: O(1) amortized
-    pub fn push(&mut self, level: Level<S>) -> Result<*mut Level<S>, Refused> {
-        if self.levels.len() >= NT_CALLBACK_DEPTH { return Err(Refused::Depth); }
+    pub fn push(&mut self, stack: S, exception_list: u64) -> Result<*mut Level<S>, Refused> {
+        let len = self.levels.len();
+        if len >= NT_CALLBACK_DEPTH { return Err(Refused::Depth); }
         // Reserve every slot at once while no level address is live; later
         // pushes never reallocate.
-        if self.levels.is_empty() && self.levels.try_reserve_exact(NT_CALLBACK_DEPTH).is_err() { return Err(Refused::Memory); }
-        self.levels.push(level);
-        let at: *mut Level<S> = self.levels.last_mut().map_or(core::ptr::null_mut(), |level| level as *mut Level<S>);
-        Ok(at)
+        if len == 0 && self.levels.try_reserve_exact(NT_CALLBACK_DEPTH).is_err() { return Err(Refused::Memory); }
+        if self.levels.capacity() <= len { return Err(Refused::Memory); }
+        // SAFETY: `len < capacity` (checked above), so slot `len` is allocated
+        // and unused; every field is written before `set_len` publishes it.
+        unsafe {
+            let at = self.levels.as_mut_ptr().add(len);
+            core::ptr::addr_of_mut!((*at).stack).write(stack);
+            core::ptr::addr_of_mut!((*at).saved_sp).write(0);
+            core::ptr::addr_of_mut!((*at).reply).write(None);
+            core::ptr::addr_of_mut!((*at).fp).write_bytes(0, 1);
+            core::ptr::addr_of_mut!((*at).exception_list).write(exception_list);
+            self.levels.set_len(len + 1);
+            Ok(at)
+        }
     }
     /// The newest level, which `NtCallbackReturn` completes. # C: O(1)
     pub fn newest(&mut self) -> Option<&mut Level<S>> { self.levels.last_mut() }
     /// Remove the newest level once its waiting frame runs again. # C: O(1)
     pub fn pop(&mut self) -> Option<Level<S>> { self.levels.pop() }
+    /// As `pop`, handing back only the level's stack: a waiting frame that
+    /// read the level in place keeps no copy of it. # C: O(1)
+    pub fn pop_stack(&mut self) -> Option<S> { self.levels.pop().map(|level| level.stack) }
     /// Entry top with every level active: the newest stack, else `base`. # C: O(1)
     pub fn entry_top(&self, base: *mut u8) -> *mut u8 { self.levels.last().map_or(base, |level| level.stack.top()) }
     /// Entry top once the newest level completes: the next-newest stack, else

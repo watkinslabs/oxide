@@ -11,7 +11,11 @@ pub(crate) const SIGKILL: i32 = 9;
 /// it instead of `TREE`.
 pub(crate) static MEMCG_INDEX: crate::memcg::MemcgIndex = crate::memcg::MemcgIndex::new();
 
-pub(crate) static TREE: Spinlock<Tree, TaskListClass> = Spinlock::new(Tree::with_memcg_index(&MEMCG_INDEX));
+/// Lock-free tid -> cgid membership for the hierarchy below; the scheduler
+/// switch path and fault/charge paths read it instead of `TREE`.
+pub(crate) static TASK_INDEX: crate::tree::TaskIndex = crate::tree::TaskIndex::new();
+
+pub(crate) static TREE: Spinlock<Tree, TaskListClass> = Spinlock::new(Tree::with_indexes(&MEMCG_INDEX, &TASK_INDEX));
 
 /// The hierarchy root's flag word (Linux `cgrp_dfl_root.flags`). cgroup v2 has
 /// ONE default root, so these are hierarchy-wide rather than per-mount: a

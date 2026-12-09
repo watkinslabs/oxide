@@ -29,3 +29,13 @@ oxide_syscall_entry
 => <ext4::rootfs::inode::special::inode_ops::Ext4StatInodeOps as vfs::inode_ops::InodeOps>::lookup
 -> ext4::rootfs::inode::regular::build::build_file_inode
 end
+
+# KI-2346: the frames a synchronous NT user callback keeps on the waiting
+# stack while user code runs (and pins under every nested level). Pinned at
+# 424 B (was 912 B for `sync::call` alone, which took the #DF: the level's
+# image, its entry frame and the FP set were built in the waiting frame).
+chain nt-callback-waiting-frame 576
+syscalls::nt_user_callback::sync::call
+-> syscalls::nt_user_callback::sync::park
+-> oxide_nt_callback_enter
+end

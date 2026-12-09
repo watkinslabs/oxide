@@ -320,12 +320,13 @@ pub fn memory_oom_group(cgid: u64) -> bool {
 }
 
 /// Cgroup id currently owning `pid`'s memory charges. Root is returned when
-/// cgroup v2 is unmounted or the task has no explicit membership.
-/// # C: O(log n)
-pub fn cgroup_of(pid: u64) -> u64 {
-    let t = TREE.lock();
-    t.cgroup_of(pid)
-}
+/// cgroup v2 is unmounted or the task has no explicit membership. Reads the
+/// RCU membership index, never `TREE`: the scheduler calls this from the
+/// context switch with its runqueue lock held, and a `TREE` holder can take
+/// a runqueue lock from a wakeup in an interrupt (KI-1554).
+/// # C: O(chain)
+/// # Ctx: any, including IRQ and runqueue-locked; takes no lock
+pub fn cgroup_of(pid: u64) -> u64 { state::TASK_INDEX.get(pid).unwrap_or(ROOT_CGROUP) }
 
 /// Charge a completed block I/O of `bytes` to `pid`'s cgroup io.stat.
 /// No-op when unmounted. `is_write` selects r/w counters.

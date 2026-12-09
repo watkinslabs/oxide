@@ -7,7 +7,7 @@ use super::sync_layout::{self, Arch, Interrupted};
 use crate::arch_frame::UserRegs;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
-use sched::nt_callback::chain::{Level, Refused, Reply};
+use sched::nt_callback::chain::{Refused, Reply};
 use sched::Task;
 use sync::IrqGate;
 
@@ -57,6 +57,16 @@ pub(crate) fn call(entry: Entry, payload: &[u8]) -> Result<Reply, u64> {
 /// # Ctx: NT syscall work fn, IRQs on, no lock held
 pub(crate) fn call_with(entry: Entry, payload: &mut [u8], patch: impl FnOnce(u64, &mut [u8])) -> Result<Reply, u64> {
     let task = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(STATUS_INVALID_PARAMETER)?;
+    let (stack, frame) = prepare(&task, entry, payload, patch)?;
+    park(&task, stack, frame)
+}
+
+/// Write the level's user-stack image and build its entry frame on a fresh
+/// level stack. Never inlined: the image and its temporaries die here, so the
+/// waiting frame `park` keeps across the callback stays small (KI-2346).
+/// # C: O(payload); # Sleeps: usercopy
+#[inline(never)]
+fn prepare(task: &Task, entry: Entry, payload: &mut [u8], patch: impl FnOnce(u64, &mut [u8])) -> Result<(sched::kstack::GuardedStack, *mut UserRegs), u64> {
     let waiting = crate::arch_frame::current_user_regs();
     if waiting.is_null() { return Err(STATUS_INVALID_PARAMETER); }
     // SAFETY: the live user frame of this syscall; read only — the waiting
@@ -65,7 +75,7 @@ pub(crate) fn call_with(entry: Entry, payload: &mut [u8], patch: impl FnOnce(u64
     let from = interrupted(waiting);
     let (image, pc, regs) = match entry {
         Entry::Dispatcher { id } => {
-            let pc = dispatcher(&task).ok_or(STATUS_ENTRYPOINT_NOT_FOUND)?;
+            let pc = dispatcher(task).ok_or(STATUS_ENTRYPOINT_NOT_FOUND)?;
             let at = sync_layout::dispatcher_data(ARCH, from.sp, payload.len()).ok_or(STATUS_STACK_OVERFLOW)?;
             patch(at, payload);
             let image = sync_layout::dispatcher(ARCH, from, id, payload).ok_or(STATUS_STACK_OVERFLOW)?;
@@ -80,40 +90,51 @@ pub(crate) fn call_with(entry: Entry, payload: &mut [u8], patch: impl FnOnce(u64
     };
     if uaccess::copy_to_user(image.at, &image.bytes).is_err() { return Err(STATUS_STACK_OVERFLOW); }
     let stack = sched::kstack::alloc().ok_or(STATUS_STACK_OVERFLOW)?;
-    let top = stack.top();
-    sched::kstack::note_owner(top, task.tid);
+    sched::kstack::note_owner(stack.top(), task.tid);
     let return_leg = match entry { Entry::Routine { return_leg, .. } => return_leg, Entry::Dispatcher { .. } => 0 };
-    let frame = build_frame(top, waiting, pc, image.usp, regs, return_leg).ok_or(STATUS_STACK_OVERFLOW)?;
-    let mut fp = [0u8; sched::nt_callback::FP_BYTES];
-    crate::nt_callback_frame::save_fp(&task, &mut fp);
+    let frame = build_frame(stack.top(), waiting, pc, image.usp, regs, return_leg).ok_or(STATUS_STACK_OVERFLOW)?;
+    Ok((stack, frame))
+}
+
+/// Admit the level, enter user mode on its stack and wait for its return.
+/// The waiting frame keeps only the level pointer and the IRQ flags across
+/// the callback: the saved FP set lives in the level itself, written and
+/// read in place (KI-2346). # C: O(1) plus the callback; # Sleeps: yes
+#[inline(never)]
+fn park(task: &Task, stack: sched::kstack::GuardedStack, frame: *mut UserRegs) -> Result<Reply, u64> {
+    let top = stack.top();
     let exception_list = uaccess::get_user_u64(task.nt_teb() + TEB_EXCEPTION_LIST).unwrap_or(0);
-    // SAFETY: syscall process context with no lock held; restored below on
-    // every path before returning to the caller.
+    // Admitted with IRQs on: only this task completes or clears its own
+    // chain, and it is in this function until the level is popped below.
+    let level = task.nt_user_callbacks.lock()
+        .push(stack, exception_list)
+        .map_err(|(Refused::Depth | Refused::Memory)| STATUS_STACK_OVERFLOW)?;
+    // SAFETY: `level` stays valid until the pop below (chain storage is fixed
+    // while levels are live) and nothing else touches it before the enter.
+    crate::nt_callback_frame::save_fp(task, unsafe { &mut (*level).fp });
+    // SAFETY: syscall process context with no lock held; restored below
+    // before anything that may sleep.
     let flags = unsafe { ArchIrqGate::save_disable() };
-    let level = task.nt_user_callbacks.lock().push(Level { stack, saved_sp: 0, reply: None, fp, exception_list });
-    let level = match level {
-        Ok(level) => level,
-        Err(Refused::Depth | Refused::Memory) => {
-            // SAFETY: pairs with the save_disable above.
-            unsafe { ArchIrqGate::restore(flags); }
-            return Err(STATUS_STACK_OVERFLOW);
-        }
-    };
     task.entry_top.store(top, Ordering::Release);
     // SAFETY: IRQs masked; `top` is the level stack this task just took.
     unsafe { publish(top as u64); }
-    // SAFETY: IRQs masked, `frame` sits at the published top of the level's
-    // own stack, `saved_sp` lives in the chain's fixed storage until the
-    // level is popped below, and the caller holds no lock (Ctx above).
+    // SAFETY: IRQs masked, the entry frame sits at the published top of the
+    // level's own stack, `saved_sp` lives in the chain's fixed storage until
+    // the level is popped below, and the caller holds no lock (Ctx above).
     unsafe { enter(&mut (*level).saved_sp, frame); }
-    // Back on the waiting stack: the level is complete and off-CPU use.
-    let done = task.nt_user_callbacks.lock().pop();
-    // SAFETY: pairs with the save_disable above.
+    // SAFETY: pairs with the save_disable above. Back on the waiting stack:
+    // the level is complete and its stack is off-CPU use.
     unsafe { ArchIrqGate::restore(flags); }
-    let done = done.ok_or(STATUS_INVALID_PARAMETER)?;
-    crate::nt_callback_frame::restore_fp(&task, &done.fp);
-    let _ = uaccess::put_user_u64(task.nt_teb() + TEB_EXCEPTION_LIST, done.exception_list);
-    done.reply.ok_or(STATUS_INVALID_PARAMETER)
+    // SAFETY: the completed level is still in the chain, unaliased (see push).
+    let (reply, exception_list) = unsafe {
+        crate::nt_callback_frame::restore_fp(task, &(*level).fp);
+        ((*level).reply, (*level).exception_list)
+    };
+    let _ = uaccess::put_user_u64(task.nt_teb() + TEB_EXCEPTION_LIST, exception_list);
+    // The stack is freed here, after the chain lock is released.
+    let stack = task.nt_user_callbacks.lock().pop_stack().ok_or(STATUS_INVALID_PARAMETER)?;
+    drop(stack);
+    reply.ok_or(STATUS_INVALID_PARAMETER)
 }
 
 /// `NtCallbackReturn`: complete the newest level. Returns only when no
