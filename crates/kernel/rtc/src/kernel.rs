@@ -118,7 +118,7 @@ struct RtcChar;
 
 impl CharDevOps for RtcChar {
     fn open_file(&self, devt: Devt, _file: &File) -> KResult<()> {
-        class::with(id_of(devt), |st, _| crate::dev::open(st)).map_err(verr)
+        class::open(id_of(devt)).map_err(verr)
     }
     fn read_file(&self, devt: Devt, _file: &File, _off: u64, buf: &mut [u8]) -> KResult<usize> {
         let id = id_of(devt);

@@ -27,6 +27,13 @@ pub fn with<R>(id: usize, f: impl FnOnce(&mut ClassState, &RtcDevice) -> Result<
     f(st, &dev)
 }
 
+/// `rtc_dev_open` for minor `id`: a minor with no class device is `ENXIO`,
+/// as an open of a number no character device answers. # C: O(1)
+pub fn open(id: usize) -> Result<(), Errno> {
+    if SLOTS.get(id).map_or(true, |s| s.lock().is_none()) { return Err(Errno::Enxio); }
+    with(id, |st, _| crate::dev::open(st))
+}
+
 /// Published device ids. # C: O(RTC_MAX)
 pub fn ids() -> Vec<usize> { (0..RTC_MAX).filter(|i| SLOTS[*i].lock().is_some()).collect() }
 

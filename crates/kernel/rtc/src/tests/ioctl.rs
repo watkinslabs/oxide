@@ -212,3 +212,9 @@ fn every_class_errno_survives_the_vfs_boundary() {
         assert_eq!(crate::dev::to_vfs(e) as i32, e.as_i32(), "{e:?}");
     }
 }
+
+#[test]
+fn opening_a_minor_without_a_class_device_is_enxio() {
+    assert_eq!(crate::class::open(3), Err(Errno::Enxio));
+    assert_eq!(crate::class::open(99), Err(Errno::Enxio));
+}
