@@ -152,8 +152,8 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   setup account's HKCU exported by machine setup after a completed install,
   less `Volatile Environment` (rewritten per logon) and `Software\Microsoft\
   Windows\CurrentVersion\Explorer\Shell Folders` (expanded paths naming the
-  setup account's profile; shell folder resolution rebuilds it from `User
-  Shell Folders`), with every other `REG_SZ`/`REG_EXPAND_SZ` value whose
+  setup account's profile; each logon rebuilds it from `User Shell
+  Folders`), with every other `REG_SZ`/`REG_EXPAND_SZ` value whose
   text is the setup account's profile directory or lies below it rewritten
   as `REG_EXPAND_SZ` `%USERPROFILE%<rest>` (the setup shell's expanded
   `Environment` `TEMP`/`TMP`); an absent per-account database is created from it and
@@ -166,7 +166,13 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   `SESSIONNAME`, from the account's profile record, its `User Shell Folders`
   (`%USERPROFILE%` expanded; absent folders `AppData\Roaming` and
   `AppData\Local` below the profile) and `ActiveComputerName`. It is the
-  key's only writer; every process environment reads it (`31e§5`).
+  key's only writer; every process environment reads it (`31e§5`). The same
+  logon writes HKCU `Shell Folders` (`REG_SZ`) for every `User Shell
+  Folders` value: `REG_SZ` text and `REG_EXPAND_SZ` text not starting with
+  `%` verbatim, `%USERPROFILE%`-prefixed text expanded; other variables are
+  left to shell folder resolution, which rewrites a value whenever it
+  resolves that folder. A new account's cache is complete before its first
+  program runs.
 - The system endpoint is socket-activated: the service manager owns
   `/run/oxide/windows/registry.sock` (mode 0666) and passes the listener;
   `registryd --machine` binds it itself only when none is passed.
@@ -174,5 +180,6 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   administrator write of the machine hive, create-existing as open, handle
   grant per operation, inherited descriptors, descriptor query/set, privilege
   for hive load, no machine value in a per-account database, first-run copy
-  of the Default hive and its re-securing, Default hive exclusions, audio
+  of the Default hive and its re-securing, Default hive exclusions, logon
+  shell folder cache of a new account, audio
   endpoint store descriptor, activation variables.
