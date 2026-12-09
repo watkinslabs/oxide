@@ -2,13 +2,9 @@ use alloc::vec::Vec;
 use ipc::win32_gdi::FontSpace;
 use syscall::nt_native_gdi as abi;
 
-/// Snapshot inputs and preserve the query's DWORD failure domain. # C: O(count)
-pub(crate) fn begin_query(request: abi::QueryRequest) -> u64 {
-    begin_query_in(request, FontSpace::IDENTITY)
-}
-
-/// The same query for a font realized in `space`: the request already
-/// carries device sizes and the answer returns to logical units.
+/// Snapshot inputs and preserve the query's DWORD failure domain, for a
+/// font realized in `space`: the request already carries device sizes and
+/// the answer returns to logical units.
 /// # C: O(count) plus backend
 pub(crate) fn begin_query_in(request: abi::QueryRequest, space: FontSpace) -> u64 {
     let failure = request.failure();
