@@ -1,8 +1,8 @@
-use super::{RasterFont, RasterError};
+use super::{Outline, RasterError};
 
 pub struct FontMeasurement { pub width: i32, pub height: i32, pub fit: u32, pub cumulative: Vec<i32> }
 
-impl RasterFont {
+impl Outline {
     /// Measure selected glyph IDs without Unicode decoding or a second font realization.
     pub fn measure_glyphs(&self, glyphs: &[u16], max_extent: i32) -> Result<FontMeasurement, RasterError> {
         let mut cumulative = Vec::with_capacity(glyphs.len());
@@ -67,8 +67,7 @@ impl RasterFont {
             bytes[44 + index * 2..46 + index * 2].copy_from_slice(&value.to_le_bytes());
         }
         bytes[52] = u8::from(italic != 0);
-        // Static substitution is fixed-pitch TrueType, vector, modern family; ANSI charset.
-        bytes[55] = 0x36;
+        // Pitch, family and charset are the realized face's: the caller's identity.
         Ok(bytes)
     }
 }

@@ -131,7 +131,7 @@ fn measure_request(dc: u64, kind: u32) -> Option<MeasureRequest> {
     Some(MeasureRequest { version: text_abi::VERSION, size: core::mem::size_of::<MeasureRequest>() as u32,
         dc, kind, count: 0, height, width, weight, italic, max_extent: 0, flags: 0,
         text: 0, metrics: 0, extent: 0, fit: 0, cumulative: 0,
-        break_extra: state.break_extra, break_rem: state.break_rem })
+        break_extra: state.break_extra, break_rem: state.break_rem, face: font.face })
 }
 
 pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text: u64, count: u32, dx: u64, code_page: u32) -> u64 {
@@ -157,7 +157,7 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
         width, weight, italic, foreground, background, has_rect: has_rect as u32, reserved: 0,
         background_mode: state.attributes.background_mode, alignment: state.attributes.alignment,
         current_x: state.attributes.current_position.0, current_y: state.attributes.current_position.1,
-        break_extra: state.break_extra, break_rem: state.break_rem };
+        break_extra: state.break_extra, break_rem: state.break_rem, face: font.face };
     let Some(request) = request.translated(state.origin) else { text_trace::refused(dc, b"coordinates"); return 0; };
     let answer = crate::nt_native_gdi::begin(request);
     let drawn = syscall::nt_native_gdi::answer_drawn(answer);

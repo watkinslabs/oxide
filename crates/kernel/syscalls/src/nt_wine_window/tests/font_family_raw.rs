@@ -3,7 +3,7 @@ use std::vec;
 use ipc::win32_gdi::{Font, GdiManager};
 use syscall::nt_native_gdi as abi;
 
-fn font() -> Font { Font { height: -19, width: 7, weight: 700, italic: true } }
+fn font() -> Font { Font::sized(-19, 7, 700, true) }
 
 fn query(ordinal: u64, args: &[u64], fetched: Option<u64>) -> abi::QueryRequest {
     match raw::decode(ordinal, args, fetched).unwrap().unwrap() {

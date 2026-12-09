@@ -47,7 +47,7 @@ fn request(dc: u32, count: u32, advances: u64) -> abi::TextRequest {
         rect: [0, 0, 0, 0], height: SIZE as i32, width: 0, weight: 400, italic: 0,
         foreground: INK, background: PAPER, has_rect: 0, reserved: 0,
         background_mode: abi::BACKGROUND_OPAQUE, alignment: 0, current_x: 0, current_y: 0,
-        break_extra: 0, break_rem: 0 }
+        break_extra: 0, break_rem: 0, face: syscall::nt_native_gdi::LogicalFace::NONE }
 }
 
 /// Paired deltas the reference script layer builds: one advance per unit and

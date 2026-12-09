@@ -55,7 +55,7 @@ fn side_bearings_come_from_the_faces_own_horizontal_header() {
     native::prepare_fonts().unwrap();
     let font = native::selected_font_with_width(16, 0, 400, 0).unwrap();
     let bytes = native::selected_bytes(400, 0).unwrap();
-    let hhea = native::font_height::table(bytes, b"hhea").unwrap();
+    let hhea = native::font_height::table(&bytes, b"hhea").unwrap();
     let (result, data) = run(&abi::QueryRequest { capacity: abi::CHAR_WIDTH_INFO_BYTES,
         ..request(abi::QUERY_WIDTH_INFO) }, &[]).unwrap();
     assert_eq!((result, data.len()), (1, 12));

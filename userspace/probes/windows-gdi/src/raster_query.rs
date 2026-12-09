@@ -1,4 +1,4 @@
-use super::{RasterFont, RasterError};
+use super::{Outline, RasterError};
 
 /// One rasterized glyph: whole-pixel placement, size, advance and coverage.
 pub struct GlyphRaster {
@@ -6,7 +6,7 @@ pub struct GlyphRaster {
     pub advance: i32, pub coverage: Vec<u8>,
 }
 
-impl RasterFont {
+impl Outline {
     /// Supported character codes of the selected resource, ascending. # C: O(chars log chars)
     pub fn character_codes(&self) -> Vec<u32> {
         let mut codes: Vec<u32> = self.font.chars().keys().map(|c| *c as u32).collect();

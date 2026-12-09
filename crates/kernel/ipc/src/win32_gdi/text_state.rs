@@ -87,7 +87,7 @@ mod tests {
         let dc = gdi.create_dc(20, 30).unwrap();
         let old = gdi.text_state(dc).unwrap();
         assert_eq!(old.attributes, TextAttributes::default());
-        let font = Font { height: 22, width: 11, weight: 700, italic: true };
+        let font = Font::sized(22, 11, 700, true);
         let handle = gdi.create_font(font).unwrap();
         gdi.select_font(dc, handle).unwrap();
         assert_eq!(gdi.text_state(dc).unwrap().font, font);

@@ -123,8 +123,17 @@ const MAX_SURFACE_PIXELS: usize = 16 * 1024 * 1024;
 pub const SURFACE_BITS_PER_PIXEL: u32 = 32;
 
 
+/// A logical font as every realization request names it: the size fields
+/// and the face-selection fields of the canonical `LOGFONTW` (`31ge§12`).
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct Font { pub height: i32, pub width: i32, pub weight: i32, pub italic: bool }
+pub struct Font { pub height: i32, pub width: i32, pub weight: i32, pub italic: bool, pub face: syscall::nt_native_gdi::LogicalFace }
+
+impl Font {
+    /// A size-only logical font naming no face. # C: O(1)
+    pub const fn sized(height: i32, width: i32, weight: i32, italic: bool) -> Self {
+        Self { height, width, weight, italic, face: syscall::nt_native_gdi::LogicalFace::NONE }
+    }
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TextMetrics { pub height: i32, pub ascent: i32, pub descent: i32, pub average_width: i32, pub max_width: i32, pub character_width: i32 }
@@ -257,7 +266,7 @@ mod tests {
     fn dc_font_selection_names_the_face_its_metrics_are_realized_from() {
         let mut gdi = GdiManager::new();
         let dc = gdi.create_dc(800, 600).unwrap();
-        let face = Font { height: 20, width: 10, weight: 400, italic: false };
+        let face = Font::sized(20, 10, 400, false);
         let font = gdi.create_font(face).unwrap();
         assert_eq!(gdi.select_font(dc, font), Ok(DEFAULT_DC_FONT_HANDLE));
         assert_eq!(gdi.selected_font(dc), Ok(face));
@@ -267,7 +276,7 @@ mod tests {
     fn deleting_selected_font_preserves_the_face_until_deselection() {
         let mut gdi = GdiManager::new();
         let dc = gdi.create_dc(10, 10).unwrap();
-        let face = Font { height: 12, width: 0, weight: 400, italic: false };
+        let face = Font::sized(12, 0, 400, false);
         let font = gdi.create_font(face).unwrap();
         gdi.select_font(dc, font).unwrap();
         gdi.delete_object(font).unwrap();

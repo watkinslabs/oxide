@@ -3,10 +3,8 @@ use super::{stock_object, Font, StockDescription, FontRecord, GdiError, LOGFONTW
 /// `LOGFONTW` field offsets this profile writes past the metric fields the
 /// font record itself owns: the charset byte, the pitch-and-family byte, and
 /// the face-name array with its unit capacity.
-const CHARSET: usize = 23;
-const PITCH_AND_FAMILY: usize = 27;
-const FACE: usize = 28;
-const FACE_UNITS: usize = 31;
+/// `DEFAULT_CHARSET`: every profile face asks for the default character set.
+const DEFAULT_CHARSET: u8 = 1;
 pub const NONCLIENT_BYTES: usize = 504;
 pub const NONCLIENT_LEGACY_BYTES: usize = 500;
 const DEFAULT_GUI_FONT: u32 = 17;
@@ -82,13 +80,8 @@ pub fn logfont(role: NonclientFont) -> Result<[u8; LOGFONTW_BYTES], GdiError> {
     let StockDescription::Font(font) = stock.description else { return Err(GdiError::NoSuchObject); };
     let mut logical = font.logical;
     logical.weight = if role == NonclientFont::Caption { CAPTION_WEIGHT } else { BODY_WEIGHT };
-    let mut record = FontRecord::from_font(logical)?.bytes();
-    record[CHARSET] = 1;
-    record[PITCH_AND_FAMILY] = font.pitch_and_family;
-    for (i, unit) in font.face.encode_utf16().take(FACE_UNITS).enumerate() {
-        record[FACE + i * 2..FACE + 2 + i * 2].copy_from_slice(&unit.to_le_bytes());
-    }
-    Ok(record)
+    logical.face.charset = DEFAULT_CHARSET;
+    Ok(FontRecord::from_font(logical)?.bytes())
 }
 
 /// Logical font the profile names for menu text: the live `lfMenuFont` while a
@@ -106,6 +99,7 @@ fn stock_face() -> Option<Font> {
     let StockDescription::Font(font) = stock_object(DEFAULT_GUI_FONT)?.description else { return None; };
     let mut logical = font.logical;
     logical.weight = BODY_WEIGHT;
+    logical.face.charset = DEFAULT_CHARSET;
     Some(logical)
 }
 

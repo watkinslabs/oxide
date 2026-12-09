@@ -22,8 +22,6 @@ const TMPF_TRUETYPE: u8 = 0x04;
 /// A private font resource is not shared with other processes.
 const FR_PRIVATE: u32 = 0x10;
 const MAX_FONT_BYTES: u64 = 16 * 1024 * 1024;
-/// Font names without a path component are resolved against this directory.
-const SYSTEM_FONT_DIRECTORY: &str = "/usr/share/fonts";
 
 pub(super) fn execute(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
     match request.kind {
@@ -38,14 +36,15 @@ pub(super) fn execute(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32
     }
 }
 
-/// A resource name is a full path, or a bare name resolved in the font
-/// directory; anything else names nothing. # C: O(name)
+/// A resource name is a full path, or a bare name resolved in the Windows
+/// font folder and then the runtime's; anything else names nothing. # C: O(name)
 fn resolve(input: &[u16]) -> Option<String> {
     let units: Vec<u16> = input.iter().copied().take_while(|unit| *unit != 0).collect();
     let name = String::from_utf16(&units).ok()?;
     if name.starts_with('\\') || name.starts_with('/') { return Some(name.replace('\\', "/")); }
     if name.contains('\\') || name.contains('/') { return None; }
-    Some(format!("{SYSTEM_FONT_DIRECTORY}/{name}"))
+    let folders = super::super::font_init::Folders::installed();
+    super::super::font_init::system_file_paths(&folders, &name).into_iter().next().map(|path| path.to_string_lossy().into_owned())
 }
 
 fn load(path: &str) -> Option<Vec<u8>> {
@@ -62,12 +61,12 @@ fn style(bytes: &[u8]) -> Option<(i32, bool)> {
     Some((i32::from(word(os2, 4)?), word(os2, 62)? & 1 != 0))
 }
 
+/// Add every face of a font file, bitmap faces included; the faces added. # C: O(file faces)
 fn add(input: &[u16], flags: u32) -> Option<u32> {
     let _ = flags & FR_PRIVATE;
     let path = resolve(input)?;
-    let bytes = load(&path)?;
-    let (weight, italic) = style(&bytes)?;
-    registry::install(bytes, &path, weight, italic, 0).map(|_| 1)
+    let added = registry::install_file(std::path::Path::new(&path));
+    (added != 0).then_some(added)
 }
 
 fn remove(input: &[u16]) -> bool {
@@ -80,10 +79,8 @@ fn memory(request: &abi::QueryRequest) -> Option<(u32, Vec<u8>)> {
     // SAFETY: the request names a caller buffer in this process, validated for
     // length by the kernel before the callback and read only while it runs.
     let bytes = unsafe { std::slice::from_raw_parts(request.value as *const u8, request.capacity as usize) }.to_vec();
-    let (weight, italic) = style(&bytes)?;
-    let token = registry::next_realization();
-    registry::install(bytes, "", weight, italic, token)?;
-    Some((token, 1u32.to_le_bytes().to_vec()))
+    let (token, added) = registry::install_memory(bytes)?;
+    Some((token, added.to_le_bytes().to_vec()))
 }
 
 fn file_data(request: &abi::QueryRequest) -> Option<(u32, Vec<u8>)> {
@@ -118,7 +115,9 @@ fn font_dir(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)
     let Some(bytes) = load(&path) else { return Some((0, Vec::new())); };
     let em = word(table(&bytes, b"head")?, 18)? as i32;
     let size = super::super::native::font_height::pixel_size(&bytes, FONT_DIR_HEIGHT)?;
-    let Ok(font) = RasterFont::from_bytes(&bytes, size) else { return Some((0, Vec::new())); };
+    let Some(meta) = super::super::face_meta::outline(&bytes) else { return Some((0, Vec::new())); };
+    let identity = windows_gdi::Identity { pitch_and_family: meta.pitch_and_family, ..Default::default() };
+    let Ok(font) = RasterFont::from_bytes(&bytes, size).map(|font| font.with_identity(identity)) else { return Some((0, Vec::new())); };
     let (weight, italic) = style(&bytes)?;
     let tm = font.text_metrics_w(weight, u32::from(italic)).ok()?;
     if tm[55] & TMPF_TRUETYPE == 0 { return Some((0, Vec::new())); }

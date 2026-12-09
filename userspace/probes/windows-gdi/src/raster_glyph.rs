@@ -1,5 +1,5 @@
-use super::{RasterFont, RasterError};
-impl RasterFont {
+use super::{Outline, RasterError};
+impl Outline {
     /// Convert selected resource design units using the same em and logical-width scales.
     pub fn scale_design_units(&self, value: i32, horizontal: bool) -> i32 {
         (value as f32 * self.size / self.font.units_per_em() * if horizontal { self.width_scale } else { 1.0 }).round() as i32

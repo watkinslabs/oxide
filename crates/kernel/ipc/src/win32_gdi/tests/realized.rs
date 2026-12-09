@@ -4,7 +4,7 @@ use super::*;
 
 /// Faces no other test realizes. The table is session-wide and bounded, so
 /// every test that writes or reads it holds the face lock.
-fn face(height: i32) -> Font { Font { height: -1000 - height, width: 0, weight: 400, italic: false } }
+fn face(height: i32) -> Font { Font::sized(-1000 - height, 0, 400, false) }
 
 #[test]
 fn an_unrealized_face_has_no_metrics() {

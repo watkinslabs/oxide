@@ -10,8 +10,12 @@ pub use measure::*;
 #[path = "nt_native_gdi/query.rs"]
 mod query;
 pub use query::*;
+#[path = "nt_native_gdi/face.rs"]
+mod face;
+pub use face::*;
 pub const INFO_CLASS: u64 = 1007;
-pub const VERSION: u32 = 1;
+/// Version 2 appends the logical face to every font-bearing request.
+pub const VERSION: u32 = 2;
 pub const REGISTER: u64 = 0;
 pub const ALPHA_UPLOAD: u64 = 2;
 pub const TRANSPARENT: u32 = 1;
@@ -61,6 +65,7 @@ pub struct TextRequest {
     pub foreground: u32, pub background: u32, pub has_rect: u32, pub reserved: u32,
     pub background_mode: u32, pub alignment: u32, pub current_x: i32, pub current_y: i32,
     pub break_extra: i32, pub break_rem: i32,
+    pub face: LogicalFace,
 }
 
 impl TextRequest {

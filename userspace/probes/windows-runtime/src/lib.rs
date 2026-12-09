@@ -10,6 +10,8 @@
 pub mod native_loader;
 pub mod native_thread;
 pub mod native_gdi;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod nt_registry;
 pub use native_loader::{attach_native_thread, NativeLoaderError};
 pub mod desktop_bridge;
 pub mod initial_environment;

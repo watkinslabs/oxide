@@ -3,6 +3,8 @@ use super::native::font_height::{table, word};
 use super::registry::face_name;
 use windows_gdi::RasterFont;
 const FIXED: usize = 232;
+const OS2_X_HEIGHT: usize = 86;
+const OS2_CAP_HEIGHT: usize = 88;
 fn put(bytes: &mut [u8], offset: usize, value: i32) { bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes()); }
 fn name(bytes: &[u8], id: u16) -> Option<Vec<u8>> {
     let units = face_name(bytes, id)?;
@@ -26,8 +28,12 @@ pub(super) fn metrics(font: &RasterFont, bytes: &[u8], weight: i32, italic: u32)
     put(&mut out, 88, word(hhea, 20)? as i16 as i32);
     // The ABI's italic angle and minimum PPEM fields are zero for this scalable realization.
     put(&mut out, 96, word(head, 18)? as i32);
-    for (dest, source) in [(100, 68), (104, 70), (108, 72), (112, 88), (116, 86)] {
+    for (dest, source) in [(100, 68), (104, 70), (108, 72)] {
         put(&mut out, dest, font.scale_design_units(word(os2, source)? as i16 as i32, false));
+    }
+    // sCapHeight and sxHeight exist from OS/2 version 2; an older record reports zero for both.
+    for (dest, source) in [(112, OS2_CAP_HEIGHT), (116, OS2_X_HEIGHT)] {
+        put(&mut out, dest, font.scale_design_units(word(os2, source).unwrap_or(0) as i16 as i32, false));
     }
     for (dest, source, horizontal) in [(120, 36, true), (124, 42, false), (128, 40, true), (132, 38, false)] {
         put(&mut out, dest, font.scale_design_units(word(head, source)? as i16 as i32, horizontal));

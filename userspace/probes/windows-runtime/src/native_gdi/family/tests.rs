@@ -18,7 +18,7 @@ pub(super) fn request(kind: u32) -> abi::QueryRequest {
     abi::QueryRequest { version: abi::VERSION, size: std::mem::size_of::<abi::QueryRequest>() as u32,
         dc: 1, kind, flags: 0, height: 16, width: 0, weight: 400, italic: 0, first: 0, count: 0,
         input: 0, output: 0x10000, table: 0, offset: 0, capacity: 0, reserved: 0,
-        aux: 0, value: 0, aux_bytes: 0, reserved2: 0 }
+        aux: 0, value: 0, aux_bytes: 0, reserved2: 0, face: syscall::nt_native_gdi::LogicalFace::NONE }
 }
 
 pub(super) fn run(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
@@ -27,7 +27,7 @@ pub(super) fn run(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Ve
     request.aux_bytes = abi::aux_prefix(&request);
     assert!(request.valid(), "the kernel would refuse this shape before the backend sees it");
     let font = native::selected_font_with_width(request.height, request.width, request.weight, request.italic)?;
-    super::execute(&font, native::selected_bytes(request.weight, request.italic)?, &request, input)
+    super::execute(&font, &request, input)
 }
 
 pub(super) fn dword(bytes: &[u8], offset: usize) -> u32 {

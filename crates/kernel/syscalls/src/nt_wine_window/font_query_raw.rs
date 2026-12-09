@@ -31,7 +31,7 @@ pub(crate) fn decode(ordinal: u64, args: &[u64]) -> Option<Result<abi::QueryRequ
     let mut request = abi::QueryRequest { version: abi::VERSION, size: core::mem::size_of::<abi::QueryRequest>() as u32,
         dc: 0, kind, flags: 0, height: 0, width: 0, weight: 0, italic: 0,
         first: 0, count: 0, input: 0, output: 0, table: 0, offset: 0, capacity: 0, reserved: 0,
-        aux: 0, value: 0, aux_bytes: 0, reserved2: 0 };
+        aux: 0, value: 0, aux_bytes: 0, reserved2: 0, face: syscall::nt_native_gdi::LogicalFace::NONE };
     let failure = request.failure();
     if args.len() < count { return Some(Err(failure)); }
     request.dc = args[0];
@@ -70,6 +70,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64], snapshot: impl FnOnce(u64) -> Op
     let failure = request.failure();
     let Some(font) = snapshot(request.dc) else { return Some(failure); };
     request.height = font.height; request.width = font.width; request.weight = font.weight; request.italic = u32::from(font.italic);
+    request.face = font.face;
     if !request.valid() { return Some(failure); }
     Some(enter(request))
 }

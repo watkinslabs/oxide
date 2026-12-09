@@ -28,7 +28,7 @@ fn run() -> Result<std::convert::Infallible, String> {
     let peb = hex(PEB)?;
     windows_runtime::attach_native_thread(&path, teb, peb).map_err(|error| format!("native attachment failed: {error:?}"))?;
     windows_runtime::native_thread::install_factory(&path).map_err(|status| format!("native factory registration failed: {status:#x}"))?;
-    windows_runtime::native_gdi::install().map_err(|error| format!("native text registration failed: {error}"))?;
+    windows_runtime::native_gdi::install(peb).map_err(|error| format!("native text registration failed: {error}"))?;
     windows_runtime::native_loader::install().map_err(|status| format!("native loader registration failed: {status:#x}"))?;
     // No Unix-side object is loaded here: a module's Unix library is opened on
     // demand by the kernel entering the loader helper just registered (`31y§2`).

@@ -1,5 +1,7 @@
 use fontdue::{Font as TrueTypeFont, FontSettings};
+use std::sync::{Arc, OnceLock};
 use crate::{Gdi, GdiError, Rect};
+use crate::fnt::BitmapFace;
 #[path = "raster_measure.rs"]
 mod measure;
 #[path = "raster_glyph.rs"]
@@ -8,12 +10,24 @@ mod glyph;
 mod query;
 #[path = "raster_positioned.rs"]
 mod positioned;
+#[path = "raster_bitmap.rs"]
+mod bitmap;
+#[path = "raster_dispatch.rs"]
+mod dispatch;
 pub use measure::FontMeasurement;
 pub use query::GlyphRaster;
+pub use bitmap::{BitmapRealization, BitmapScale, CodePage};
 
 const MAX_TEXT_PIXELS: usize = 16 * 1024 * 1024;
 pub const ETO_OPAQUE: u32 = 0x0002;
 pub const ETO_CLIPPED: u32 = 0x0004;
+/// `TEXTMETRICW` byte offsets the realized identity owns.
+const TM_UNDERLINED: usize = 53;
+const TM_STRUCK_OUT: usize = 54;
+const TM_PITCH_AND_FAMILY: usize = 55;
+const TM_CHARSET: usize = 56;
+/// `tmUnderlined`/`tmStruckOut` of a face realized with the attribute.
+const TM_ATTRIBUTE_SET: u8 = 0xff;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum RasterError { InvalidFont, InvalidSize, TooLarge }
@@ -21,28 +35,101 @@ pub enum RasterError { InvalidFont, InvalidSize, TooLarge }
 #[derive(Debug)]
 pub enum TextOutputError { Raster(RasterError), Gdi(GdiError) }
 
-pub struct RasterFont { font: TrueTypeFont, size: f32, width_scale: f32 }
+/// One realized face: an outline face at an em size, or a bitmap face at an
+/// integer scale, with the identity the selection gave it.
+pub struct RasterFont { kind: Kind, identity: Identity, metrics: OnceLock<(i32, u32, [u8; 60])> }
+
+/// A parsed outline face, shared by every realization of it at any size:
+/// a face's outlines are parsed once, not once per size.
+#[derive(Clone)]
+pub struct OutlineFace(Arc<TrueTypeFont>);
+
+impl OutlineFace {
+    /// Parse face `index` of an outline file (0 for a single-face file). # C: O(font_size)
+    pub fn parse(bytes: &[u8], index: u32) -> Result<Self, RasterError> {
+        let settings = FontSettings { collection_index: index, ..FontSettings::default() };
+        TrueTypeFont::from_bytes(bytes, settings).map(|font| Self(Arc::new(font))).map_err(|_| RasterError::InvalidFont)
+    }
+}
+
+enum Kind { Outline(Outline), Bitmap(BitmapRealization) }
+
+/// The realization fields a selection decides rather than the face file:
+/// the charset chosen for the request, the face's pitch and family byte,
+/// and the logical underline and strike-out attributes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Identity { pub charset: u8, pub pitch_and_family: u8, pub underline: bool, pub strike_out: bool }
+
+struct Outline { font: Arc<TrueTypeFont>, size: f32, width_scale: f32 }
 
 pub struct RasterSurface { pub width: u32, pub height: u32, pub pixels: Vec<u32> }
 
 impl RasterFont {
     /// Load a TrueType/OpenType font from caller-owned bytes. # C: O(font_size)
     pub fn from_bytes(bytes: &[u8], size: f32) -> Result<Self, RasterError> {
+        Self::from_collection(bytes, 0, size)
+    }
+
+    /// Load face `index` of a TrueType collection, or the face of a single
+    /// font file at index 0. # C: O(font_size)
+    pub fn from_collection(bytes: &[u8], index: u32, size: f32) -> Result<Self, RasterError> {
         if !size.is_finite() || size <= 0.0 { return Err(RasterError::InvalidSize); }
-        let font = TrueTypeFont::from_bytes(bytes, FontSettings { scale: size, ..FontSettings::default() }).map_err(|_| RasterError::InvalidFont)?;
-        Ok(Self { font, size, width_scale: 1.0 })
+        let settings = FontSettings { scale: size, collection_index: index, ..FontSettings::default() };
+        let font = TrueTypeFont::from_bytes(bytes, settings).map_err(|_| RasterError::InvalidFont)?;
+        Ok(Self::outline(Arc::new(font), size))
+    }
+
+    /// An already parsed outline face realized at an em size. # C: O(1)
+    pub fn from_outline(face: &OutlineFace, size: f32) -> Result<Self, RasterError> {
+        if !size.is_finite() || size <= 0.0 { return Err(RasterError::InvalidSize); }
+        Ok(Self::outline(Arc::clone(&face.0), size))
+    }
+
+    fn outline(font: Arc<TrueTypeFont>, size: f32) -> Self {
+        Self { kind: Kind::Outline(Outline { font, size, width_scale: 1.0 }), identity: Identity::default(), metrics: OnceLock::new() }
+    }
+
+    /// A bitmap face realized at its integer scale. # C: O(1)
+    pub fn from_bitmap(face: Arc<BitmapFace>, scale: BitmapScale, codepage: Arc<CodePage>) -> Self {
+        let identity = Identity { charset: face.header.charset, pitch_and_family: face.header.pitch_and_family, ..Identity::default() };
+        Self { kind: Kind::Bitmap(BitmapRealization::new(face, scale, codepage)), identity, metrics: OnceLock::new() }
     }
 
     /// Apply logical average width to glyph geometry and natural advances, not caller lpDx.
-    pub fn with_logical_width(mut self, width: i32) -> Result<Self, RasterError> {
+    pub fn with_logical_width(self, width: i32) -> Result<Self, RasterError> {
         let width = width.checked_abs().ok_or(RasterError::InvalidSize)?;
         if width > syscall::nt_native_gdi::MAX_WIDTH { return Err(RasterError::InvalidSize); }
-        if width == 0 { self.width_scale = 1.0; return Ok(self); }
-        let average = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".chars()
-            .map(|c| self.font.metrics(c, self.size).advance_width as f64).sum::<f64>() / 52.0;
-        if !average.is_finite() || average <= 0.0 { return Err(RasterError::InvalidFont); }
-        self.width_scale = (f64::from(width) / average) as f32;
-        Ok(self)
+        let Self { kind, identity, .. } = self;
+        let kind = match kind { Kind::Outline(outline) => Kind::Outline(outline.with_logical_width(width)?), bitmap => bitmap };
+        Ok(Self { kind, identity, metrics: OnceLock::new() })
+    }
+
+    /// Give the realization the identity its selection decided. # C: O(1)
+    pub fn with_identity(mut self, identity: Identity) -> Self { self.identity = identity; self.metrics = OnceLock::new(); self }
+
+    /// The identity this realization reports. # C: O(1)
+    pub fn identity(&self) -> Identity { self.identity }
+
+    /// Whether this realization is a scalable outline face. # C: O(1)
+    pub fn scalable(&self) -> bool { matches!(self.kind, Kind::Outline(_)) }
+
+    /// Serialize the complete TEXTMETRICW record of this realization,
+    /// computed once per weight and slant asked. # C: O(glyphs) first, O(1) after
+    pub fn text_metrics_w(&self, weight: i32, italic: u32) -> Result<[u8; 60], RasterError> {
+        if let Some((w, i, bytes)) = self.metrics.get() { if (*w, *i) == (weight, italic) { return Ok(*bytes); } }
+        let bytes = self.compute_text_metrics(weight, italic)?;
+        let _ = self.metrics.set((weight, italic, bytes));
+        Ok(bytes)
+    }
+
+    fn compute_text_metrics(&self, weight: i32, italic: u32) -> Result<[u8; 60], RasterError> {
+        let mut bytes = match &self.kind { Kind::Outline(o) => o.text_metrics_w(weight, italic)?, Kind::Bitmap(b) => b.text_metrics_w() };
+        let set = |on: bool| if on { TM_ATTRIBUTE_SET } else { 0 };
+        bytes[TM_UNDERLINED] = set(self.identity.underline);
+        bytes[TM_STRUCK_OUT] = set(self.identity.strike_out);
+        bytes[TM_PITCH_AND_FAMILY] = self.identity.pitch_and_family;
+        bytes[TM_CHARSET] = self.identity.charset;
+        Ok(bytes)
     }
 
     /// Rasterize UTF-16 text into an opaque XRGB tile using native font metrics. # C: O(N_text + pixels)
@@ -81,6 +168,18 @@ impl RasterFont {
         } else {
             gdi.draw_raster(dc, x, y, &surface).map_err(TextOutputError::Gdi)
         }
+    }
+}
+
+impl Outline {
+    /// Apply logical average width to glyph geometry and natural advances. # C: O(52 glyphs)
+    fn with_logical_width(mut self, width: i32) -> Result<Self, RasterError> {
+        if width == 0 { self.width_scale = 1.0; return Ok(self); }
+        let average = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".chars()
+            .map(|c| self.font.metrics(c, self.size).advance_width as f64).sum::<f64>() / 52.0;
+        if !average.is_finite() || average <= 0.0 { return Err(RasterError::InvalidFont); }
+        self.width_scale = (f64::from(width) / average) as f32;
+        Ok(self)
     }
 }
 

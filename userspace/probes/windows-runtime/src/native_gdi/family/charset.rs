@@ -22,15 +22,15 @@ const OTHER_SCRIPT: u32 = 33;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct EnumCharset { pub mask: u32, pub charset: u32, pub script: u32 }
 
-fn by_charset(charset: u32) -> Option<&'static (u32, u32, u32)> {
+pub(in crate::native_gdi) fn by_charset(charset: u32) -> Option<&'static (u32, u32, u32)> {
     CHARSETS.iter().find(|entry| entry.0 == charset)
 }
 
-fn by_codepage(codepage: u32) -> Option<&'static (u32, u32, u32)> {
+pub(in crate::native_gdi) fn by_codepage(codepage: u32) -> Option<&'static (u32, u32, u32)> {
     CHARSETS.iter().find(|entry| entry.1 == codepage)
 }
 
-fn by_signature(mask: u32) -> Option<&'static (u32, u32, u32)> {
+pub(in crate::native_gdi) fn by_signature(mask: u32) -> Option<&'static (u32, u32, u32)> {
     CHARSETS.iter().find(|entry| entry.2 & mask != 0)
 }
 
