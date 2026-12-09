@@ -56,18 +56,19 @@ pub struct CachedPage {
 }
 
 impl CachedPage {
-    /// Construct a fresh uptodate cached page. Visible to the cache itself and
-    /// to in-crate tests; FSes go through `PageCache::read_page` /
-    /// `write_page` rather than calling this directly.
-    /// # C: O(1)
-    pub fn new(inode: InodeId, offset: u64, data: Vec<u8>) -> Arc<Self> {
+    /// Construct a fresh uptodate cached page in its own frame (`store.rs`).
+    /// `None` when no frame could be had. Visible to the cache itself and to
+    /// in-crate tests; FSes go through `PageCache::read_page` / `write_page`
+    /// rather than calling this directly.
+    /// # C: O(page)
+    pub fn new(inode: InodeId, offset: u64, data: Vec<u8>) -> Option<Arc<Self>> {
         debug_assert_eq!(data.len(), PAGE_BYTES);
-        Arc::new(Self {
+        Some(Arc::new(Self {
             inode, offset,
             flags: AtomicU32::new(PageFlags::UPTODATE.bits()),
-            data:  Spinlock::new(PageBuf::from_vec(data)),
+            data:  Spinlock::new(PageBuf::for_cache(data)?),
             tag:   AtomicU64::new(0),
-        })
+        }))
     }
 
     /// The machine frame this page's bytes live in, or `None` while they are on
@@ -95,14 +96,15 @@ impl CachedPage {
 
     /// The placeholder the miss path publishes before it fetches: LOCKED by
     /// its creator and NOT uptodate, so any other finder waits rather than
-    /// reads it or re-fetches it. # C: O(page)
-    pub(super) fn new_locked(inode: InodeId, offset: u64) -> Arc<Self> {
-        Arc::new(Self {
+    /// reads it or re-fetches it. `None` when no frame could be had.
+    /// # C: O(page)
+    pub(super) fn new_locked(inode: InodeId, offset: u64) -> Option<Arc<Self>> {
+        Some(Arc::new(Self {
             inode, offset,
             flags: AtomicU32::new(PageFlags::LOCKED.bits()),
-            data:  Spinlock::new(PageBuf::zeroed()),
+            data:  Spinlock::new(PageBuf::for_cache_zeroed()?),
             tag:   AtomicU64::new(0),
-        })
+        }))
     }
 
     /// The owner note this page carries. # C: O(1)

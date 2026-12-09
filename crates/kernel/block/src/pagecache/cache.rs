@@ -111,7 +111,9 @@ impl PageCache {
                 continue;
             }
             let Some(f) = fetch.take() else { return Err(BlockError::Eio); };
-            let placeholder = CachedPage::new_locked(inode, page_offset);
+            let Some(placeholder) = CachedPage::new_locked(inode, page_offset) else {
+                return Err(BlockError::Enomem);
+            };
             if let Err(_raced) = map.insert_unique(index, Arc::clone(&placeholder)) {
                 fetch = Some(f);
                 continue;
@@ -162,7 +164,7 @@ impl PageCache {
             let Some(cap) = max_pages.checked_sub(elsewhere) else { return false; };
             cap
         };
-        let page = CachedPage::new(inode, page_offset, data);
+        let Some(page) = CachedPage::new(inode, page_offset, data) else { return false; };
         page.set_tag(tag);
         let index = index_of(page_offset);
         if !map.insert_unique_capped(index, page, cap) { return false; }
@@ -208,19 +210,15 @@ impl PageCache {
         self.drop_indexes(&map, victims);
     }
 
-    /// Unhook the named pages and take them off the machine's accounting. The
+    /// Unhook the named pages and take their dirty state off the machine's
+    /// accounting; the resident count steps inside `Mapping::remove`. The
     /// LRU keeps stale entries rather than paying a list walk per page; they
     /// are discarded by the next scan that meets them.
     fn drop_indexes(&self, map: &Arc<Mapping>, indexes: Vec<u64>) {
-        let mut dropped = 0isize;
         let mut undirtied = 0isize;
         for index in indexes {
-            match map.remove(index) {
-                Some(was_dirty) => { dropped += 1; if was_dirty { undirtied += 1; } }
-                None => {}
-            }
+            if map.remove(index) == Some(true) { undirtied += 1; }
         }
-        global::account_cached(-dropped);
         global::account_dirty(-undirtied);
         if map.nr_dirty() == 0 { map.dirtied_when.store(0, Ordering::Release); }
     }
@@ -431,16 +429,15 @@ impl Default for PageCache {
 }
 
 impl Drop for PageCache {
-    /// A cache going away takes its pages off the machine's accounting with
-    /// it. Its mappings then have no strong reference left, so the global
-    /// lists' weak entries resolve to nothing and are discarded on the next
-    /// scan. # C: O(pages held)
+    /// A cache going away takes its dirty pages off the machine's accounting
+    /// with it; each mapping's own drop takes its resident pages off. Its
+    /// mappings then have no strong reference left, so the global lists' weak
+    /// entries resolve to nothing and are discarded on the next scan.
+    /// # C: O(pages held)
     fn drop(&mut self) {
         let maps: Vec<Arc<Mapping>> = self.maps.lock().values().cloned().collect();
         for map in maps {
-            let pages = map.pages();
-            let dirty = pages.iter().filter(|(_, p)| p.flags().contains(PageFlags::DIRTY)).count();
-            global::account_cached(-(pages.len() as isize));
+            let dirty = map.pages().iter().filter(|(_, p)| p.flags().contains(PageFlags::DIRTY)).count();
             global::account_dirty(-(dirty as isize));
         }
     }

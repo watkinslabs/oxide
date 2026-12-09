@@ -155,7 +155,6 @@ pub fn dirty_expired(dirtied_when: u64, now: u64) -> bool {
 /// a first-time-read page, so one pass over a large file cannot evict a
 /// working set that has been referenced twice. # C: O(1) amortised
 pub(super) fn add_lru(map: &Arc<Mapping>, index: u64) {
-    account_cached(1);
     let mut g = LISTS.lock();
     g.inactive.push_front(Entry { map: Arc::downgrade(map), index });
     let entries = g.active.len() + g.inactive.len();

@@ -276,7 +276,7 @@ pub fn shrink(target: usize) -> usize {
         if page.user_mapped() { continue; }
         if page.flags().contains(PageFlags::REFERENCED) { page.clear_flags(PageFlags::REFERENCED); continue; }
         if page.is_dirty() { writeback_page(&map, index); continue; }
-        if map.evict(index).is_some() { global::account_cached(-1); freed += 1; }
+        if map.evict(index).is_some() { freed += 1; }
     }
     freed
 }

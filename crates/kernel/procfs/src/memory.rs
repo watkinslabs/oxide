@@ -17,6 +17,15 @@ pub struct Snapshot {
     pub inactive_file: u64,
     pub active_file: u64,
     pub unevictable: u64,
+    /// Resident pages on the block page cache's own two-list LRU. They are
+    /// file pages the PMM file LRU does not list, so the file-LRU total is
+    /// the sum of both. Included in `file_cache_pages` as well.
+    pub cache_lru_pages: u64,
+    /// Sum of the zones' low watermarks.
+    pub low_wmark_pages: u64,
+    /// The reference's `totalreserve_pages`: each zone's high watermark plus
+    /// its lowmem reserve, capped at the zone's managed pages.
+    pub totalreserve_pages: u64,
     pub file_cache_pages: u64,
     pub dirty_file_pages: u64,
     pub writeback_file_pages: u64,
@@ -52,22 +61,26 @@ impl Snapshot {
         self.inactive_anon.saturating_add(self.active_anon)
     }
 
-    /// Physical pages currently resident on file LRUs. # C: O(1)
+    /// Physical pages currently resident on file LRUs: the PMM's and the
+    /// block page cache's. # C: O(1)
     pub fn file_lru_pages(self) -> u64 {
-        self.inactive_file.saturating_add(self.active_file)
+        self.inactive_file.saturating_add(self.active_file).saturating_add(self.cache_lru_pages)
     }
 
-    /// Reclaimable clean page-cache pages. # C: O(1)
-    pub fn clean_file_cache_pages(self) -> u64 {
-        self.file_cache_pages.saturating_sub(self.dirty_file_pages)
-            .saturating_sub(self.writeback_file_pages)
+    /// `/proc/meminfo` `Cached`: every page-cache page, shmem included, less
+    /// swap cache and block-device buffers (neither held here). # C: O(1)
+    pub fn cached_pages(self) -> u64 {
+        self.file_cache_pages.saturating_add(self.shmem_pages)
     }
 
-    /// Conservative, source-backed `MemAvailable` input. # C: O(1)
+    /// `MemAvailable`: free pages above the reserve, plus the file LRU less
+    /// the part that must stay (half of it or the low watermark, whichever is
+    /// smaller), plus reclaimable slab less the same allowance. # C: O(1)
     pub fn available_pages(self) -> u64 {
-        self.free_pages.saturating_add(self.clean_file_cache_pages())
-            .saturating_add(self.slab_idle_reclaimable_pages)
-            .min(self.managed_pages)
+        let spare = |n: u64| n - (n / 2).min(self.low_wmark_pages);
+        let free = self.free_pages as i128 - self.totalreserve_pages as i128;
+        let total = free + spare(self.file_lru_pages()) as i128 + spare(self.slab_reclaimable_pages) as i128;
+        total.max(0) as u64
     }
 }
 
@@ -80,6 +93,10 @@ pub fn snapshot() -> Snapshot {
         let p = pmm.snapshot();
         out.managed_pages = p.managed_pages;
         out.free_pages = p.free_pages;
+        if let Some(w) = pmm::watermark::watermark_snapshot(p.free_pages) {
+            out.low_wmark_pages = w.zone.low;
+            out.totalreserve_pages = w.zone.high.min(w.managed_pages);
+        }
         out.pmm_alloc_events = p.alloc_events;
         out.pmm_free_events = p.free_events;
     }
@@ -95,9 +112,11 @@ pub fn snapshot() -> Snapshot {
         out.reclaim_deactivated = r.deactivated;
     }
     let pages = vfs::memory_page_snapshot();
-    out.file_cache_pages = pages.file_cache_pages;
-    out.dirty_file_pages = pages.dirty_file_pages;
-    out.writeback_file_pages = pages.writeback_file_pages;
+    out.cache_lru_pages = block::pagecache::nr_cached() as u64;
+    out.file_cache_pages = pages.file_cache_pages.saturating_add(out.cache_lru_pages);
+    out.dirty_file_pages = pages.dirty_file_pages.saturating_add(block::pagecache::nr_dirty() as u64);
+    out.writeback_file_pages = pages.writeback_file_pages
+        .saturating_add(block::pagecache::nr_writeback() as u64);
     out.shmem_pages = pages.shmem_pages;
     out.page_table_pages = pmm::setup::page_table_snapshot().frames;
     out.percpu_pages = pmm::setup::percpu_snapshot().pages;
@@ -134,19 +153,28 @@ mod tests {
     use super::Snapshot;
 
     #[test]
-    fn available_uses_only_releasable_owner_pages_and_never_exceeds_managed() {
+    fn available_is_free_above_reserve_plus_the_spare_halves_of_file_lru_and_slab() {
         let s = Snapshot {
-            managed_pages: 10,
-            free_pages: 4,
-            file_cache_pages: 5,
-            dirty_file_pages: 2,
-            writeback_file_pages: 1,
-            slab_idle_reclaimable_pages: 3,
+            managed_pages: 1000, free_pages: 300, totalreserve_pages: 50, low_wmark_pages: 40,
+            inactive_file: 30, active_file: 20, cache_lru_pages: 150, slab_reclaimable_pages: 60,
             ..Snapshot::default()
         };
-        assert_eq!(s.clean_file_cache_pages(), 2);
-        assert_eq!(s.available_pages(), 9);
-        assert_eq!(Snapshot { managed_pages: 2, free_pages: 3, ..Snapshot::default() }.available_pages(), 2);
+        // file LRU 200 keeps min(100, 40) = 40; slab 60 keeps min(30, 40) = 30.
+        assert_eq!(s.file_lru_pages(), 200);
+        assert_eq!(s.available_pages(), 300 - 50 + 160 + 30);
+        let below = Snapshot { free_pages: 10, totalreserve_pages: 50, ..Snapshot::default() };
+        assert_eq!(below.available_pages(), 0, "a machine inside its reserve has nothing available");
+    }
+
+    #[test]
+    fn block_page_cache_pages_are_cached_and_available() {
+        let s = Snapshot {
+            managed_pages: 1000, free_pages: 100, low_wmark_pages: 10,
+            cache_lru_pages: 400, file_cache_pages: 400, shmem_pages: 5,
+            ..Snapshot::default()
+        };
+        assert_eq!(s.cached_pages(), 405, "Cached counts page cache and shmem");
+        assert_eq!(s.available_pages(), 100 + 390, "a clean block cache is available above the low watermark");
     }
 
     #[test]

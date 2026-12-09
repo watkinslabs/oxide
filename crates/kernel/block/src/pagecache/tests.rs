@@ -10,7 +10,10 @@
 //!                  writer's own balance.
 //! `frames.rs`    — a cached page as a machine frame, and the two eviction
 //!                  paths that must leave a mapped one alone.
+//! `accounting.rs` — the resident-page count across every insert and removal,
+//!                  and the frame an evicted page gives back.
 
+mod accounting;
 mod frames;
 mod fstarget;
 mod locking;
@@ -104,8 +107,10 @@ impl BlockDevice for CountingDisk {
 // no valid frame has address zero — which the storage type reads as "on the
 // heap".
 
-/// Frames the test pool holds.
-pub(super) const POOL_PAGES: usize = 64;
+/// Frames the test pool holds. Every cache page is a frame once a test has
+/// installed this provider, and the pool never reuses one, so it is sized for
+/// every page the whole binary creates rather than for one test.
+pub(super) const POOL_PAGES: usize = 16_384;
 const FRAME_BASE: u64 = PAGE_BYTES as u64;
 
 static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);

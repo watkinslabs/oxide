@@ -321,7 +321,7 @@ fn pagecache_multi_inode_isolation() {
 #[test]
 fn cached_page_flag_set_clear_round_trip() {
     let _m = crate::pagecache::tests::fresh_machine();
-    let p = CachedPage::new(InodeId(0), 0, vec![0; PAGE_BYTES]);
+    let p = CachedPage::new(InodeId(0), 0, vec![0; PAGE_BYTES]).expect("page");
     assert!(p.flags().contains(PageFlags::UPTODATE));
     let prev = p.set_flags(PageFlags::DIRTY);
     assert!(prev.contains(PageFlags::UPTODATE));

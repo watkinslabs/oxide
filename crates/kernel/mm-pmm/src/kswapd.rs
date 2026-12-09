@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use sched::live::{WaitList, wait_event_worker};
 use sync::{Reclaim, Spinlock};
 
+use crate::shrinker::{shrink_node, SWAP_CLUSTER_MAX};
 use crate::watermark::watermark_snapshot;
 
 struct Request { pending: bool }
@@ -19,12 +20,14 @@ const HIBERNATE_AGING_PASSES: usize = 3;
 /// Run one direct reclaim transaction without recursive entry from pageout's
 /// own zram/swap allocations. Answers whether the transaction freed a page —
 /// the allocation slowpath reads it to decide whether retrying is still worth
-/// anything. A recursive entry answers `false`: the outer transaction owns the
-/// progress, and this caller must not treat its own recursion as progress.
-/// # C: O(one LRU transaction)
+/// anything, and only after it has stopped answering `true` does the
+/// slowpath select an OOM victim. A recursive entry answers `false`: the outer
+/// transaction owns the progress, and this caller must not treat its own
+/// recursion as progress. # C: O(one LRU transaction + shrinker scan)
 pub(crate) fn direct_reclaim_once() -> bool {
     if DIRECT_RECLAIM.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() { return false; }
-    let progress = crate::user_as::pageout::reclaim_one_anon_page();
+    let progress = shrink_node(SWAP_CLUSTER_MAX, crate::user_as::pageout::reclaim_one_anon_page,
+        crate::shrinker::shrinker_scan);
     DIRECT_RECLAIM.store(false, Ordering::Release);
     progress
 }
@@ -86,11 +89,9 @@ fn reclaim_to_high() {
         let snapshot = pmm.snapshot();
         let Some(watermark) = watermark_snapshot(snapshot.free_pages) else { return; };
         if watermark.free_pages >= watermark.zone.high { return; }
-        // LRU pageout remains the primary memory reclaim owner. Shrinkers are
-        // consulted only when no anon page can be reclaimed in this pass.
-        if crate::user_as::pageout::reclaim_one_anon_page() { continue; }
         let needed = watermark.zone.high.saturating_sub(watermark.free_pages) as usize;
-        if crate::shrinker::shrinker_scan(needed) == 0 { return; }
+        if !shrink_node(needed, crate::user_as::pageout::reclaim_one_anon_page,
+            crate::shrinker::shrinker_scan) { return; }
     }
 }
 

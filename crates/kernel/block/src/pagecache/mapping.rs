@@ -6,6 +6,11 @@
 //! covers all three: a page, its dirty membership and its writeback state
 //! change together, and `17§5` puts that lock at per-inode granularity.
 //!
+//! The resident-page count (`global::nr_cached`, the reference's
+//! `NR_FILE_PAGES` for this cache) is stepped HERE and nowhere else: every
+//! tree insert adds one, every tree removal and the mapping's own drop take
+//! theirs back, so the count is the sum of the live trees by construction.
+//!
 //! Nothing that sleeps runs under it — no device I/O, no caller buffer copy —
 //! per `06§3.6`; every I/O path snapshots what it needs, drops the lock, and
 //! only then submits.
@@ -82,6 +87,15 @@ pub struct Mapping {
     pub(super) inflight: AtomicUsize,
 }
 
+impl Drop for Mapping {
+    /// The last holder of a mapping takes its still-resident pages off the
+    /// machine's count with it. # C: O(1)
+    fn drop(&mut self) {
+        let n = self.st.get_mut().tree.len();
+        super::global::account_cached(-(n as isize));
+    }
+}
+
 impl Mapping {
     /// # C: O(1)
     pub(super) fn new(ino: InodeId) -> Arc<Self> {
@@ -133,6 +147,7 @@ impl Mapping {
         let mut g = self.st.lock();
         if let Some(existing) = g.tree.get(index) { return Err(Arc::clone(existing)); }
         g.tree.insert(index, page);
+        super::global::account_cached(1);
         Ok(())
     }
 
@@ -144,6 +159,7 @@ impl Mapping {
         if g.tree.len() >= cap { return false; }
         if g.tree.get(index).is_some() { return false; }
         g.tree.insert(index, page);
+        super::global::account_cached(1);
         true
     }
 
@@ -155,7 +171,9 @@ impl Mapping {
         let mut g = self.st.lock();
         let page = g.tree.get(index)?;
         if page.is_dirty() || page.is_locked() || page.is_writeback() { return None; }
-        g.tree.remove(index)
+        let page = g.tree.remove(index)?;
+        super::global::account_cached(-1);
+        Some(page)
     }
 
     /// Unconditional removal — truncate/invalidate, where the caller has
@@ -165,6 +183,7 @@ impl Mapping {
     pub(super) fn remove(&self, index: u64) -> Option<bool> {
         let mut g = self.st.lock();
         let page = g.tree.remove(index)?;
+        super::global::account_cached(-1);
         let was_dirty = g.dirty.remove(&index);
         drop(g);
         page.clear_flags(PageFlags::DIRTY);

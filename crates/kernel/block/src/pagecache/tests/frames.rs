@@ -20,10 +20,10 @@ use crate::types::{InodeId, PAGE_BYTES};
 const INO: InodeId = InodeId(1);
 fn page(byte: u8) -> alloc::vec::Vec<u8> { vec![byte; PAGE_BYTES] }
 
-/// A resident page has no machine address until something asks to map it, and
-/// the same one every time afterwards.
+/// A resident page lives in a frame from its fill, so a mapper and reclaim both
+/// meet the same address, and it never moves.
 #[test]
-fn a_page_takes_a_frame_only_when_something_asks_to_map_it() {
+fn a_filled_page_is_a_frame_whose_address_never_moves() {
     let _m = fresh_machine();
     with_frames();
     set_all_mapped(false);
@@ -32,10 +32,9 @@ fn a_page_takes_a_frame_only_when_something_asks_to_map_it() {
     let pc = PageCache::new();
     pc.read_page(INO, 0, &dev).expect("fill");
 
-    assert_eq!(pc.frame_of(INO, 0), None, "an unmapped page stays on the heap");
-    let pa = pc.ensure_frame(INO, 0).expect("a frame for a mapper");
-    assert_eq!(pc.frame_of(INO, 0), Some(pa), "and keeps that address once it has one");
-    assert_eq!(pc.ensure_frame(INO, 0), Some(pa), "asking twice does not move it");
+    let pa = pc.frame_of(INO, 0).expect("a filled page already has its frame");
+    assert_eq!(pc.ensure_frame(INO, 0), Some(pa), "a mapper is handed that same frame");
+    assert_eq!(pc.frame_of(INO, 0), Some(pa), "asking twice does not move it");
 }
 
 /// The bytes survive the conversion, so a mapper sees the file rather than an
