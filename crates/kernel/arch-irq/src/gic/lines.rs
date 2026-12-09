@@ -9,6 +9,9 @@ use super::regs::{
     GICR_ICFGR1, GICR_SGI_OFFSET, GICR_VA,
 };
 
+/// Priority both models give a device or timer line.
+const LINE_PRIORITY: u8 = 0x80;
+
 // Dynamic platform PPIs are discovered before AP startup. AP bring-up reads
 // this one GIC-owned registry and programs its private redistributor too.
 static REGISTERED_PPIS: AtomicU32 = AtomicU32::new(0);
@@ -25,6 +28,11 @@ static LEVEL_PPIS: AtomicU32 = AtomicU32::new(0);
 /// # Ctx: pre-init, IRQ-off, single-CPU
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub unsafe fn enable_intid(intid: u32) {
+    if super::chip::is_v2() {
+        remember_ppi(intid, false);
+        // SAFETY: per fn contract; memory-mapped model is up.
+        return unsafe { super::v2::enable_line(intid, LINE_PRIORITY, (intid >= SPI_BASE).then_some(false)) };
+    }
     let gicd = GICD_VA.load(Ordering::Acquire);
     let gicr = GICR_VA.load(Ordering::Acquire);
     if gicd == 0 || gicr == 0 { return; }
@@ -62,6 +70,11 @@ pub unsafe fn enable_intid(intid: u32) {
 /// # Ctx: pre-init, IRQ-off, single-CPU
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub unsafe fn enable_intid_level(intid: u32) {
+    if super::chip::is_v2() {
+        remember_ppi(intid, true);
+        // SAFETY: per fn contract; memory-mapped model is up.
+        return unsafe { super::v2::enable_line(intid, LINE_PRIORITY, (intid >= PPI_BASE).then_some(true)) };
+    }
     let gicd = GICD_VA.load(Ordering::Acquire);
     let gicr = GICR_VA.load(Ordering::Acquire);
     if gicd == 0 || gicr == 0 { return; }
@@ -117,6 +130,23 @@ pub unsafe fn enable_registered_ppis_on(gicr_va: u64) {
     unsafe { core::arch::asm!("dsb sy", "isb", options(nostack, preserves_flags)); }
 }
 
+/// Memory-mapped-model replay of every pre-AP-start PPI into this CPU's
+/// banked distributor state. # C: O(16)
+///
+/// # SAFETY: the memory-mapped model is up; caller is the CPU being set up,
+/// IRQs masked.
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub(super) unsafe fn enable_registered_ppis_this_cpu() {
+    let registered = REGISTERED_PPIS.load(Ordering::Acquire);
+    let levels = LEVEL_PPIS.load(Ordering::Acquire);
+    for intid in PPI_BASE..SPI_BASE {
+        let bit = 1u32 << intid;
+        if registered & bit == 0 { continue; }
+        // SAFETY: per fn contract; banked state of this CPU.
+        unsafe { super::v2::enable_line(intid, LINE_PRIORITY, Some(levels & bit != 0)); }
+    }
+}
+
 fn remember_ppi(intid: u32, level: bool) {
     if intid < PPI_BASE || intid >= SPI_BASE { return; }
     let bit = 1u32 << intid;
@@ -131,6 +161,8 @@ fn remember_ppi(intid: u32, level: bool) {
 /// # Ctx: driver remove / boot teardown
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub unsafe fn disable_intid(intid: u32) {
+    // SAFETY: per fn contract; memory-mapped model is up.
+    if super::chip::is_v2() { return unsafe { super::v2::disable_line(intid) }; }
     let gicd = GICD_VA.load(Ordering::Acquire);
     let gicr = GICR_VA.load(Ordering::Acquire);
     if gicd == 0 || gicr == 0 { return; }

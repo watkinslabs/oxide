@@ -1,46 +1,25 @@
 // aarch64 SMP AP per-CPU bring-up (`13§11`), the arm peer of `smp_x86`.
 // The low-level AP entry (`ap_main`) lives in `hal-aarch64`; this module
 // does the per-AP GIC + runqueue parts that need `sched` + the GIC driver. It
-// runs ON the AP (called from `ap_main` after VBAR is set): maps + wakes
-// the AP's own GICv3 redistributor, enables the resched SGI + CPU
-// interface, and installs the AP's per-CPU runqueue. Installed at boot
-// via `hal_aarch64::smp::set_ap_init_hook`.
+// runs ON the AP (called from `ap_main` after VBAR is set): brings up the
+// AP's own GIC CPU interface through the boot-selected model, and installs
+// the AP's per-CPU runqueue. Installed at boot via
+// `hal_aarch64::smp::set_ap_init_hook`.
 
+use hal::TimerOps;
 
-use hal::{MmuOps, Pa, PageFlags, PageSize, TimerOps, Va};
-use hal_aarch64::mmu_ops::ArmMmu;
-
-fn device_flags() -> PageFlags {
-    PageFlags::READ | PageFlags::WRITE | PageFlags::NO_CACHE | PageFlags::WRITE_THROUGH
-}
-
-/// Per-AP GIC + runqueue bring-up. `aff0` is the AP's affinity-0 id
-/// (== redistributor index on QEMU virt). Derives the AP's redistributor
-/// from CPU0's base (`gic::gicr_base()`; VA low-32 == PA), maps its RD +
-/// SGI frames, wakes the CPU interface, enables the resched SGI, then
-/// installs this CPU's runqueue.
+/// Per-AP GIC + runqueue bring-up. The GIC model locates this PE's own
+/// interface (redistributor by MPIDR affinity, or the banked CPU interface).
 /// # SAFETY: runs on the target AP at EL1, IRQs masked, VBAR installed;
-/// sole writer of its own per-CPU GIC + runqueue state. Shared page
-/// tables (TTBR1) tolerate the device map (own TLB flushed by `map`).
-/// # C: O(map depth) + O(spin until ChildrenAsleep)
-pub unsafe fn ap_init(aff0: u32) {
+/// sole writer of its own per-CPU GIC + runqueue state.
+/// # C: O(redistributor frames) + O(spin until ChildrenAsleep)
+pub unsafe fn ap_init(_aff0: u32) {
     let cold = sched::live::global().is_none();
-    let base_va = crate::gic::gicr_base();
-    if base_va == 0 { return; } // GIC not up (shouldn't happen post-boot)
-    let stride = crate::gic::GICR_STRIDE;
-    let ap_va = base_va + aff0 as u64 * stride;
-    let ap_pa = (base_va & 0xFFFF_FFFF) + aff0 as u64 * stride;
-    // SAFETY: ap_va/ap_pa name this PE's redistributor frames (RD at +0,
-    // SGI at +0x10000); Device-attr map into the shared kernel half; then
-    // the GIC helpers operate on this PE's own frame + sysregs.
+    if crate::gic::version().is_none() { return; } // GIC not up (shouldn't happen post-boot)
+    // SAFETY: the boot CPU mapped every GIC window before CPU_ON; the GIC
+    // helpers operate on this PE's own interface.
     unsafe {
-        <ArmMmu as MmuOps>::map(Va(ap_va), Pa(ap_pa), device_flags(), PageSize::P4K);
-        <ArmMmu as MmuOps>::map(Va(ap_va + 0x1_0000), Pa(ap_pa + 0x1_0000), device_flags(), PageSize::P4K);
-        crate::gic::ap_cpu_interface_enable(ap_va);
-        crate::gic::enable_sgi_on(ap_va, crate::gic::RESCHED_SGI);
-        crate::gic::enable_sgi_on(ap_va, crate::gic::CALL_FUNCTION_SGI);
-        hal_aarch64::timer::timer_disarm();
-        crate::gic::enable_registered_ppis_on(ap_va);
+        crate::gic::secondary_cpu_init();
         if cold { sched::live::install_default_runqueue(); }
         // F699: arm THIS AP's per-CPU IRQ stack before its timer starts
         // ticking (below). Runs on the AP with TPIDR set by ap_main and IRQs
@@ -51,7 +30,7 @@ pub unsafe fn ap_init(aff0: u32) {
                 None => klog::write_raw(b"[IRQSTK] AP hardirq stack alloc failed; on task stack\n"),
             }
         }
-        crate::deadline::start_arm_clockevent(ap_va);
+        crate::deadline::start_arm_clockevent();
     }
 }
 

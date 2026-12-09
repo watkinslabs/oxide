@@ -1,6 +1,7 @@
 // The GIC's core callbacks (`32a§7`), bound to the real distributor,
-// redistributor and CPU-interface registers. A shim by design (`53`): what is
-// saved and in what order lives in `super::gic_state`.
+// redistributor and CPU-interface registers of the boot-selected model. A shim
+// by design (`53`): what is saved and in what order lives in
+// `super::gic_state` and `super::gic_v2_state`.
 
 use core::arch::asm;
 use core::sync::atomic::Ordering;
@@ -12,6 +13,8 @@ use sync::{Spinlock, TaskList as PmListClass};
 
 use super::gic_state::{self, CpuIfReg, GicCpuIf, GicDistState, GicRedistState, GicRegs,
                        CPUIF_RESTORE_ORDER};
+use super::gic_v2_state::{self, GicV2Cpu, GicV2Dist};
+use crate::gic_platform::GicVersion;
 use crate::gicdef::GICR_SGI_OFFSET;
 
 /// Redistributor sleep/wake acknowledgement budget. The acknowledgement is a
@@ -123,6 +126,42 @@ static GIC_OPS: SyscoreOps = SyscoreOps {
     name: "gic", suspend: Some(gic_suspend), resume: Some(gic_resume), shutdown: None,
 };
 
-/// Register the GIC's core callbacks. # C: O(1)
-/// # Ctx: pre-init, single-CPU
-pub fn register() { register_syscore(&GIC_OPS); }
+/// Memory-mapped-model sleep state: this CPU's banked state, then the distributor.
+static SAVED_V2: Spinlock<Option<Box<(GicV2Cpu, GicV2Dist)>>, PmListClass> = Spinlock::new(None);
+
+fn cpu_if() -> Option<Window> {
+    let va = crate::gic::chip::cpu_if_va();
+    if va == 0 { None } else { Some(Window { va }) }
+}
+
+/// CPU-PM enter then cluster-PM enter: banked CPU state, then the distributor.
+fn gic_v2_suspend() -> KResult<()> {
+    let Some(d) = dist() else { return Err(Error::Nodata) };
+    let saved = (gic_v2_state::cpu_save(&d), gic_v2_state::dist_save(&d));
+    *SAVED_V2.lock() = Some(Box::new(saved));
+    Ok(())
+}
+
+/// Cluster-PM exit then CPU-PM exit: distributor, then banked CPU state and
+/// the CPU interface.
+fn gic_v2_resume() {
+    let saved = SAVED_V2.lock().take();
+    let (Some(saved), Some(mut d), Some(mut c)) = (saved, dist(), cpu_if()) else { return };
+    let (cs, ds) = *saved;
+    gic_v2_state::dist_restore(&mut d, &ds);
+    gic_v2_state::cpu_restore(&mut d, &mut c, &cs);
+}
+
+static GIC_V2_OPS: SyscoreOps = SyscoreOps {
+    name: "gic", suspend: Some(gic_v2_suspend), resume: Some(gic_v2_resume), shutdown: None,
+};
+
+/// Register the selected GIC model's core callbacks. # C: O(1)
+/// # Ctx: pre-init, single-CPU, after GIC bring-up
+pub fn register() {
+    match crate::gic::version() {
+        Some(GicVersion::V3) => { register_syscore(&GIC_OPS); }
+        Some(GicVersion::V2) => { register_syscore(&GIC_V2_OPS); }
+        None => {}
+    }
+}

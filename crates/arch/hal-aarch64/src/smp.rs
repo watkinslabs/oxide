@@ -202,9 +202,15 @@ core::arch::global_asm!(
     "  mov x9, #3",                  // CNTHCTL_EL2 EL1PCTEN|EL1PCEN
     "  msr cnthctl_el2, x9",
     "  msr cntvoff_el2, xzr",
+    // ICC_SRE_EL2 only when ID_AA64PFR0_EL1.GIC reports the system-register
+    // CPU interface; on a GICv2-only PE the encoding is undefined.
+    "  mrs x9, id_aa64pfr0_el1",
+    "  ubfx x9, x9, #24, #4",
+    "  cbz x9, 1f",
     "  mov x9, #0xf",                // ICC_SRE_EL2 Enable|DFB|DIB|SRE
     "  msr S3_4_C12_C9_5, x9",
     "  isb",
+    "1:",
     "  movz x9, #0x03c5",            // SPSR_EL2: EL1h, DAIF masked
     "  msr spsr_el2, x9",
     "  adr x9, _ap_psci_el1",        // ELR = phys label (MMU off)

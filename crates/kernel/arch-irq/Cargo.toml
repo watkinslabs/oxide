@@ -32,6 +32,8 @@ hal-x86_64 = { path = "../../arch/hal-x86_64" }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 hal-aarch64 = { path = "../../arch/hal-aarch64" }
+# Firmware-described GIC windows are mapped through the shared device mapper.
+mmio-map = { path = "../mmio-map" }
 
 [features]
 debug-faultdiag = []  # Windows PE relay interrupt-preservation diagnostics

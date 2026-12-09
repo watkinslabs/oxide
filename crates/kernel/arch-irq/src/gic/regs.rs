@@ -1,13 +1,6 @@
-// GICv3 bring-up per `22§5` (aarch64).
-//
-// Replaces the GICv2 implementation as part of F55 silent-MSI fix.
-// QEMU virt is launched with `gic-version=3,its=on`; the CPU
-// interface is now system-register only (ICC_*) — no GICC MMIO.
-// The Distributor stays MMIO at the same base; per-CPU state lives
-// in the Redistributor (GICR) region. SPI affinity routing is via
-// GICD_IROUTER (writes a 64-bit MPIDR target), replacing v2's
-// GICD_ITARGETSR. ITS is a separate driver (`its.rs`); MSI delivery
-// targets ITS_BASE + GITS_TRANSLATER.
+// GIC register state shared by both programming models (`22§5`, aarch64):
+// the distributor VA (both) and the boot CPU's redistributor VA (redistributor
+// model only). Selection and mapping live in `chip`.
 
 #[cfg(target_arch = "aarch64")]
 use core::sync::atomic::AtomicU64;
@@ -22,10 +15,10 @@ pub(super) use crate::gicdef::{
     GICD_ISENABLER, GICD_ISPENDR, GICD_TYPER,
     GICR_CTLR, GICR_ICFGR1, GICR_IGROUPR0, GICR_IPRIORITYR, GICR_ISENABLER0,
     GICR_PENDBASER, GICR_PROPBASER, GICR_SGI_OFFSET, GICR_TYPER, GICR_WAKER,
-    IAR_INTID_MASK, SPURIOUS_INTID, WAKER_CHILDREN_ASLEEP, WAKER_PROCESSOR_SLEEP,
+    SPURIOUS_INTID, WAKER_CHILDREN_ASLEEP, WAKER_PROCESSOR_SLEEP,
 };
 
-/// Stash GICD/GICR bases so EOI / IAR helpers + ITS can find them.
+/// Distributor VA (both models) and boot-CPU redistributor VA (redistributor model).
 #[cfg(target_arch = "aarch64")]
 pub(crate) static GICD_VA: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_arch = "aarch64")]

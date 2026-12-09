@@ -8,6 +8,7 @@
 // - `lapic_state`:  local-APIC save/quiesce/restore, generic over the window.
 // - `ioapic_state`: I/O-APIC redirection-table save/mask/restore.
 // - `gic_state`:    GIC distributor, redistributor and CPU-interface state.
+// - `gic_v2_state`: memory-mapped-CPU-interface GIC distributor and banked CPU state.
 // - `syscore_x86`:  those state machines bound to the real x86 controllers.
 // - `syscore_arm`:  the same for the GIC.
 // - `tests`:        register round trips and the ordering contracts.
@@ -15,6 +16,7 @@
 pub mod lapic_state;
 pub mod ioapic_state;
 pub mod gic_state;
+pub mod gic_v2_state;
 
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 pub mod syscore_x86;
@@ -42,3 +44,6 @@ mod tests_ioapic;
 #[cfg(test)]
 #[path = "pm/tests/gic.rs"]
 mod tests_gic;
+#[cfg(test)]
+#[path = "pm/tests/gic_v2.rs"]
+mod tests_gic_v2;

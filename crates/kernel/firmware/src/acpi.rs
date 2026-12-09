@@ -3,6 +3,7 @@
 // - `read`: volatile little-endian reads from ACPI tables.
 // - `rsdp`: RSDP parse flow, XSDT/RSDT walk, public entrypoints.
 // - `tables`: per-table decoders and published ACPI-discovered state.
+// - `madt_gic`: MADT GIC distributor/CPU-interface/redistributor inventory.
 // - `fadt`: FADT decode and the reset-register admission ladder.
 // - `psci`: FADT ARM boot flags and the retained PSCI conduit binding.
 // - `facs`: FACS decode and the firmware-waking-vector write plan.
@@ -50,6 +51,7 @@ mod iort;
 mod read;
 mod rsdp;
 mod tables;
+pub mod madt_gic;
 
 pub use fadt::{CstateRegisters, EventRegisters, Fadt, Gas, PowerOffAction, PowerRegisters, ResetAction, SPACE_SYSTEM_IO, SPACE_SYSTEM_MEMORY, cstate_registers, decode_fadt, event_registers, parse_fadt, pm_timer_port, pm_timer_port_of, power_registers, poweroff_action as build_poweroff_action, reset_action};
 pub use facs::{Facs, WakingVectorWrites, facs, facs_pa, parse_facs, waking_vector_writes};
@@ -66,6 +68,7 @@ pub(crate) use power_action::set_power_registers;
 pub use rsdp::{RsdpStatus, try_log_acpi, try_log_rsdp, try_log_xsdt};
 pub use tables::{ECAM_BASE_PA, ECAM_BUS_END, ECAM_BUS_START, ECAM_SEGMENT, EcamWindow, GIC_MSI_FRAME_PA, GIC_ITS_PA, decode_gtdt, decode_hpet, decode_madt, decode_mcfg, decode_spcr, ecam_bus_cap, ecam_window, ecam_window_count};
 pub use pci::MAX_ECAM_WINDOWS;
+pub use madt_gic::{madt_gic, MadtGic, MadtGicd};
 #[cfg(target_os = "oxide-kernel")]
 pub use iort::{decode_iort, iort_msi_device_id};
 

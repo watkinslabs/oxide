@@ -21,23 +21,42 @@ pub unsafe fn enable_sgi_on(ap_gicr_va: u64, intid: u32) {
     }
 }
 
-/// Send SGI `intid` (0..15) to the PE with affinity-0 == `target_aff0`
-/// (Aff1/2/3 = 0 on QEMU virt) via ICC_SGI1R_EL1. Used as the cross-CPU
-/// resched IPI (`13§9`/§11).
+/// Raise SGI `intid` (0..15) on logical CPU `cpu`: `ICC_SGI1R_EL1` routed by
+/// the CPU's MPIDR on the redistributor model, `GICD_SGIR` by its interface
+/// bit on the memory-mapped model. Used as the cross-CPU resched IPI
+/// (`13§9`/§11).
 /// # SAFETY: caller asserts the CPU interface is enabled; intid < 16.
 /// # C: O(1)
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-pub unsafe fn send_sgi(target_aff0: u32, intid: u32) {
-    // ICC_SGI1R_EL1: INTID[27:24], Aff1[23:16]=0, TargetList[15:0]=1<<aff0.
-    let val: u64 = ((intid as u64 & 0xf) << 24) | (1u64 << (target_aff0 & 0xf));
-    // SAFETY: ICC_SGI1R_EL1 (s3_0_c12_c11_5) is writable at EL1; generates the SGI.
+pub unsafe fn send_sgi(cpu: u32, intid: u32) {
+    // SAFETY: per fn contract.
+    if super::chip::is_v2() { return unsafe { super::v2::send_sgi(cpu, intid) }; }
+    let Some(mpidr) = cpu::hardware_id_for_logical(cpu) else { return };
+    let val = crate::gic_platform::sgi1r(mpidr, intid);
+    // SAFETY: ICC_SGI1R_EL1 (s3_0_c12_c11_5) is writable at EL1; the barrier
+    // publishes prior Normal-memory stores before the target observes the SGI.
     unsafe {
         core::arch::asm!(
+            "dsb ishst",
             "msr s3_0_c12_c11_5, {v:x}",
             "isb",
             v = in(reg) val,
-            options(nomem, nostack, preserves_flags),
+            options(nostack, preserves_flags),
         );
+    }
+}
+
+/// Enable the IPI SGIs in this CPU's banked distributor state (memory-mapped
+/// model; the redistributor model enables them per frame via `enable_sgi_on`).
+/// # SAFETY: the memory-mapped model is up; caller is the CPU being set up.
+/// # C: O(1)
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub(super) unsafe fn enable_ipis_this_cpu() {
+    const SGI_PRIORITY: u8 = 0xa0;
+    // SAFETY: per fn contract.
+    unsafe {
+        super::v2::enable_line(RESCHED_SGI, SGI_PRIORITY, None);
+        super::v2::enable_line(CALL_FUNCTION_SGI, SGI_PRIORITY, None);
     }
 }
 
@@ -48,15 +67,14 @@ pub const RESCHED_SGI: u32 = 0;
 #[cfg(target_arch = "aarch64")]
 pub const CALL_FUNCTION_SGI: u32 = 1;
 
-/// arm resched-IPI: send the resched SGI to CPU `cpu` (affinity-0 ==
-/// `cpu` on QEMU virt). Matches the `SendReschedIpiFn` ABI so it can be
+/// arm resched-IPI: send the resched SGI to logical CPU `cpu`. Matches the `SendReschedIpiFn` ABI so it can be
 /// installed via `sched::live::set_send_resched_ipi_hook`. Always
 /// "succeeds" (SGI generation is fire-and-forget).
 /// # SAFETY: caller asserts the GIC CPU interface is enabled on the sender.
 /// # C: O(1)
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub unsafe fn send_resched_ipi(cpu: u32) -> bool {
-    // SAFETY: per fn contract; SGI write via ICC_SGI1R_EL1.
+    // SAFETY: per fn contract.
     unsafe { send_sgi(cpu, RESCHED_SGI); }
     true
 }

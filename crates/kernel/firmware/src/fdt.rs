@@ -87,6 +87,12 @@ pub fn cpu_nodes(out: &mut [::fdt::CpuNode]) -> usize {
     blob().map(|tree| ::fdt::cpu_nodes(tree, out)).unwrap_or(0)
 }
 
+pub use ::fdt::{DtGic, DtGicModel};
+pub use ::fdt::gic::MAX_GIC_REGS;
+
+/// The retained tree's first enabled GIC node. # C: O(struct_block_size)
+pub fn gic() -> Option<DtGic> { blob().and_then(::fdt::gic_node) }
+
 /// Publish every retained device-tree CPU into the shared topology before any
 /// policy or SMP consumer resolves a logical CPU. The boot CPU must be in the
 /// validated map: without that identity an SMP bring-up could attempt to start

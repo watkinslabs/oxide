@@ -60,6 +60,7 @@ dependencies = [
  "hal-x86_64",
  "iommu",
  "klog",
+ "mmio-map",
  "pci",
  "pmm",
  "power",

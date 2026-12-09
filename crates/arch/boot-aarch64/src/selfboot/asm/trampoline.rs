@@ -66,10 +66,16 @@ _arm_entry:
     /* GICv3 CPU interface: ICC_SRE_EL2 = Enable|DFB|DIB|SRE (0xf) so
        EL1 may use the ICC_ system registers; without SRE the kernel's
        GICv3 init cannot deliver IRQs (the timer tick never fires and
-       the scheduler wedges). Linux sets this at EL2.                 */
+       the scheduler wedges). Only when ID_AA64PFR0_EL1.GIC reports the
+       system-register interface: on a GICv2-only PE ICC_SRE_EL2 is an
+       undefined encoding.                                            */
+    mrs     x0, id_aa64pfr0_el1
+    ubfx    x0, x0, #24, #4
+    cbz     x0, 2f
     mov     x0, #0xf
     msr     S3_4_C12_C9_5, x0     /* ICC_SRE_EL2 */
     isb
+2:
     /* (SCTLR_EL1 left at QEMU's EL1 reset value — setting it to
        0x30d00800 here wedged the later MMU enable.) */
     movz    x0, #0x03c5           /* SPSR_EL2: EL1h, DAIF masked       */

@@ -24,6 +24,9 @@ pub mod apicdef;
 pub mod gicdef;
 /// Interrupt-controller core callbacks (`32a§7`).
 pub mod pm;
+/// Firmware → GIC model selection and model-specific encodings (hosted-testable).
+#[cfg(any(test, all(target_os = "oxide-kernel", target_arch = "aarch64")))]
+pub mod gic_platform;
 #[cfg(any(test, all(target_os = "oxide-kernel", target_arch = "aarch64")))]
 mod gic_group;
 #[cfg(any(test, all(target_os = "oxide-kernel", target_arch = "aarch64")))]
