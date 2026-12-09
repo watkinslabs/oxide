@@ -147,6 +147,9 @@ mod xvfb_icon;
 #[path = "tests/xvfb_title.rs"]
 mod xvfb_title;
 #[cfg(test)]
+#[path = "tests/xvfb_size_hints.rs"]
+mod xvfb_size_hints;
+#[cfg(test)]
 #[path = "tests/xvfb_partial.rs"]
 mod xvfb_partial;
 
