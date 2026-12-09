@@ -8,6 +8,7 @@ import unittest
 
 
 BUILDER = Path(__file__).resolve().parents[1] / 'build-wine-runtime.sh'
+VERIFIER = Path(__file__).resolve().parents[1] / 'wine-runtime-verify.sh'
 
 
 class RuntimeCacheTests(unittest.TestCase):
@@ -16,6 +17,7 @@ class RuntimeCacheTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.write('tools/build-wine-runtime.sh', BUILDER.read_text(), executable=True)
+        self.write('tools/wine-runtime-verify.sh', VERIFIER.read_text(), executable=True)
         self.write('tools/wine-version', '11.16\n')
         # The import gate has its own fixture; this one exercises the cache.
         self.write('tools/wine-unix-ntdll-check.py', 'import sys\nsys.exit(0)\n')
@@ -27,7 +29,7 @@ class RuntimeCacheTests(unittest.TestCase):
         self.write('bin/clang', '#!/bin/sh\nexit 0\n', executable=True)
         self.write('bin/rpm2cpio', '#!/bin/sh\ncat "$1"\n', executable=True)
         self.write('bin/cpio', '#!/bin/sh\nmkdir -p usr/x86_64-w64-mingw32/sys-root/mingw/include\ncat > usr/header-input\n', executable=True)
-        self.write('bin/nm', '#!/bin/sh\nprintf "wine_oxide_attach_thread\\n__wine_get_vulkan_driver\\n"\n', executable=True)
+        self.write('bin/nm', '#!/bin/sh\nprintf "wine_oxide_attach_thread\\n__wine_get_vulkan_driver\\n${NM_EXTRA:-}"\n', executable=True)
         self.write('bin/make', '''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -137,6 +139,21 @@ if 'install' in args:
         self.assertFalse((self.root / 'work/wine-11.16-release/.oxide-prepared').exists())
         self.patch('repaired')
         self.assertEqual(self.run_builder(), 'repaired\n')
+
+    def test_failed_gate_never_publishes_the_catalog(self):
+        # KI-2300: a catalog failing the runtime gate (here the stock window
+        # system's win32u export) must never occupy the output a package is
+        # made from; the last good tree stays and the verifier rejects the bad one.
+        self.patch('good')
+        self.assertEqual(self.run_builder(), 'good\n')
+        self.patch('stock')
+        self.env['NM_EXTRA'] = '__wine_set_user_driver\\n'
+        self.run_builder(expected=1)
+        self.assertEqual((Path(self.env['OXIDE_WINE_OUT']) / 'x86_64-windows/notepad.exe').read_text(), 'good\n')
+        verify = subprocess.run([str(self.root / 'tools/wine-runtime-verify.sh'), self.env['OXIDE_WINE_OUT']],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(verify.returncode, 1, verify.stdout + verify.stderr)
+        self.assertIn('stock window system', verify.stderr)
 
 
 if __name__ == '__main__':

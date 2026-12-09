@@ -18,6 +18,8 @@ use super::runtime::{self, Scope};
 const DEFAULT_OUT: &str = "target/artifacts/windows-runtime/x86_64";
 const WINE_ARTIFACTS: &str = "target/artifacts/wine";
 const BUILD_ID: &str = "wine-build-id";
+/// The one runtime-tree gate, shared with the builder.
+const VERIFIER: &str = "tools/wine-runtime-verify.sh";
 const WORK: &str = "target/smoke/windows-runtime-export";
 
 fn arg(rest: &[String], name: &str) -> Option<PathBuf> { rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).map(PathBuf::from) }
@@ -30,6 +32,11 @@ pub(crate) fn cmd_windows_runtime(rest: &[String]) -> Result<(), u8> {
     let build_id = catalog.parent().map(|root| root.join(BUILD_ID)).and_then(|stamp| fs::read_to_string(stamp).ok())
         .ok_or_else(|| { eprintln!("xtask windows-runtime: {} has no {BUILD_ID} beside it — export the Wine runtime first", catalog.display()); 2u8 })?;
     let Some(setup_image) = arg(rest, "--setup-image") else { eprintln!("xtask windows-runtime: --setup-image <root img> is required: a layout without setup state installs at every boot"); return Err(2) };
+    // The system folder copies are this catalog's modules: it must be this
+    // tree's runtime build, never a stale or stock one (KI-2300).
+    let root = catalog.parent().ok_or(2u8)?;
+    let verified = std::process::Command::new(VERIFIER).arg(root).status();
+    if !matches!(verified, Ok(status) if status.success()) { eprintln!("xtask windows-runtime: {} fails {VERIFIER}", root.display()); return Err(2); }
     let inf = catalog.parent().map(|root| root.join("wine.inf")).ok_or(2u8)?;
     let inf_mtime = fs::metadata(&inf).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs())
         .ok_or_else(|| { eprintln!("xtask windows-runtime: no {}", inf.display()); 2u8 })?;
