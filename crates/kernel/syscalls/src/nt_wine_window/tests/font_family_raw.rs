@@ -203,3 +203,17 @@ fn justification_splits_the_magnitude_and_a_zero_amount_cancels_the_break_count(
     // that no longer fits that type has no split to store.
     assert_eq!(raw::justification(i32::MIN, 1, 1, 1), None);
 }
+
+/// GetGlyphOutline(hdc, 'x', GGO_METRICS, &gm, 0, NULL, &mat, FALSE): the
+/// metrics-only call every glyph-metrics loop makes enters the backend.
+#[test]
+fn glyph_metrics_with_no_buffer_enter_the_backend() {
+    let args = [9u64, u64::from(b'x'), 0, 0x7000, 0, 0, 0x6000, 0];
+    let tahoma = Font::sized(20, 0, 0, false);
+    let mut seen = None;
+    assert_eq!(raw::route(raw::GET_GLYPH_OUTLINE, &args, |_| panic!("no prefetch"), |_| Some((tahoma, FontSpace::IDENTITY)),
+        |request, _| { seen = Some(request); 1 }, |_| panic!("immediate")), Some(1));
+    let request = seen.expect("GGO_METRICS reaches the backend");
+    assert_eq!((request.first, request.aux, request.output, request.capacity), (u32::from(b'x'), 0x7000, 0, 0));
+}
+

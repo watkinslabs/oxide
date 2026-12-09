@@ -25,3 +25,26 @@ fn real_callback_entry_answers_no_record_for_a_refused_query_and_keeps_pthread_t
         }
     }).join().unwrap();
 }
+
+/// GetGlyphOutline(GGO_METRICS) through the callback entry the kernel enters:
+/// the matrix sits in the payload after the header, the metrics record is
+/// bound for the secondary destination, and no main buffer is named. The
+/// entry answers a record the kernel admits.
+#[test]
+fn glyph_metrics_answer_through_the_callback_entry() {
+    super::native::prepare_fonts().unwrap();
+    let matrix: [u16; 8] = [0, 1, 0, 0, 0, 0, 0, 1];
+    let mut req = abi::QueryRequest { version: abi::VERSION, size: std::mem::size_of::<abi::QueryRequest>() as u32, dc: 1,
+        kind: abi::QUERY_GLYPH_OUTLINE, flags: 0, height: 20, width: 0, weight: 400, italic: 0, first: u32::from(b'x'),
+        count: abi::MAT2_WORDS, input: matrix.as_ptr() as u64, output: 0, table: 0, offset: 0, capacity: 0, reserved: 0,
+        aux: 0x7000_0000, value: 0, aux_bytes: 0, reserved2: 0, face: abi::LogicalFace::named("Tahoma", 1, 0) };
+    req.aux_bytes = abi::aux_prefix(&req);
+    assert!(req.valid());
+    // SAFETY: the request is fully initialized and its input names a live eight-word matrix.
+    let answer = unsafe { super::query::callback(&req) };
+    assert_ne!(answer, 0, "the backend refused GGO_METRICS");
+    // SAFETY: a non-zero answer is the address of this thread's live output record.
+    let output = unsafe { (answer as *const abi::QueryOutput).read() };
+    assert!(req.accepts(&output));
+    assert_eq!((output.result, output.length), (1, abi::GLYPH_METRICS_BYTES));
+}
