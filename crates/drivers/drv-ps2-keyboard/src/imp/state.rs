@@ -2,12 +2,17 @@
 // the IRQ setup needs. All published with release stores / acquire loads so the
 // IRQ handler never observes a half-built driver.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 
 use crate::ps2_mouse::PacketMode;
 
 pub(super) static PRESENT: AtomicBool = AtomicBool::new(false);
 pub(super) static IRQ_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Controller CTR XLATE as left by firmware: true = keyboard bytes arrive
+/// translated to set 1; false = raw set 2.
+pub(super) static TRANSLATED: AtomicBool = AtomicBool::new(true);
+/// GETID result of the connected keyboard (evdev `id.version`).
+pub(super) static KBD_ID: AtomicU16 = AtomicU16::new(0);
 pub(super) static AUX_PRESENT: AtomicBool = AtomicBool::new(false);
 pub(super) static AUX_MODE: AtomicU8 = AtomicU8::new(AUX_MODE_BARE);
 pub(super) static AUX_IRQ_ENABLED: AtomicBool = AtomicBool::new(false);

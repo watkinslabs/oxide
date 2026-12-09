@@ -185,6 +185,8 @@ done
 } > "$DIST/manifest.json"
 python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$DIST/manifest.json" \
   || die "manifest.json is not valid JSON"
+# Served as-is by a web host: world-readable regardless of the caller's umask.
+chmod 0644 "$DIST/manifest.json"
 staged+=("manifest.json")
 echo "dist-live: staged ${#staged[@]} file(s) in $DIST"
 ( cd "$DIST" && ls -l "${staged[@]}" )

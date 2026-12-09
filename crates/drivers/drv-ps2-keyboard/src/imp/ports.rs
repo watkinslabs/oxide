@@ -2,6 +2,7 @@
 // here carries a budget so a dead or absent controller cannot wedge boot.
 
 use super::regs::*;
+use crate::atkbd::{Ps2Dev, KBD_RET_ACK};
 
 /// # SAFETY: privileged port I/O legal at CPL=0; no memory effect.
 #[inline]
@@ -80,13 +81,31 @@ pub(super) unsafe fn flush_output() {
     }
 }
 
-/// Send a keyboard-device command and wait for the 0xFA ACK.
-/// Returns true on ACK. # SAFETY: as `Ps2KbdDriver::probe`.
-pub(super) unsafe fn kbd_cmd(b: u8) -> bool {
-    // SAFETY: CPL=0 data-port write then a bounded ACK read; single-CPU boot.
-    unsafe {
-        write_data(b);
-        matches!(read_blocking(), Some(KBD_ACK))
+/// First-port keyboard command channel. Constructed only by code that owns
+/// the i8042 exclusively (bind/teardown window, IRQ1 masked).
+pub(super) struct KbdPort(());
+
+impl KbdPort {
+    /// # SAFETY: caller owns ports 0x60/0x64 for the value's lifetime. # C: O(1)
+    pub(super) unsafe fn new() -> Self { Self(()) }
+}
+
+impl Ps2Dev for KbdPort {
+    /// Command byte and each parameter byte must be ACKed; then `resp.len()`
+    /// reply bytes are read. # C: O(spin)
+    fn command(&mut self, cmd: u8, param: &[u8], resp: &mut [u8]) -> bool {
+        // SAFETY: `KbdPort::new` callers own the i8042; each write_data is
+        // followed by a bounded read of its ACK, so the transaction is serial.
+        unsafe {
+            for &b in core::iter::once(&cmd).chain(param) {
+                write_data(b);
+                if read_blocking() != Some(KBD_RET_ACK) { return false; }
+            }
+            for slot in resp.iter_mut() {
+                match read_blocking() { Some(b) => *slot = b, None => return false }
+            }
+        }
+        true
     }
 }
 

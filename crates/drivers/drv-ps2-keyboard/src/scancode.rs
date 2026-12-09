@@ -1,29 +1,48 @@
-//! Scancode-Set-1 → Linux keycode decoder (x86_64, i8042). The
-//! controller's translation bit gives us set-1 codes regardless of the
-//! keyboard's native set, so we decode set-1 here.
+//! PS/2 keyboard byte stream → Linux keycode decoder (x86_64, i8042).
+//! Translated mode (controller CTR XLATE on) receives set-1 codes; raw mode
+//! receives the keyboard's set 2 and converts each code through the
+//! controller's own translation table (`xlate`) into the same set-1 core, so
+//! one keycode table serves both.
 //!
 //! Set-1 layout: a make code is `0x01..=0x58`; the matching break code is
-//! `make | 0x80`. Extended keys are prefixed with one `0xE0` byte (a few
-//! with `0xE1`, e.g. Pause — ignored). The base-block make codes were the
-//! source of Linux's `KEY_*` numbering, so for the non-extended block the
-//! Linux keycode is the set-1 make code verbatim (KEY_ESC=1 … KEY_F12=0x58).
+//! `make | 0x80`. Extended keys are prefixed with one `0xE0` byte; Pause is
+//! the `0xE1` sequence. The base-block make codes were the source of Linux's
+//! `KEY_*` numbering, so for the non-extended block the Linux keycode is the
+//! set-1 make code verbatim (KEY_ESC=1 … KEY_F12=0x58).
 //!
-//! `decode_byte` is a tiny state machine fed one raw port-0x60 byte at a
-//! time; it returns `Some((linux_keycode, pressed))` once a full key is
-//! assembled, `None` while consuming a prefix or an unmapped code.
+//! Translated-mode ambiguity: protocol replies (`0xAA` BAT, `0xFA` ACK, …)
+//! equal set-1 break codes (`0xAA` = left-Shift break). A per-code "make seen"
+//! bit decides: the byte is a break only after the matching make.
+//!
+//! `decode_byte` is a state machine fed one port-0x60 byte at a time; it
+//! returns `Some((linux_keycode, pressed))` once a full key is assembled,
+//! `None` while consuming a prefix, a protocol byte or an unmapped code.
+
+use crate::atkbd::{KBD_RET_ACK, KBD_RET_BAT};
+use crate::xlate::{set2_to_set1, SET1_BREAK_BIT, SET2_BREAK};
 
 const SCANCODE_EXTENDED: u8 = 0xE0;
 const SCANCODE_PAUSE: u8 = 0xE1;
-const CONTROLLER_ACK: u8 = 0xFA;
-const CONTROLLER_RESEND: u8 = 0xFE;
-const CONTROLLER_BAT_OK: u8 = 0xAA;
+const KBD_RET_RESEND: u8 = 0xFE;
+const KBD_RET_ECHO: u8 = 0xEE;
+const KBD_RET_ERR: u8 = 0xFF;
+const KBD_RET_ERR_SET2: u8 = 0x00;
+const KBD_RET_HANJA: u8 = 0xF1;
+const KBD_RET_HANGEUL: u8 = 0xF2;
+/// Translated-mode bytes that are either protocol replies or set-1 breaks.
+const XL_TABLE: [u8; 6] = [KBD_RET_BAT, KBD_RET_ERR, KBD_RET_ACK, KBD_RET_RESEND, KBD_RET_HANJA, KBD_RET_HANGEUL];
+const SET1_CODE_MASK: u8 = 0x7F;
 const SCANCODE_SET1_LAST: u8 = 0x58;
 const KEY_PAUSE: u16 = 119;
 
-#[derive(Default)]
 pub(crate) struct Decoder {
+    translated: bool,
     extended: bool,
     pause_progress: u8,
+    /// Raw mode: `0xF0` seen, next code is a break.
+    release: bool,
+    /// Translated mode: bit i set ⇔ last non-prefixed `XL_TABLE[i] & 0x7F` was a make.
+    xl_bit: u8,
 }
 
 const PAUSE_1: u8 = 1;
@@ -70,7 +89,64 @@ const fn build_e0_table() -> [u16; 0x80] {
     t
 }
 
+/// Index of `byte` in `XL_TABLE`. # C: O(1)
+fn xl_index(byte: u8) -> Option<usize> { XL_TABLE.iter().position(|&b| b == byte) }
+
 impl Decoder {
+    /// Decoder for a translated (set-1) or raw (set-2) stream. # C: O(1)
+    pub(crate) fn new(translated: bool) -> Self {
+        Self { translated, extended: false, pause_progress: 0, release: false, xl_bit: 0 }
+    }
+
+    /// A prefix sequence is in progress. # C: O(1)
+    fn emul(&self) -> bool { self.extended || self.pause_progress != 0 }
+
+    /// Record make/break of the codes sharing a value with a protocol reply. # C: O(1)
+    fn update_xl_bit(&mut self, byte: u8) {
+        if let Some(i) = XL_TABLE.iter().position(|&b| (b ^ byte) & SET1_CODE_MASK == 0) {
+            if byte & SET1_BREAK_BIT != 0 { self.xl_bit &= !(1 << i); } else { self.xl_bit |= 1 << i; }
+        }
+    }
+
+    /// Drop any partial sequence after a protocol byte. # C: O(1)
+    fn reset_sequence(&mut self) {
+        self.extended = false;
+        self.pause_progress = 0;
+        self.release = false;
+    }
+
+    /// Feed one byte from the i8042 data port. # C: O(1)
+    pub(crate) fn decode_byte(&mut self, byte: u8) -> Option<(u16, bool)> {
+        if self.translated { self.decode_translated(byte) } else { self.decode_raw(byte) }
+    }
+
+    /// Set-1 stream from a translating controller. # C: O(1)
+    fn decode_translated(&mut self, byte: u8) -> Option<(u16, bool)> {
+        if byte != SCANCODE_EXTENDED && byte != SCANCODE_PAUSE && !self.emul() {
+            let protocol = xl_index(byte).is_some_and(|i| self.xl_bit & (1 << i) == 0);
+            self.update_xl_bit(byte);
+            if protocol { return None; }
+        }
+        self.decode_set1(byte)
+    }
+
+    /// Set-2 stream from a non-translating controller. # C: O(1)
+    fn decode_raw(&mut self, byte: u8) -> Option<(u16, bool)> {
+        match byte {
+            SCANCODE_EXTENDED | SCANCODE_PAUSE => self.decode_set1(byte),
+            SET2_BREAK => { self.release = true; None }
+            KBD_RET_ACK | KBD_RET_RESEND | KBD_RET_BAT | KBD_RET_ECHO | KBD_RET_ERR | KBD_RET_ERR_SET2 => {
+                self.reset_sequence();
+                None
+            }
+            _ => {
+                let brk = if core::mem::take(&mut self.release) { SET1_BREAK_BIT } else { 0 };
+                let Some(code) = set2_to_set1(byte) else { self.reset_sequence(); return None; };
+                self.decode_set1(code | brk)
+            }
+        }
+    }
+
     fn decode_pause(&mut self, byte: u8) -> Option<Option<(u16, bool)>> {
         let state = self.pause_progress;
         let next = match (state, byte) {
@@ -89,11 +165,8 @@ impl Decoder {
         None
     }
 
-    /// Feed one raw byte from the i8042 data port. Returns the decoded
-    /// `(linux_keycode, pressed)` once a complete key is assembled.
-    /// `pressed=false` is a key release (break code, bit7 set).
-    /// # C: O(1)
-    pub(crate) fn decode_byte(&mut self, byte: u8) -> Option<(u16, bool)> {
+    /// Set-1 core: prefixes, Pause sequence, base and extended blocks. # C: O(1)
+    fn decode_set1(&mut self, byte: u8) -> Option<(u16, bool)> {
         if self.pause_progress != 0 {
             if let Some(event) = self.decode_pause(byte) { return event; }
         }
@@ -106,15 +179,9 @@ impl Decoder {
                 self.pause_progress = PAUSE_1;
                 None
             }
-            // 0xFA (ACK) / 0xFE (resend) / 0xAA (BAT) can leak into the stream
-            // after a command; never treat them as keys.
-            CONTROLLER_ACK | CONTROLLER_RESEND | CONTROLLER_BAT_OK | 0x00 | 0xFF => {
-                self.extended = false;
-                None
-            }
             _ => {
-                let pressed = byte & 0x80 == 0;
-                let code = byte & 0x7F;
+                let pressed = byte & SET1_BREAK_BIT == 0;
+                let code = byte & SET1_CODE_MASK;
                 if core::mem::take(&mut self.extended) {
                     let kc = E0_KEYCODE[code as usize];
                     if kc == 0 {
@@ -135,66 +202,5 @@ impl Decoder {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plain_make_break_is_keycode() {
-        let mut decoder = Decoder::default();
-        // 0x1E = 'a' make → KEY_A (30) pressed; 0x9E = release.
-        assert_eq!(decoder.decode_byte(0x1E), Some((30, true)));
-        assert_eq!(decoder.decode_byte(0x9E), Some((30, false)));
-    }
-
-    #[test]
-    fn esc_and_f12_bounds() {
-        let mut decoder = Decoder::default();
-        assert_eq!(decoder.decode_byte(0x01), Some((1, true)));   // KEY_ESC
-        assert_eq!(decoder.decode_byte(0x58), Some((88, true)));  // KEY_F12
-        assert_eq!(decoder.decode_byte(0x59), None);              // out of base block
-    }
-
-    #[test]
-    fn extended_arrow_keys() {
-        let mut decoder = Decoder::default();
-        // E0 48 = Up pressed (KEY_UP=103); E0 C8 = Up released.
-        assert_eq!(decoder.decode_byte(0xE0), None);
-        assert_eq!(decoder.decode_byte(0x48), Some((103, true)));
-        assert_eq!(decoder.decode_byte(0xE0), None);
-        assert_eq!(decoder.decode_byte(0xC8), Some((103, false)));
-    }
-
-    #[test]
-    fn extended_right_ctrl() {
-        let mut decoder = Decoder::default();
-        assert_eq!(decoder.decode_byte(0xE0), None);
-        assert_eq!(decoder.decode_byte(0x1D), Some((97, true))); // KEY_RIGHTCTRL
-    }
-
-    #[test]
-    fn replacement_keyboard_does_not_inherit_partial_scancodes() {
-        let mut old = Decoder::default();
-        let mut replacement = Decoder::default();
-        assert_eq!(old.decode_byte(SCANCODE_EXTENDED), None);
-        assert_eq!(replacement.decode_byte(0x1d), Some((29, true)));
-        assert_eq!(old.decode_byte(0x1d), Some((97, true)));
-    }
-
-    #[test]
-    fn ack_and_bat_bytes_drop() {
-        let mut decoder = Decoder::default();
-        assert_eq!(decoder.decode_byte(0xFA), None);
-        assert_eq!(decoder.decode_byte(0xAA), None);
-    }
-
-    #[test]
-    fn pause_e1_sequence_is_one_key_pair() {
-        let mut decoder = Decoder::default();
-        assert_eq!(decoder.decode_byte(0xE1), None);
-        assert_eq!(decoder.decode_byte(0x1D), None);
-        assert_eq!(decoder.decode_byte(0x45), Some((KEY_PAUSE, true)));
-        assert_eq!(decoder.decode_byte(0xE1), None);
-        assert_eq!(decoder.decode_byte(0x9D), None);
-        assert_eq!(decoder.decode_byte(0xC5), Some((KEY_PAUSE, false)));
-    }
-}
+#[path = "tests/scancode.rs"]
+mod tests;
