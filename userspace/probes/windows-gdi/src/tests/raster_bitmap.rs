@@ -41,7 +41,7 @@ fn a_run_measures_the_sum_of_its_cell_widths_and_draws_one_cell_high() {
 fn integer_scale_and_synthesized_bold_scale_rows_and_widen_every_cell() {
     let tm = realize(system(), 2, true).text_metrics_w(700, 0).unwrap();
     assert_eq!((word(&tm, 0), word(&tm, 4), word(&tm, 12)), (32, 26, 6));
-    assert_eq!((word(&tm, 20), word(&tm, 24), word(&tm, 32)), (16, 32, 2), "(7 + 1) * 2, (15 + 1) * 2, overhang 1 * 2");
+    assert_eq!((word(&tm, 20), word(&tm, 24), word(&tm, 32)), (16, 32, 1), "(7 + 1) * 2, (15 + 1) * 2, overhang one pixel at any scale");
     let font = realize(system(), 2, true);
     assert_eq!(font.measure_utf16(&[u16::from(b'a')], i32::MAX).unwrap().width, 15, "7 * 2 plus the bold column");
 }
@@ -49,8 +49,11 @@ fn integer_scale_and_synthesized_bold_scale_rows_and_widen_every_cell() {
 #[test]
 fn characters_reach_the_face_through_its_code_page_and_unmapped_ones_draw_the_default() {
     let font = realize(system(), 1, false);
-    assert_eq!(font.glyph_for(u32::from(b'A')), u16::from(b'A') - 32 + 1);
+    assert_eq!(font.glyph_for(u32::from(b'A')), u16::from(b'A'), "a bitmap face's glyph index is the character's byte");
     assert_eq!(font.glyph_for(0x4e00), 0, "a character the code page cannot carry");
+    assert_eq!(font.glyph_indices(&[0x4e00, u16::from(b'm')], 0, false), [32, u16::from(b'm')], "unmapped: the default character, default + first");
+    assert_eq!(font.glyph_indices(&[0x4e00], 0, true), [u16::MAX]);
+    assert_eq!(font.measure_glyphs(&[u16::from(b'm'), 5], i32::MAX).unwrap().width, 11 + 7, "an index outside the face draws the default cell");
     assert!(font_resources(b"").is_empty());
 }
 

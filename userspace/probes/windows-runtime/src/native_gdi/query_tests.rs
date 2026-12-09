@@ -169,3 +169,19 @@ fn the_face_cell_request_carries_no_caller_buffer() {
     assert!(!base.accepts(&abi::QueryOutput { length: abi::FACE_CELL_BYTES - 2, ..out }));
     assert!(!base.accepts(&abi::QueryOutput { result: 0, ..out }));
 }
+
+/// An OS/2 version 1 record ends before the capital and x heights: outline
+/// metrics still answer, with both heights zero.
+#[test]
+fn outline_metrics_answer_a_version_one_os2_record_with_zero_cap_and_x_heights() {
+    let mut bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
+    let font = windows_gdi::RasterFont::from_bytes(&bytes, 13.0).unwrap();
+    let whole = super::outline::metrics(&font, &bytes, 400, 0).unwrap();
+    assert_ne!((word(&whole, 112), word(&whole, 116)), (0, 0), "the full record reports both heights");
+    // Cut the OS/2 directory entry to the 86-byte version 1 length.
+    let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|at| &bytes[*at..*at + 4] == b"OS/2").unwrap();
+    bytes[entry + 12..entry + 16].copy_from_slice(&86u32.to_be_bytes());
+    let otm = super::outline::metrics(&font, &bytes, 400, 0).expect("a version 1 OS/2 record answers");
+    assert_eq!((word(&otm, 112), word(&otm, 116)), (0, 0));
+}

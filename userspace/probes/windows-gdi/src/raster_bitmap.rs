@@ -9,6 +9,8 @@ use syscall::nt_native_gdi as abi;
 /// `FW_BOLD`: the weight a synthesized bold face reports.
 const FW_BOLD: i32 = 700;
 const COVERED: u8 = 0xff;
+/// Glyph indices of a bitmap face: one per byte code.
+const BYTE_GLYPHS: u16 = 256;
 /// Code page record: header size in words, then (after the header and one
 /// offset word) the 256-entry byte-to-character table.
 const NLS_HEADER_WORDS: usize = 0;
@@ -62,16 +64,25 @@ impl BitmapRealization {
     /// Rows of the realized cell. # C: O(1)
     pub fn cell_height(&self) -> i32 { i32::from(self.face.header.pixel_height) * self.scale.scale_y }
 
-    /// Glyph index of one character through the face's code page. # C: O(256)
+    /// The glyph index GDI exposes for one character: its byte in the
+    /// face's code page, 0 when the code page cannot carry it. A bitmap
+    /// face's glyph index space is its byte space. # C: O(256)
     pub fn glyph_for(&self, code: u32) -> u16 {
-        u16::try_from(code).ok().and_then(|unit| self.codepage.to_byte(unit)).map_or(0, |byte| self.face.glyph_index(u32::from(byte)))
+        u16::try_from(code).ok().and_then(|unit| self.codepage.to_byte(unit)).map_or(0, u16::from)
     }
 
-    pub fn glyph_count(&self) -> u16 { self.face.glyph_count() }
+    /// The byte space: every index names a cell, those outside the face's
+    /// range the default character's. # C: O(1)
+    pub fn glyph_count(&self) -> u16 { BYTE_GLYPHS }
+
+    /// The cell one glyph index (a byte code) draws. # C: O(1)
+    fn cell(&self, glyph: u16) -> Result<&crate::fnt::BitmapGlyph, RasterError> {
+        self.face.glyph(self.face.glyph_index(u32::from(glyph))).ok_or(RasterError::InvalidFont)
+    }
 
     /// The advance one glyph index takes at this scale. # C: O(1)
     pub fn advance(&self, glyph: u16) -> Result<i32, RasterError> {
-        let width = self.face.glyph(glyph).ok_or(RasterError::InvalidFont)?.width;
+        let width = self.cell(glyph)?.width;
         Ok(self.scale_x(i32::from(width)) + self.bold())
     }
 
@@ -85,7 +96,8 @@ impl BitmapRealization {
     }
 
     /// The complete `TEXTMETRICW` record: header metrics scaled, the
-    /// synthesized bold's overhang and widths, raw character codes. # C: O(1)
+    /// synthesized bold's widths (one column before scaling) and overhang
+    /// (one pixel), raw character codes. # C: O(1)
     pub fn text_metrics_w(&self) -> [u8; 60] {
         let h = &self.face.header;
         let y = |value: u16| i32::from(value) * self.scale.scale_y;
@@ -95,7 +107,9 @@ impl BitmapRealization {
         let mut bytes = [0u8; 60];
         for (index, value) in [height, ascent, height - ascent, y(h.internal_leading), y(h.external_leading),
             self.scale_x(i32::from(h.avg_width) + self.bold()), self.scale_x(i32::from(h.max_width) + self.bold()), weight,
-            self.scale_x(self.bold()), i32::from(h.horizontal_res), i32::from(h.vertical_res)].into_iter().enumerate() {
+            // The synthesized bold's overhang is one pixel at any scale: the record's
+            // own overhang (none) is scaled, then the bold column added.
+            self.bold(), i32::from(h.horizontal_res), i32::from(h.vertical_res)].into_iter().enumerate() {
             bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         let first = u16::from(h.first_char);
@@ -137,11 +151,11 @@ impl BitmapRealization {
     }
 
     /// The glyph index of the face's default character. # C: O(1)
-    pub fn default_glyph(&self) -> u16 { 0 }
+    pub fn default_glyph(&self) -> u16 { u16::from(self.face.header.default_char) + u16::from(self.face.header.first_char) }
 
     /// A bitmap cell's ABC: no overhang on either side. # C: O(1)
     pub fn glyph_abc(&self, glyph: u16) -> Result<[i32; 3], RasterError> {
-        let width = self.scale_x(i32::from(self.face.glyph(glyph).ok_or(RasterError::InvalidFont)?.width));
+        let width = self.scale_x(i32::from(self.cell(glyph)?.width));
         Ok([0, width, self.advance(glyph)? - width])
     }
 
@@ -154,7 +168,7 @@ impl BitmapRealization {
 
     /// Replicated, emboldened pixels of one glyph. # C: O(pixels)
     fn scaled_pixels(&self, glyph: u16) -> Result<(usize, usize, Vec<u8>), RasterError> {
-        let source = self.face.glyph(glyph).ok_or(RasterError::InvalidFont)?;
+        let source = self.cell(glyph)?;
         let (rows, columns) = (usize::from(self.face.header.pixel_height), usize::from(source.width));
         let width = usize::try_from(self.scale_x(columns as i32) + self.bold()).map_err(|_| RasterError::TooLarge)?;
         let height = rows * self.scale.scale_y as usize;

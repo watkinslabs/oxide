@@ -126,3 +126,4 @@ fn a_bitmap_face_answers_metrics_and_bitmaps_but_no_polygons() {
     assert!(ask(GGO_NATIVE, 0, 0).is_none());
 }
 
+
