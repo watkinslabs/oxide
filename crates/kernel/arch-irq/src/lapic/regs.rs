@@ -9,7 +9,7 @@
 // EOI helper that follow this PR.
 
 #[cfg(target_arch = "x86_64")]
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 // Architectural offsets and field encodings live in `crate::apicdef`, ungated
 // so the suspend/resume state machine can be tested on the host. Re-exported
@@ -20,7 +20,12 @@ pub(super) use crate::apicdef::{
     REG_TIMER_DIV, SVR_ENABLE,
 };
 #[cfg(target_arch = "x86_64")]
-use crate::apicdef::{REG_EOI, REG_ICR_LO};
+use crate::apicdef::REG_EOI;
+#[cfg(target_arch = "x86_64")]
+pub(super) use crate::apicdef::{REG_ICR_HI, REG_ICR_LO};
+/// Highest APIC ID this mode can address; CPUs above it are not brought up.
+#[cfg(target_arch = "x86_64")]
+static MAX_APIC_ID: AtomicU32 = AtomicU32::new(XAPIC_MAX_APIC_ID);
 
 /// Default spurious-interrupt vector. Lowest 4 bits must be 1 on
 /// pre-Pentium-4 hardware; we set 0xFF for compatibility.
@@ -41,8 +46,8 @@ const APIC_X2_ENABLE: u64 = 1 << 10;
 const MSR_X2APIC_EOI: u32 = 0x80B;
 /// First x2APIC register MSR. Each 16-byte LAPIC register slot has one MSR.
 #[cfg(target_arch = "x86_64")]
-const MSR_X2APIC_ICR: u32 = 0x830;
-use crate::lapic_encoding::{icr_destination_fits, x2apic_permitted};
+pub(super) const MSR_X2APIC_ICR: u32 = 0x830;
+use crate::lapic_encoding::{icr_destination_fits, x2apic_mode, X2apicInputs, X2apicMode, XAPIC_MAX_APIC_ID};
 
 
 /// True iff EOI must go through the x2APIC EOI MSR (0x80B) instead of the xAPIC
@@ -84,14 +89,36 @@ pub(super) fn select_eoi_path() {
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x2apic_active() -> bool { X2APIC_EOI.load(Ordering::Acquire) }
 
-/// Selects x2APIC MSR transport on this CPU after interrupt remapping permits it.
+/// Boot x2APIC selection (`x2apic_mode`) applied on the BSP before AP
+/// startup. Returns true when x2APIC transport is active afterwards.
 /// # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub(crate) fn enable_x2apic_transport(remap_x2apic: bool) -> bool {
-    if !x2apic_permitted(x2apic_supported(), remap_x2apic) { return false; }
-    // SAFETY: BSP runs this before AP startup; IA32_APIC_BASE permits the architected x2APIC mode transition.
-    unsafe { let base = rdmsr(MSR_IA32_APIC_BASE); wrmsr(MSR_IA32_APIC_BASE, base | APIC_GLOBAL_ENABLE | APIC_X2_ENABLE); }
-    X2APIC_REQUESTED.store(true, Ordering::Release); select_eoi_path(); true
+    // SAFETY: rdmsr on IA32_APIC_BASE is privileged but legal at CPL=0; pure read.
+    let base = unsafe { rdmsr(MSR_IA32_APIC_BASE) };
+    let hyp = hal_x86_64::cpucaps::hypervisor::platform();
+    let mode = x2apic_mode(X2apicInputs {
+        cpu_supports: x2apic_supported(), firmware_x2apic: base & APIC_X2_ENABLE != 0, remap_x2apic,
+        hyp_x2apic_available: hyp.x2apic_available, hyp_msi_ext_dest_id: hyp.msi_ext_dest_id,
+    });
+    match mode {
+        X2apicMode::Xapic => { MAX_APIC_ID.store(XAPIC_MAX_APIC_ID, Ordering::Release); false }
+        // Leaving firmware x2APIC is not implemented (the selection runs after
+        // local-APIC programming); the firmware mode stays in use.
+        X2apicMode::Disable => { MAX_APIC_ID.store(u32::MAX, Ordering::Release); true }
+        X2apicMode::X2apic { max_apic_id } => {
+            // SAFETY: BSP runs this before AP startup; IA32_APIC_BASE permits the architected x2APIC mode transition.
+            unsafe { wrmsr(MSR_IA32_APIC_BASE, base | APIC_GLOBAL_ENABLE | APIC_X2_ENABLE); }
+            MAX_APIC_ID.store(max_apic_id, Ordering::Release);
+            X2APIC_REQUESTED.store(true, Ordering::Release); select_eoi_path(); true
+        }
+    }
+}
+
+/// Whether `apic_id` is addressable in the selected APIC mode. # C: O(1)
+#[cfg(target_arch = "x86_64")]
+pub fn apic_id_valid(apic_id: u32) -> bool {
+    icr_destination_fits(MAX_APIC_ID.load(Ordering::Acquire), apic_id)
 }
 
 /// Enters the BSP-selected x2APIC mode on an AP before local register access.
@@ -143,32 +170,6 @@ pub(crate) unsafe fn write_register(offset: usize, value: u32) -> bool {
     if va == 0 { return false; }
     // SAFETY: the enabled xAPIC page covers the checked local-APIC register offset.
     unsafe { core::ptr::write_volatile((va + offset as u64) as *mut u32, value); }
-    true
-}
-
-/// Write an explicit-destination interrupt-command register value.
-/// # SAFETY: caller owns ICR serialization and supplies a valid physical APIC ID.
-/// # C: O(1)
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub(crate) unsafe fn write_icr_register(destination: u32, low: u32) -> bool {
-    if x2apic_active() {
-        let value = ((destination as u64) << 32) | low as u64;
-        // SAFETY: x2APIC ICR is MSR 0x830; caller serialized the command transition.
-        unsafe { wrmsr(MSR_X2APIC_ICR, value); }
-        return true;
-    }
-    // xAPIC exposes only destination bits 56:63 through ICR-high. Silently
-    // shifting a wider MADT APIC ID would target a different CPU; Linux moves
-    // to x2APIC before it can use such IDs. Refuse it until this CPU is in
-    // the x2APIC backend instead.
-    if !icr_destination_fits(false, destination) { return false; }
-    let va = LAPIC_BASE_VA.load(Ordering::Acquire);
-    if va == 0 { return false; }
-    // SAFETY: the enabled xAPIC page covers the ICR high and low register words.
-    unsafe {
-        core::ptr::write_volatile((va + 0x310) as *mut u32, destination << 24);
-        core::ptr::write_volatile((va + REG_ICR_LO as u64) as *mut u32, low);
-    }
     true
 }
 

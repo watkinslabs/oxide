@@ -254,6 +254,17 @@ pub fn mmio_barrier() {
     }
 }
 
+/// Order prior stores before an x2APIC ICR MSR write. That WRMSR is not
+/// serializing and MFENCE does not order it, so LFENCE follows; parts that
+/// clear `APIC_MSRS_FENCE` (AMD, Hygon) need neither.
+/// # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub fn weak_wrmsr_fence() {
+    if !crate::cpucaps::has(crate::cpucaps::feature::APIC_MSRS_FENCE) { return; }
+    // SAFETY: `mfence; lfence` are unprivileged ordering instructions with no other effect.
+    unsafe { core::arch::asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+}
+
 // ---------------------------------------------------------------------------
 // CpuOps (`20§7`)
 // ---------------------------------------------------------------------------

@@ -212,13 +212,16 @@ pub unsafe fn set_rsp0(rsp0: u64) {
 pub unsafe fn setup_ist_stacks(cpu: u16) {
     use alloc::boxed::Box;
     let cpu = (cpu as usize).min(NR_TSS - 1);
-    // 16 KiB zeroed stack; leak it, return a 16-aligned top (RSP grows down).
-    let mk = || -> u64 {
+    use crate::fault::stack_info::{register_fixed, FixedStack};
+    // 16 KiB zeroed stack; leak it, register its bounds for the unwinder, and
+    // return a 16-aligned top (RSP grows down).
+    let mk = |which: FixedStack| -> u64 {
         let s: Box<[u8]> = alloc::vec![0u8; IST_STACK_BYTES].into_boxed_slice();
         let base = Box::leak(s).as_ptr() as u64;
+        register_fixed(cpu, which, base, base + IST_STACK_BYTES as u64);
         (base + IST_STACK_BYTES as u64) & !0xf
     };
-    let (df, nmi, db, mc) = (mk(), mk(), mk(), mk());
+    let (df, nmi, db, mc) = (mk(FixedStack::Df), mk(FixedStack::Nmi), mk(FixedStack::Db), mk(FixedStack::Mc));
     // SAFETY: this CPU is the sole writer of its own TSS slot during setup;
     // each store is an aligned 8-byte mov to a field the CPU only re-reads
     // when it takes the matching IST-routed exception (serialized by entry).

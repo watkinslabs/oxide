@@ -103,7 +103,7 @@ features! {
     AVX512BW = (W_7_EBX, 30, "avx512bw"); AVX512VL = (W_7_EBX, 31, "avx512vl");
     XSAVEOPT = (W_D1_EAX, 0, "xsaveopt"); XSAVEC = (W_D1_EAX, 1, "xsavec");
     XGETBV1 = (W_D1_EAX, 2, "xgetbv1"); XSAVES = (W_D1_EAX, 3, "xsaves"); XFD = (W_D1_EAX, 4, "xfd");
-    MSR_TSX_CTRL = (W_LNX11, 20, "");
+    MSR_TSX_CTRL = (W_LNX11, 20, ""); APIC_MSRS_FENCE = (W_LNX11, 27, "");
     ZEN2 = (W_LNX11, 28, ""); ZEN3 = (W_LNX11, 29, ""); ZEN4 = (W_LNX11, 30, ""); ZEN1 = (W_LNX11, 31, "");
     AVX_VNNI = (W_71_EAX, 4, "avx_vnni"); AVX512_BF16 = (W_71_EAX, 5, "avx512_bf16");
     CLZERO = (W_8008_EBX, 0, "clzero"); IRPERF = (W_8008_EBX, 1, "irperf"); XSAVEERPTR = (W_8008_EBX, 2, "xsaveerptr");

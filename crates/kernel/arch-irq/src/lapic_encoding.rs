@@ -1,16 +1,56 @@
 // Pure local-APIC ICR and transport decisions. Register access stays in
 // `lapic`; this owner is ungated under hosted tests.
 
-const XAPIC_DESTINATION_MAX: u32 = u8::MAX as u32;
+/// Highest addressable xAPIC physical destination; 0xFF is broadcast.
+pub(crate) const XAPIC_MAX_APIC_ID: u32 = 0xFE;
+/// x2APIC without remapping: IO-APIC/MSI carry 8 destination bits.
+pub(crate) const X2APIC_NOIR_MAX_APIC_ID: u32 = 255;
+/// x2APIC without remapping when the hypervisor extends MSI destinations to 15 bits.
+pub(crate) const X2APIC_EXT_DEST_MAX_APIC_ID: u32 = 32767;
 
-/// Whether an APIC ID fits the active ICR destination field. # C: O(1)
-pub(crate) const fn icr_destination_fits(x2apic: bool, destination: u32) -> bool {
-    x2apic || destination <= XAPIC_DESTINATION_MAX
+/// Whether an APIC ID is addressable under the active ceiling. # C: O(1)
+pub(crate) const fn icr_destination_fits(max_apic_id: u32, destination: u32) -> bool {
+    destination <= max_apic_id
 }
 
-/// Whether bare-metal x2APIC transport can be selected. # C: O(1)
-pub(crate) const fn x2apic_permitted(cpu_supports: bool, remap_x2apic: bool) -> bool {
-    cpu_supports && remap_x2apic
+/// Inputs of the boot CPU's x2APIC selection.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct X2apicInputs {
+    /// CPUID.1:ECX x2APIC.
+    pub cpu_supports: bool,
+    /// Firmware left IA32_APIC_BASE.EXTD set.
+    pub firmware_x2apic: bool,
+    /// Interrupt remapping is enabled in x2APIC mode.
+    pub remap_x2apic: bool,
+    /// Hypervisor guarantees x2APIC without remapping (KVM: paravirt leaves present).
+    pub hyp_x2apic_available: bool,
+    /// Hypervisor extends MSI destination IDs to 15 bits.
+    pub hyp_msi_ext_dest_id: bool,
+}
+
+/// Boot x2APIC selection outcome.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum X2apicMode {
+    /// xAPIC MMIO, physical destinations up to `XAPIC_MAX_APIC_ID`.
+    Xapic,
+    /// x2APIC MSR transport; CPUs above `max_apic_id` are not brought up.
+    X2apic { max_apic_id: u32 },
+    /// Firmware enabled x2APIC but neither remapping nor the hypervisor
+    /// permits it: the mode must be left for xAPIC.
+    Disable,
+}
+
+/// x2APIC selection: remapped x2APIC allows every ID; without remapping only
+/// a hypervisor that guarantees it may enable x2APIC, limited to IDs the
+/// non-remapped interrupt path can address; otherwise xAPIC. # C: O(1)
+pub(crate) const fn x2apic_mode(i: X2apicInputs) -> X2apicMode {
+    if !i.cpu_supports && !i.firmware_x2apic { return X2apicMode::Xapic; }
+    if i.remap_x2apic { return X2apicMode::X2apic { max_apic_id: u32::MAX }; }
+    if i.hyp_x2apic_available {
+        let max_apic_id = if i.hyp_msi_ext_dest_id { X2APIC_EXT_DEST_MAX_APIC_ID } else { X2APIC_NOIR_MAX_APIC_ID };
+        return X2apicMode::X2apic { max_apic_id };
+    }
+    if i.firmware_x2apic { X2apicMode::Disable } else { X2apicMode::Xapic }
 }
 
 /// Build an ICR-low value per Intel SDM Vol 3 §10.6.1. # C: O(1)
@@ -37,17 +77,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xapic_rejects_wide_apic_ids_but_x2apic_accepts_them() {
-        assert!(icr_destination_fits(false, XAPIC_DESTINATION_MAX));
-        assert!(!icr_destination_fits(false, XAPIC_DESTINATION_MAX + 1));
-        assert!(icr_destination_fits(true, u32::MAX));
+    fn destination_fits_the_active_ceiling() {
+        assert!(icr_destination_fits(XAPIC_MAX_APIC_ID, 0xfe));
+        assert!(!icr_destination_fits(XAPIC_MAX_APIC_ID, 0xff));
+        assert!(icr_destination_fits(u32::MAX, u32::MAX));
+    }
+
+    fn mode(cpu: bool, fw: bool, ir: bool, hyp: bool, ext: bool) -> X2apicMode {
+        x2apic_mode(X2apicInputs { cpu_supports: cpu, firmware_x2apic: fw, remap_x2apic: ir,
+            hyp_x2apic_available: hyp, hyp_msi_ext_dest_id: ext })
     }
 
     #[test]
-    fn bare_metal_x2apic_requires_remapped_destinations() {
-        assert!(!x2apic_permitted(false, true));
-        assert!(!x2apic_permitted(true, false));
-        assert!(x2apic_permitted(true, true));
+    fn x2apic_selection_table() {
+        use X2apicMode::*;
+        // No CPU support: xAPIC whatever else is offered.
+        assert_eq!(mode(false, false, true, true, true), Xapic);
+        // Remapped x2APIC: every APIC ID.
+        assert_eq!(mode(true, false, true, false, false), X2apic { max_apic_id: u32::MAX });
+        assert_eq!(mode(true, true, true, false, false), X2apic { max_apic_id: u32::MAX });
+        // Guest without remapping: hypervisor guarantee, 8- or 15-bit IDs.
+        assert_eq!(mode(true, false, false, true, false), X2apic { max_apic_id: 255 });
+        assert_eq!(mode(true, false, false, true, true), X2apic { max_apic_id: 32767 });
+        // Extended destination alone grants nothing.
+        assert_eq!(mode(true, false, false, false, true), Xapic);
+        // Bare metal without remapping: xAPIC; firmware x2APIC must be left.
+        assert_eq!(mode(true, false, false, false, false), Xapic);
+        assert_eq!(mode(true, true, false, false, false), Disable);
     }
 
     #[test]

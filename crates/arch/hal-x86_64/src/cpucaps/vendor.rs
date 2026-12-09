@@ -50,7 +50,7 @@ pub fn init_arch_perfmon(c: &mut CpuCaps, p: &mut dyn Probe) {
 pub static CPU_DEVS: &[CpuDev] = &[
     CpuDev { vendor: Vendor::Intel, ident: &[b"GenuineIntel"], early_init: intel::early, bsp_init: nop_bsp, init: intel::init },
     CpuDev { vendor: Vendor::Amd, ident: &[b"AuthenticAMD", b"AMDisbetter!"], early_init: amd::early, bsp_init: amd::bsp_init, init: amd::init },
-    CpuDev { vendor: Vendor::Hygon, ident: &[b"HygonGenuine"], early_init: hygon::early, bsp_init: nop_bsp, init: nop_init },
+    CpuDev { vendor: Vendor::Hygon, ident: &[b"HygonGenuine"], early_init: hygon::early, bsp_init: nop_bsp, init: hygon::init },
     CpuDev { vendor: Vendor::Zhaoxin, ident: &[b"  Shanghai  "], early_init: zhaoxin::early, bsp_init: nop_bsp, init: zhaoxin::init },
     CpuDev { vendor: Vendor::Centaur, ident: &[b"CentaurHauls"], early_init: centaur::early, bsp_init: nop_bsp, init: centaur::init },
 ];

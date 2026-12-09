@@ -214,13 +214,8 @@ unsafe fn send_ipi_result(logical_cpu: u32) -> IpiResult {
         None => return IpiResult::NoHardware,
     };
     let lo = crate::lapic::build_icr_lo(hal_x86_64::VEC_CALL_FUNCTION, 0b000, false, false);
-    // SAFETY: serialize prior ICR write, then deliver the fixed IPI.
-    unsafe {
-        crate::lapic::wait_icr_idle();
-        let sent = crate::lapic::write_icr(apic, lo);
-        crate::lapic::wait_icr_idle();
-        IpiResult::Icr(sent)
-    }
+    // SAFETY: LAPIC enabled post-boot; the send owner serializes the ICR.
+    IpiResult::Icr(unsafe { crate::lapic::send_ipi_phys(apic, lo) })
 }
 
 unsafe fn send_cpu_offline_ipi(sender: u32, target: u32) -> bool {

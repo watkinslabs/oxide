@@ -4,6 +4,7 @@
 //   stubs    — per-vector entry stubs + the regular/paranoid common paths.
 //   paranoid — which vectors take the paranoid entry and their IST slots.
 //   nmi_bt   — debug-watchdog NMI backtrace: registers + kernel frame chain.
+//   stack_info — known-stack registry and the bounds-checked frame unwinder.
 // This file is the manifest and public dispatch surface for x86_64
 // exception handling.
 
@@ -15,6 +16,7 @@ mod nmi_bt;
 use nmi_bt::nmi_backtrace;
 #[path = "fault_labels.rs"]
 mod labels;
+pub mod stack_info;
 
 pub use stubs::vector_stub_addr;
 use crate::pt_regs::PtRegs;

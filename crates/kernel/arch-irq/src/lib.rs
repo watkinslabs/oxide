@@ -385,6 +385,8 @@ pub fn alloc_arm_lpi() -> Option<u32> {
 mod its_encoding;
 #[cfg(any(test, all(target_os = "oxide-kernel", target_arch = "x86_64")))]
 mod lapic_encoding;
+#[cfg(any(test, all(target_os = "oxide-kernel", target_arch = "x86_64")))]
+mod icr_send;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))] pub mod gic;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "aarch64"))] pub mod its;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))] pub mod lapic;

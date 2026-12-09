@@ -1,6 +1,6 @@
 use core::sync::atomic::Ordering;
 
-use super::ipi::{wait_icr_idle, write_icr};
+use super::ipi::send_ipi_phys;
 use crate::lapic_encoding::build_icr_lo;
 use super::regs::{
     enable_x2apic_for_ap, enable_x2apic_transport, rdmsr, read_register, select_eoi_path, write_register, wrmsr, APIC_GLOBAL_ENABLE, LAPIC_BASE_VA,
@@ -58,8 +58,7 @@ pub unsafe fn enable(va: u64) -> LapicStatus {
 /// IRQ-exit picker switches if eligible. Returns false if the
 /// LAPIC isn't mapped yet.
 ///
-/// # SAFETY: LAPIC enabled on this CPU; IRQs may be masked or not
-/// (ICR write is non-blocking -- wait_icr_idle handles serialization).
+/// # SAFETY: LAPIC enabled on this CPU; IRQs may be masked or not.
 /// # C: O(spin) bounded by hardware delivery latency
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub unsafe fn send_resched_ipi(target_cpu: u32) -> bool {
@@ -67,16 +66,9 @@ pub unsafe fn send_resched_ipi(target_cpu: u32) -> bool {
         Some(id) => id,
         None => return false,
     };
-    // SAFETY: LAPIC enabled per fn contract; ICR delivery completes asynchronously, wait_icr_idle bounds prior write.
-    unsafe { wait_icr_idle(); }
     let lo = build_icr_lo(hal_x86_64::VEC_RESCHED, 0b000, false, false);
-    // SAFETY: same -- ICR write triggers IPI delivery to target.
-    let ok = unsafe { write_icr(target_apic_id, lo) };
-    if ok {
-        // SAFETY: same -- ensure ICR settled before caller assumes delivery.
-        unsafe { wait_icr_idle(); }
-    }
-    ok
+    // SAFETY: LAPIC enabled per fn contract; the send owner serializes the ICR.
+    unsafe { send_ipi_phys(target_apic_id, lo) }
 }
 
 /// Send a diagnostic NMI IPI to `apic_id`. Delivery mode 0b100 (NMI) so
@@ -84,20 +76,13 @@ pub unsafe fn send_resched_ipi(target_cpu: u32) -> bool {
 /// interrupts masked still takes it. The NMI handler (fault.rs, vector 2)
 /// prints RIP/regs + current task then iretq-resumes, so a poke at a CPU
 /// that wasn't actually wedged is harmless.
-/// # SAFETY: LAPIC enabled on this CPU; ICR write serialised by wait_icr_idle.
+/// # SAFETY: LAPIC enabled on this CPU.
 /// # C: O(spin) bounded by delivery latency
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub unsafe fn send_nmi_ipi(apic_id: u32) -> bool {
-    // SAFETY: LAPIC enabled per fn contract; serialise prior ICR write.
-    unsafe { wait_icr_idle(); }
     let lo = build_icr_lo(0, 0b100, false, false); // vector ignored for NMI delivery
-    // SAFETY: ICR write triggers NMI delivery to the target APIC.
-    let ok = unsafe { write_icr(apic_id, lo) };
-    if ok {
-        // SAFETY: ensure ICR settled before the caller assumes delivery.
-        unsafe { wait_icr_idle(); }
-    }
-    ok
+    // SAFETY: LAPIC enabled per fn contract; the send owner bounds its idle wait for NMI.
+    unsafe { send_ipi_phys(apic_id, lo) }
 }
 
 /// Poke hook (`sched::diag::nmi`): heartbeats index CPUs by dense logical

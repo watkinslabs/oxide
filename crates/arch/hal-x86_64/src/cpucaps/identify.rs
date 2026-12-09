@@ -29,6 +29,8 @@ pub fn identify(c: &mut CpuCaps, p: &mut dyn Probe, boot: bool, rdrand_force: bo
     (dev.early_init)(c, p);
     (dev.bsp_init)(c);
     if boot { bugs::set_bug_bits(c); }
+    // Default: x2APIC/TSC-deadline MSR writes need a store fence; vendor init clears it.
+    c.set(APIC_MSRS_FENCE);
     (dev.init)(c, p, rdrand_force);
     if boot && c.has(TSC_DEADLINE_TIMER) && !intel::deadline_timer_valid(c) {
         w.deadline_min_microcode = super::matching::first(intel::DEADLINE_MICROCODE, &c.id);

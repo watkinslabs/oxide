@@ -17,6 +17,7 @@ pub const REG_DFR:         usize = 0x0E0;
 pub const REG_SVR:         usize = 0x0F0;
 pub const REG_ESR:         usize = 0x280;
 pub const REG_ICR_LO:      usize = 0x300;
+pub const REG_ICR_HI:      usize = 0x310;
 pub const REG_LVT_CMCI:    usize = 0x2F0;
 pub const REG_LVT_TIMER:   usize = 0x320;
 pub const REG_LVT_THERMAL: usize = 0x330;
