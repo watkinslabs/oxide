@@ -78,3 +78,26 @@ fn the_default_charset_list_leads_with_the_codepage_charset() {
     assert_eq!(single.len(), 1);
     assert_eq!((single[0].charset, single[0].mask, single[0].script), (204, 4, 2));
 }
+
+/// The enumeration metrics of an outline face follow its Windows metrics:
+/// cell height winAscent + winDescent, a 32-pixel em realization's height,
+/// and ascent, internal leading and average width scaled from the cell.
+#[test]
+fn outline_enumeration_metrics_follow_the_windows_metrics() {
+    let _guard = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
+    let bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
+    let os2 = super::super::super::native::font_height::table(&bytes, b"OS/2").unwrap();
+    let word = |offset| i32::from(u16::from_be_bytes([os2[offset], os2[offset + 1]]));
+    let (ascent, descent, average) = (word(74), word(76), word(2));
+    let cell = ascent + descent;
+    let muldiv = super::super::muldiv;
+    let (_, _, records) = enumerate(64 * ENTRY as u32, 0x10000, &utf16("liberation mono"), 0);
+    let regular = records.chunks_exact(ENTRY).find(|entry| dword(entry, 20) == 400 && entry[24] == 0).unwrap();
+    let height = muldiv(32, cell, 2048);
+    assert_eq!((dword(regular, 352 + 68), dword(regular, 352 + 64), dword(regular, 352 + 72)), (cell as u32, 2048, average as u32));
+    assert_eq!(dword(regular, 352) as i32, height);
+    assert_eq!(dword(regular, 356) as i32, muldiv(height, ascent, cell));
+    assert_eq!(dword(regular, 360) as i32, height - muldiv(height, ascent, cell));
+    assert_eq!(dword(regular, 364) as i32, muldiv(height, cell - 2048, cell));
+    assert_eq!(dword(regular, 372) as i32, muldiv(height, average, cell));
+}

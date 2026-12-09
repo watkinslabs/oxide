@@ -35,7 +35,7 @@ pub(super) fn execute(realized: &Realized, request: &abi::QueryRequest, input: &
             // The face's leading TEXTMETRICW fields, then one advance per
             // character of the printable block, in the sub-pixel units the
             // kernel sums.
-            let metrics = font.text_metrics_w(request.weight, request.italic).ok()?;
+            let metrics = font.text_metrics_w().ok()?;
             let mut output = Vec::with_capacity(abi::FACE_CELL_BYTES as usize);
             output.extend_from_slice(&metrics[..abi::FACE_CELL_METRIC_BYTES as usize]);
             for index in 0..abi::FACE_CELL_COUNT {
@@ -45,7 +45,7 @@ pub(super) fn execute(realized: &Realized, request: &abi::QueryRequest, input: &
             Some((1, output))
         }
         abi::QUERY_OUTLINE => {
-            let mut output = super::outline::metrics(font, bytes, request.weight, request.italic)?;
+            let mut output = super::outline::metrics(font, bytes, realized.simulations)?;
             if request.output == 0 { Some((output.len() as u32, Vec::new())) }
             else { output.truncate(request.capacity as usize); Some((output.len() as u32, output)) }
         }

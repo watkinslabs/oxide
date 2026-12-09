@@ -114,12 +114,12 @@ fn font_dir(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)
     let Some(path) = resolve(input) else { return Some((0, Vec::new())); };
     let Some(bytes) = load(&path) else { return Some((0, Vec::new())); };
     let em = word(table(&bytes, b"head")?, 18)? as i32;
-    let size = super::super::native::font_height::pixel_size(&bytes, FONT_DIR_HEIGHT)?;
     let Some(meta) = super::super::face_meta::outline(&bytes) else { return Some((0, Vec::new())); };
     let identity = windows_gdi::Identity { pitch_and_family: meta.pitch_and_family, ..Default::default() };
-    let Ok(font) = RasterFont::from_bytes(&bytes, size).map(|font| font.with_identity(identity)) else { return Some((0, Vec::new())); };
+    let Ok(font) = windows_gdi::OutlineFace::parse(&bytes, 0).and_then(|face| RasterFont::from_outline_height(&face, FONT_DIR_HEIGHT))
+        .map(|font| font.with_identity(identity)) else { return Some((0, Vec::new())); };
     let (weight, italic) = style(&bytes)?;
-    let tm = font.text_metrics_w(weight, u32::from(italic)).ok()?;
+    let tm = font.text_metrics_w().ok()?;
     if tm[55] & TMPF_TRUETYPE == 0 { return Some((0, Vec::new())); }
     let mut record = vec![0u8; FONT_DIR];
     put16(&mut record, 0, 1);

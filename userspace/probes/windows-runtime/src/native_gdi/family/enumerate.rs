@@ -16,6 +16,8 @@ const FACE_UNITS: usize = 32;
 const FULL_UNITS: usize = 64;
 /// The enumeration realization the reference reports every face at.
 const ENUM_PPEM: i32 = 32;
+/// The em size an outline face is realized at for its enumeration metrics.
+const ENUM_EM: i32 = 4096;
 const OUT_STROKE_PRECIS: u8 = 3;
 const CLIP_STROKE_PRECIS: u8 = 2;
 const DRAFT_QUALITY: u8 = 1;
@@ -46,16 +48,20 @@ fn compute_enum_metrics(face: &Face) -> Option<([u8; 60], i32, i32, i32)> {
         Some(bitmap) => {
             let codepage = std::sync::Arc::new(CodePage::identity(0));
             let realized = RasterFont::from_bitmap(std::sync::Arc::clone(bitmap), BitmapScale { scale_y: 1, scale_x: 1.0, fake_bold: false }, codepage);
-            let tm = realized.with_identity(Identity { charset: bitmap.header.charset, ..identity }).text_metrics_w(face.weight, u32::from(face.italic)).ok()?;
+            let tm = realized.with_identity(Identity { charset: bitmap.header.charset, ..identity }).text_metrics_w().ok()?;
             let (height, leading, average) = (read(&tm, 0)?, read(&tm, 12)?, read(&tm, 20)?);
             Some((tm, height - leading, height, average))
         }
         None => {
+            // Realized at the preferred enumeration em size when it is a
+            // whole multiple of the face's em square, else at the em square;
+            // the cell height is quoted per em square.
             let em = word(table(&face.bytes, b"head")?, 18)? as i32;
             if em <= 0 { return None; }
-            let tm = RasterFont::from_outline(&face.outline()?, em as f32).ok()?.with_identity(identity).text_metrics_w(face.weight, u32::from(face.italic)).ok()?;
+            let ppem = if ENUM_EM % em == 0 { ENUM_EM } else { em };
+            let tm = RasterFont::from_outline_height(&face.outline()?, -ppem).ok()?.with_identity(identity).text_metrics_w().ok()?;
             let average = word(table(&face.bytes, b"OS/2")?, 2)? as i16 as i32;
-            Some((tm, em, read(&tm, 0)?, average))
+            Some((tm, em, read(&tm, 0)? / (ppem / em), average))
         }
     }
 }
@@ -66,8 +72,10 @@ fn record(face: &Face, charset: &charset::EnumCharset, oem: bool, family_overrid
     let mut entry = vec![0u8; ENTRY];
     entry[METRICS + 28..METRICS + 60].copy_from_slice(&tm[28..60]);
     if face.meta.scalable {
+        // Scaled from the realization's own cell, not the per-em cell.
         let height = muldiv(ENUM_PPEM, cell_height, em);
-        let scale = |value: i32| muldiv(height, value, cell_height);
+        let realized = read(&tm, 0)?;
+        let scale = |value: i32| muldiv(height, value, realized);
         let ascent = scale(read(&tm, 4)?);
         for (offset, value) in [(0, height), (4, ascent), (8, height - ascent), (12, scale(read(&tm, 12)?)),
             (16, scale(read(&tm, 16)?)), (20, scale(read(&tm, 20)?)), (24, scale(read(&tm, 24)?))] {

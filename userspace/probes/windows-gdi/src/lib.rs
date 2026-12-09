@@ -3,10 +3,11 @@
 mod client;
 mod damage;
 mod raster;
+mod sfnt;
 pub mod fnt;
 pub use client::{Gdi, GdiError, Font, Rect, TextExtent, TextMetrics};
 pub use damage::{DamageError, DamageRegion};
-pub use raster::{RasterError, RasterFont, RasterSurface, FontMeasurement, GlyphRaster, TextOutputError, ETO_CLIPPED, ETO_OPAQUE, BitmapScale, CodePage, Identity, OutlineFace};
+pub use raster::{RasterError, RasterFont, RasterSurface, FontMeasurement, GlyphRaster, TextOutputError, ETO_CLIPPED, ETO_OPAQUE, BitmapScale, CodePage, Identity, OutlineFace, Simulations};
 
 #[cfg(test)]
 mod tests {

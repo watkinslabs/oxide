@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use syscall::nt_native_gdi::LogicalFace;
-use windows_gdi::{BitmapScale, CodePage, Identity, RasterFont};
+use windows_gdi::{BitmapScale, CodePage, Identity, RasterFont, Simulations};
 use super::matching::{self, Want};
 use super::registry::{self, Face};
 
@@ -50,11 +50,16 @@ pub(super) fn realize(height: i32, width: i32, weight: i32, italic: u32, face: &
 fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
     let face = choice.face;
     let (underline, strike_out) = (key.face.underline != 0, key.face.strike_out != 0);
+    let fake_bold = key.weight > BOLD_THRESHOLD && !face.meta.bold() && face.meta.weight < BOLD_THRESHOLD;
+    let fake_italic = key.italic != 0 && !face.meta.italic();
     let font = match &face.meta.bitmap {
         None => {
-            let size = super::native::font_height::pixel_size(&face.bytes, key.height)?;
             let identity = Identity { charset: choice.charset, pitch_and_family: face.meta.pitch_and_family, underline, strike_out };
-            RasterFont::from_outline(&face.outline()?, size).ok()?.with_logical_width(key.width).ok()?.with_identity(identity)
+            // A logical width counts only beside a logical height.
+            let width = if key.height == 0 { 0 } else { key.width };
+            RasterFont::from_outline_height(&face.outline()?, key.height).ok()?
+                .with_simulations(Simulations { bold: fake_bold, italic: fake_italic })
+                .with_logical_width(width).ok()?.with_identity(identity)
         }
         Some(bitmap) => {
             let header = &bitmap.header;
@@ -63,14 +68,11 @@ fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
             let cell = i32::from(header.pixel_height).max(1);
             let scale_x = if average != 0 && (average + cell - 1) / cell <= MAX_WIDTH_RATIO && header.avg_width != 0 {
                 f64::from(average) / f64::from(header.avg_width) } else { f64::from(scale_y) };
-            let fake_bold = key.weight > BOLD_THRESHOLD && !face.meta.bold() && face.meta.weight < BOLD_THRESHOLD;
             let codepage = if choice.codepage == CP_SYMBOL { Arc::new(CodePage::identity(CP_SYMBOL)) } else { super::codepage::table(choice.codepage)? };
             let identity = Identity { charset: header.charset, pitch_and_family: header.pitch_and_family, underline, strike_out };
             RasterFont::from_bitmap(Arc::clone(bitmap), BitmapScale { scale_y, scale_x, fake_bold }, codepage).with_identity(identity)
         }
     };
-    let fake_bold = key.weight > BOLD_THRESHOLD && !face.meta.bold() && face.meta.weight < BOLD_THRESHOLD;
-    let fake_italic = key.italic != 0 && !face.meta.italic();
     let simulations = if fake_bold { SIMULATED_BOLD } else { 0 } | if fake_italic { SIMULATED_ITALIC } else { 0 };
     Some(Realized { font, face, name: choice.name, charset: choice.charset, cache_num: registry::next_realization(), simulations })
 }

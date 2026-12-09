@@ -56,7 +56,7 @@ fn minimum_width_is_three_buttons_caption_four_average_letters_and_two_frames() 
 fn nonclient_heights_use_real_native_font_and_legacy_copy_bound() {
     super::native::prepare_fonts().unwrap();
     let font = super::native::selected_font(-30, 400, 0).unwrap();
-    let tm = font.text_metrics_w(400, 0).unwrap();
+    let tm = font.text_metrics_w().unwrap();
     for size in [500, 504] {
         let input = profile(size, -30);
         let output = super::nonclient::normalize(&input, size).unwrap();
