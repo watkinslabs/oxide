@@ -22,7 +22,7 @@ const INO: InodeId = InodeId(1);
 
 #[test]
 fn a_lock_is_exclusive_and_a_second_taker_gets_it_after_the_unlock() {
-    let p = CachedPage::new(INO, 0, vec![0; PAGE_BYTES]);
+    let p = CachedPage::new(INO, 0, vec![0; PAGE_BYTES]).expect("page");
     assert!(p.trylock());
     assert!(!p.trylock(), "a locked page cannot be locked twice");
     assert!(p.is_locked());

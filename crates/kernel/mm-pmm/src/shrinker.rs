@@ -76,6 +76,29 @@ pub fn shrinker_scan(target: usize) -> usize {
     released
 }
 
+/// Pages one direct-reclaim pass asks the caches for (the reference's
+/// `SWAP_CLUSTER_MAX`).
+pub const SWAP_CLUSTER_MAX: usize = 32;
+
+/// One reclaim pass over this node's owners: the registered caches — every
+/// file page cache that keeps its own LRU, slab, and the rest — then, only
+/// when they freed nothing, anonymous LRU pageout. Clean cache goes before
+/// anonymous memory is swapped, as the reference's cache-trim mode reclaims
+/// plentiful inactive file pages before it touches the anonymous set. kswapd
+/// and direct reclaim run the same pass, so a clean cached page the background
+/// path may drop is one the allocation slowpath drops before it asks for an
+/// OOM victim. Answers whether either freed anything.
+/// # C: O(shrinker scan + one LRU transaction)
+pub fn shrink_node<S, A>(budget: usize, caches: S, anon: A) -> bool
+where S: FnOnce(usize) -> usize, A: FnOnce() -> bool {
+    if caches(budget) > 0 { return true; }
+    anon()
+}
+
+#[cfg(test)]
+#[path = "shrinker/node_tests.rs"]
+mod node_tests;
+
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};

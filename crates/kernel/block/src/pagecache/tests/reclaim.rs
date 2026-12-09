@@ -126,16 +126,35 @@ fn a_twice_referenced_page_survives_a_pass_that_evicts_a_once_referenced_one() {
     assert!(pc.lookup(INO, cold).is_none(), "the cold page went");
 }
 
+/// A `read(2)` reference does not save an unmapped clean page: promotion of a
+/// page read twice happens at access time, so a page still on the inactive
+/// list is reclaimed in the pass that meets it, reference or not.
 #[test]
-fn a_referenced_page_gets_another_pass_before_it_is_evicted() {
+fn a_once_referenced_unmapped_clean_page_is_reclaimed_in_the_first_pass() {
     let _m = fresh_machine();
     let pc = PageCache::new();
     assert!(pc.insert_new(INO, 0, page(1), 0, usize::MAX));
     let p = pc.lookup(INO, 0).unwrap();
     assert!(p.flags().contains(PageFlags::REFERENCED));
-    assert_eq!(shrink(4), 0, "the first pass only clears the reference");
-    assert!(!p.flags().contains(PageFlags::REFERENCED));
-    assert_eq!(shrink(4), 1, "the second pass evicts it");
+    drop(p);
+    assert_eq!(shrink(4), 1, "a referenced clean page is reclaimed, not given another pass");
+    assert!(pc.lookup(INO, 0).is_none());
+}
+
+/// A referenced dirty page is left for the next pass rather than written at
+/// once; an unreferenced one is written, and only then is it evictable.
+#[test]
+fn a_referenced_dirty_page_waits_a_pass_before_reclaim_writes_it() {
+    let _m = fresh_machine();
+    let disk = CountingDisk::new(8);
+    let dev: Arc<dyn BlockDevice> = disk.clone();
+    let pc = PageCache::new();
+    pc.write_page(INO, 0, &page(0x42), &dev).unwrap();
+    assert_eq!(shrink(4), 0);
+    assert_eq!(disk.writes(), 0, "the reference the write left defers it");
+    assert_eq!(shrink(4), 0);
+    assert_eq!(disk.writes(), 1, "the next pass writes it back");
+    assert_eq!(shrink(4), 1, "and the pass after takes the now-clean page");
 }
 
 #[test]

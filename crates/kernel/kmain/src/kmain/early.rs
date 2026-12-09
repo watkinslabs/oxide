@@ -308,9 +308,10 @@ fn init_pmm_and_arch(info: &BootInfo) {
         }).is_ok(), "zram shrinker registration");
         // The file page cache under memory pressure (`17§4.4`). Reclaim walks
         // the inactive half of its LRU, writes back a dirty page rather than
-        // dropping it, and frees only clean idle ones.
+        // dropping it, and frees only clean idle ones. Its pages sit on its own
+        // two-list LRU, not on the PMM file LRU, so its count is independent.
         pmm::kassert!(pmm::shrinker::register_shrinker(pmm::shrinker::Shrinker {
-            class: pmm::shrinker::ShrinkerClass::LruBacked,
+            class: pmm::shrinker::ShrinkerClass::Independent,
             count_objects: block::pagecache::reclaimable_pages,
             scan_objects: block::pagecache::shrink,
         }).is_ok(), "page cache shrinker registration");

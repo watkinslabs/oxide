@@ -22,13 +22,24 @@ impl Drop for IsolationPin {
     }
 }
 
-struct ReclaimContext(&'static core::sync::atomic::AtomicBool);
+/// The running task is inside reclaim (the reference's `PF_MEMALLOC`): set
+/// for the whole of one reclaim pass, so an allocation made by that pass —
+/// pageout's swap and zram pages, a shrinker's bookkeeping — neither re-enters
+/// reclaim nor asks for an OOM victim. Per task, so concurrent reclaimers on
+/// other CPUs each make their own progress rather than waiting on this one.
+pub(crate) struct ReclaimContext(&'static core::sync::atomic::AtomicBool);
 impl ReclaimContext {
-    fn enter() -> Option<Self> {
+    /// # C: O(1)
+    pub(crate) fn enter() -> Option<Self> {
         let flag = &sched::live::current()?.reclaim_active;
         flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
         Some(Self(flag))
     }
+}
+
+/// Whether the running task is inside a reclaim pass. # C: O(1)
+pub(crate) fn in_reclaim() -> bool {
+    sched::live::current().is_some_and(|task| task.reclaim_active.load(Ordering::Acquire))
 }
 impl Drop for ReclaimContext {
     fn drop(&mut self) { self.0.store(false, Ordering::Release); }
@@ -40,9 +51,9 @@ impl Drop for ReclaimContext {
 /// is taken. A failed transaction puts the page back on its original list;
 /// only a fully converted rmap set consumes the isolation token. This keeps
 /// direct reclaim out of the PMM-wide PFN scan and prevents an allocator
-/// retry from observing a partially reclaimed page. # C: O(rmap mappings + one page I/O)
-pub(crate) fn reclaim_one_anon_page() -> bool {
-    let Some(_context) = ReclaimContext::enter() else { return false; };
+/// retry from observing a partially reclaimed page. The caller's reclaim pass
+/// holds `_context`. # C: O(rmap mappings + one page I/O)
+pub(crate) fn reclaim_one_anon_page_in(_context: &ReclaimContext) -> bool {
     if !crate::swap::has_writable_area() { return false; }
     let isolated = match crate::setup::isolate_inactive_anon_lru() {
         Ok(Some(isolated)) => isolated,

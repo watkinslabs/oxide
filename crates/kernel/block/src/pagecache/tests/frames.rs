@@ -20,10 +20,10 @@ use crate::types::{InodeId, PAGE_BYTES};
 const INO: InodeId = InodeId(1);
 fn page(byte: u8) -> alloc::vec::Vec<u8> { vec![byte; PAGE_BYTES] }
 
-/// A resident page has no machine address until something asks to map it, and
-/// the same one every time afterwards.
+/// A resident page lives in a frame from its fill, so a mapper and reclaim both
+/// meet the same address, and it never moves.
 #[test]
-fn a_page_takes_a_frame_only_when_something_asks_to_map_it() {
+fn a_filled_page_is_a_frame_whose_address_never_moves() {
     let _m = fresh_machine();
     with_frames();
     set_all_mapped(false);
@@ -32,10 +32,9 @@ fn a_page_takes_a_frame_only_when_something_asks_to_map_it() {
     let pc = PageCache::new();
     pc.read_page(INO, 0, &dev).expect("fill");
 
-    assert_eq!(pc.frame_of(INO, 0), None, "an unmapped page stays on the heap");
-    let pa = pc.ensure_frame(INO, 0).expect("a frame for a mapper");
-    assert_eq!(pc.frame_of(INO, 0), Some(pa), "and keeps that address once it has one");
-    assert_eq!(pc.ensure_frame(INO, 0), Some(pa), "asking twice does not move it");
+    let pa = pc.frame_of(INO, 0).expect("a filled page already has its frame");
+    assert_eq!(pc.ensure_frame(INO, 0), Some(pa), "a mapper is handed that same frame");
+    assert_eq!(pc.frame_of(INO, 0), Some(pa), "asking twice does not move it");
 }
 
 /// The bytes survive the conversion, so a mapper sees the file rather than an
@@ -107,8 +106,8 @@ fn reclaim_does_not_drop_a_page_a_user_page_table_maps() {
     pc.ensure_frame(INO, 0).expect("frame");
     set_all_mapped(true);
 
-    // Reclaim clears a REFERENCED page's bit and moves on, so it takes more than
-    // one pass to reach the eviction decision at all.
+    // Several passes, so a page kept once and then activated is still asked
+    // about after it comes back to the inactive list.
     for _ in 0..4 { shrink(8); }
     assert!(pc.frame_of(INO, 0).is_some(), "reclaim must not take a page out from under a mapper");
 
@@ -117,4 +116,22 @@ fn reclaim_does_not_drop_a_page_a_user_page_table_maps() {
     for _ in 0..4 { freed += shrink(8); }
     assert_eq!(freed, 1, "an unmapped clean page is exactly what reclaim frees");
     assert_eq!(pc.frame_of(INO, 0), None);
+}
+
+/// A mapped page reclaim cannot take is activated on its second encounter, so
+/// it stops occupying the frontier the clean unmapped pages are taken from.
+#[test]
+fn a_mapped_page_is_kept_once_then_activated_off_the_reclaim_frontier() {
+    let _m = fresh_machine();
+    with_frames();
+    let pc = PageCache::new();
+    assert!(pc.insert_new(INO, 0, page(7), 0, usize::MAX));
+    set_all_mapped(true);
+    let p = pc.mapping(INO).unwrap().get(0).unwrap();
+    assert_eq!(shrink(8), 0);
+    assert!(p.flags().contains(crate::types::PageFlags::REFERENCED), "first meeting: kept and marked");
+    assert!(!p.is_active());
+    assert_eq!(shrink(8), 0);
+    assert!(p.is_active(), "second meeting: activated");
+    set_all_mapped(false);
 }

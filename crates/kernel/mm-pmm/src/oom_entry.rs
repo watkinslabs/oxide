@@ -83,8 +83,11 @@ impl RetryState {
 /// May this context enter the reclaim/kill slowpath at all?  An atomic caller
 /// cannot sleep, so it can neither reclaim nor wait for a victim to exit; its
 /// allocation fails immediately, exactly as an allocation without direct
-/// reclaim does in the reference. # C: O(1)
-pub const fn slowpath_allowed(in_atomic: bool) -> bool { !in_atomic }
+/// reclaim does in the reference. A task already inside reclaim (`PF_MEMALLOC`)
+/// fails the same way: reclaiming again would recurse, and a victim chosen
+/// from inside a reclaim pass is chosen while the pass that would have freed
+/// memory is still running. # C: O(1)
+pub const fn slowpath_allowed(in_atomic: bool, in_reclaim: bool) -> bool { !in_atomic && !in_reclaim }
 
 /// May an allocation of `order` ask for a victim? # C: O(1)
 pub const fn may_invoke_oom(order: u8) -> bool { order <= PAGE_ALLOC_COSTLY_ORDER }
@@ -168,7 +171,9 @@ pub(crate) fn reclaim_once() -> bool { false }
 
 /// # C: O(1)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn context_allows_slowpath() -> bool { slowpath_allowed(sched::preempt::in_atomic()) }
+pub(crate) fn context_allows_slowpath() -> bool {
+    slowpath_allowed(sched::preempt::in_atomic(), crate::user_as::pageout::in_reclaim())
+}
 
 /// Hosted PMM fixtures run outside any task context and own no reclaimable
 /// memory, so the slowpath has nothing to do there. # C: O(1)

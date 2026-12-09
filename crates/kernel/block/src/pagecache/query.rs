@@ -20,7 +20,6 @@ use alloc::vec::Vec;
 use crate::types::{InodeId, PAGE_BYTES};
 
 use super::cache::PageCache;
-use super::global;
 
 /// One resident page's identity and the two states that decide whether it may
 /// be dropped and how `cachestat(2)` classifies it.
@@ -56,11 +55,10 @@ impl PageCache {
         let mut dropped = 0usize;
         for index in map.keys_in_range(lo, hi.saturating_add(1)) {
             if self.page_user_mapped(inode, index) { continue; }
+            // Every page `evict` takes was clean, so the machine's dirty total
+            // is untouched; `evict` itself steps the resident total.
             if map.evict(index).is_some() { dropped += 1; }
         }
-        // Every page counted here was clean when it left, so the machine's
-        // dirty total is untouched; only the resident total moves.
-        global::account_cached(-(dropped as isize));
         dropped
     }
 

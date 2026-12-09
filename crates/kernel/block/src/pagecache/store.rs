@@ -1,27 +1,20 @@
 //! One cached page's storage, and the frame provider that lets a cached page
 //! BE a machine frame.
 //!
-//! A cached page's bytes live in exactly ONE place. Which place depends on
-//! whether anything has asked to MAP the page: a page nobody maps is a heap
-//! buffer, and a page a user page table must point at is a machine frame. The
-//! conversion is IN PLACE and one-way — the bytes are moved into the frame and
-//! the heap buffer is dropped in the same step — so there is never a moment at
+//! A cached page's bytes live in exactly ONE place. A page-cache page is a
+//! machine frame from the moment it is created ([`PageBuf::for_cache`]), as
+//! the reference's page cache is made of pages: evicting it hands the frame
+//! back to the buddy, which is what makes a clean cached page memory the
+//! allocator can have back under pressure. The kernel heap never returns an
+//! arena to the buddy, so a cached page kept there would pin that memory for
+//! the life of the machine however often reclaim dropped it.
+//!
+//! A heap buffer remains for two holders only: a build with no provider
+//! installed (below), and a raw block-device mapping, which never reclaims and
+//! never maps (`bdev/mapping.rs`). For those, [`PageBuf::to_frame`] still moves
+//! the bytes into a frame in place, one-way, so there is never a moment at
 //! which two copies of one page exist, and once [`PageBuf::pa`] answers it
 //! keeps answering the same frame for as long as the page is resident.
-//!
-//! Why this is not the default representation: a frame costs the whole
-//! frame-lifetime contract (a refcount every mapper holds, a mapcount the
-//! eviction guard reads, a buddy round trip on free) and the overwhelming
-//! majority of cached pages are read and written by `read(2)`/`write(2)` and
-//! never mapped. Converting on demand pays that cost per MAPPED page instead
-//! of per cached page, and leaves the un-mapped path byte-identical to what it
-//! was.
-//!
-//! Why it exists at all: without it a shared writable `mmap` of a file whose
-//! pages live here cannot be satisfied. The fault path falls back to a private
-//! copy-on-write page, the store lands in that copy, and an `msync` reports
-//! success having persisted nothing — silent loss of a write the caller was
-//! told had succeeded.
 //!
 //! The provider is INSTALLED rather than called directly because the frame
 //! allocator's crate depends on this one, not the other way round; the machine
@@ -91,6 +84,37 @@ impl PageBuf {
 
     /// Take ownership of `bytes` as a page's storage. # C: O(1)
     pub fn from_vec(bytes: Vec<u8>) -> Self { Self { frame: 0, heap: bytes } }
+
+    /// Storage for a page-cache page: a frame when the machine has a provider,
+    /// filled with `bytes` (zero-padded to a page), or `None` when the provider
+    /// has no frame to give — the cache's `-ENOMEM`. With no provider installed
+    /// the bytes stay on the heap, which is the only storage there is.
+    /// # C: O(page)
+    pub fn for_cache(bytes: Vec<u8>) -> Option<Self> {
+        let mut buf = Self::from_vec(bytes);
+        if provider().is_none() { return Some(buf); }
+        buf.to_frame()?;
+        Some(buf)
+    }
+
+    /// [`Self::for_cache`] for a page with no contents yet. The frame is
+    /// cleared here rather than trusted to arrive zeroed, so no provider's
+    /// allocation policy can leak stale bytes into a page a reader waits on.
+    /// # C: O(page)
+    pub fn for_cache_zeroed() -> Option<Self> {
+        let Some(p) = provider() else { return Some(Self::zeroed()); };
+        let pa = (p.alloc)()?;
+        let Some(base) = (p.ptr)(pa) else {
+            // SAFETY: `pa` came from this provider's `alloc` and nothing else
+            // has seen it, so this call holds its only reference.
+            unsafe { (p.release)(pa); }
+            return None;
+        };
+        // SAFETY: `base` is the kernel-side mapping of a PAGE_BYTES frame this
+        // call owns and has published to no one yet.
+        unsafe { core::ptr::write_bytes(base, 0, PAGE_BYTES); }
+        Some(Self { frame: pa, heap: Vec::new() })
+    }
 
     /// The frame holding these bytes, or `None` while they are on the heap.
     /// # C: O(1)

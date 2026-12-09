@@ -21,7 +21,7 @@ pub fn build() -> Vec<u8> {
         (b"MemTotal:        " as &[u8], pages(s.managed_pages)),
         (b"MemFree:         ", pages(s.free_pages)),
         (b"MemAvailable:    ", pages(s.available_pages())),
-        (b"Cached:          ", pages(s.file_cache_pages)),
+        (b"Cached:          ", pages(s.cached_pages())),
         (b"Active:          ", active_anon.saturating_add(active_file)),
         (b"Inactive:        ", inactive_anon.saturating_add(inactive_file)),
         (b"Active(anon):    ", active_anon),

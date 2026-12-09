@@ -252,13 +252,21 @@ pub fn flush_pass(now: u64) -> usize {
 
 /// Reclaim `target` pages from the inactive list (`17§4.4`).
 ///
-/// Per candidate, oldest first: a page under I/O is left alone; a page
-/// referenced since it was queued gets its reference cleared and another pass;
-/// a DIRTY page is written back and NOT evicted this round; only a clean, idle,
-/// unreferenced page is dropped. Returns pages actually freed.
+/// Per candidate, oldest first, the reference's reference check:
+///
+/// | page | outcome |
+/// |---|---|
+/// | locked or under writeback | left alone |
+/// | mapped by a user page table | marked referenced; activated if it already was |
+/// | unmapped, dirty, referenced | left for the next pass, reference cleared |
+/// | unmapped, dirty, unreferenced | written back, not evicted this round |
+/// | unmapped, clean | evicted — a `read(2)` reference alone does not save it |
 ///
 /// The dirty rule is the whole point: a cache that evicts a dirty page has
 /// thrown away the only copy of a write the caller was told had succeeded.
+/// Promotion of a page read twice happens at access time (`mark_accessed`),
+/// not here, so an unmapped clean page on this list is reclaim's to take.
+/// Returns pages actually freed.
 /// # Ctx: process # Sleeps: y # C: O(target)
 pub fn shrink(target: usize) -> usize {
     if target == 0 { return 0; }
@@ -267,16 +275,24 @@ pub fn shrink(target: usize) -> usize {
         if freed >= target { break; }
         let Some(page) = map.get(index) else { continue; };
         if page.is_locked() || page.is_writeback() { continue; }
-        // A page a user page table maps is not reclaim's to take, and for a
-        // different reason from the dirty rule below: dropping it leaves the
-        // mapper writing a frame this cache has stopped tracking, and the next
-        // fill of the same offset takes a different frame — two live copies of
-        // one page. The reference unmaps a folio before it may evict it; nothing
-        // here can, so the page stays.
-        if page.user_mapped() { continue; }
-        if page.flags().contains(PageFlags::REFERENCED) { page.clear_flags(PageFlags::REFERENCED); continue; }
-        if page.is_dirty() { writeback_page(&map, index); continue; }
-        if map.evict(index).is_some() { global::account_cached(-1); freed += 1; }
+        let referenced = page.clear_flags(PageFlags::REFERENCED).contains(PageFlags::REFERENCED);
+        // A page a user page table maps is not reclaim's to take: dropping it
+        // leaves the mapper writing a frame this cache has stopped tracking,
+        // and the next fill of the same offset takes a different frame — two
+        // live copies of one page. The reference unmaps a folio before it may
+        // evict it; nothing here can, so the page is treated as the reference
+        // treats a mapped folio whose page tables reference it: kept once,
+        // then activated, so it stops occupying the frontier clean pages are
+        // taken from.
+        if page.user_mapped() {
+            page.set_flags(if referenced { PageFlags::ACTIVE } else { PageFlags::REFERENCED });
+            continue;
+        }
+        if page.is_dirty() {
+            if !referenced { writeback_page(&map, index); }
+            continue;
+        }
+        if map.evict(index).is_some() { freed += 1; }
     }
     freed
 }

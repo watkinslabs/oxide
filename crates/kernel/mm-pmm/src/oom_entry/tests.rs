@@ -7,11 +7,11 @@ use std::cell::Cell;
 
 #[test]
 fn atomic_context_never_enters_the_slowpath() {
-    assert!(!slowpath_allowed(true));
-    assert!(slowpath_allowed(false));
+    assert!(!slowpath_allowed(true, false));
+    assert!(slowpath_allowed(false, false));
     let reclaimed = Cell::new(0u32);
     let killed = Cell::new(0u32);
-    let out: Option<u8> = run_slowpath(0, slowpath_allowed(true),
+    let out: Option<u8> = run_slowpath(0, slowpath_allowed(true, false),
         || Some(7u8),
         || { reclaimed.set(reclaimed.get() + 1); true },
         || { killed.set(killed.get() + 1); OomOutcome::Progress });
@@ -123,4 +123,18 @@ fn progressing_kills_are_retried_until_no_killable() {
         });
     assert_eq!(out, None);
     assert_eq!(killed.get(), 33);
+}
+
+#[test]
+fn an_allocation_inside_reclaim_neither_reclaims_again_nor_kills() {
+    assert!(!slowpath_allowed(false, true), "the reference's PF_MEMALLOC: no recursion");
+    let reclaimed = Cell::new(0u32);
+    let killed = Cell::new(0u32);
+    let out: Option<u8> = run_slowpath(0, slowpath_allowed(false, true),
+        || None,
+        || { reclaimed.set(reclaimed.get() + 1); true },
+        || { killed.set(killed.get() + 1); OomOutcome::Progress });
+    assert_eq!(out, None, "the allocation fails back to the reclaim pass that made it");
+    assert_eq!(reclaimed.get(), 0);
+    assert_eq!(killed.get(), 0, "no victim is chosen from inside reclaim");
 }
