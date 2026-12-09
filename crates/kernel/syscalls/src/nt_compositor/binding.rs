@@ -152,50 +152,72 @@ pub fn bind_service(fd: u64, address: u64, length: u64) -> u64 {
         Err(_) => STATUS_INVALID_PARAMETER }
 }
 
-/// Only canonical window owners may supply HWND mutations. No window state is retained here.
-/// A full queue waits for the desktop to drain it (`queue::waits_for_room`),
-/// bounded by the same deadline as the transaction's own completion.
-/// # C: O(payload + bindings) + bounded wait; # Sleeps: yes
+/// Admit one record through `queue::admit`: a full queue parks the caller on
+/// the binding's wait list until the desktop frees room or the connection
+/// ends. The wait is killable and untimed, as a display client's blocking
+/// wait for a buffer release is: the connection's own liveness bound is the
+/// writer's transfer deadline, whose teardown closes the queue and wakes
+/// every waiter. Room is freed, and this list woken, by the writer handing a
+/// record over, the reader settling one, a completion being consumed and a
+/// window's frames being withdrawn.
+/// # C: O(payload + bindings) + wait; # Sleeps: yes
+/// # Ctx: process, no GUI/GDI/transport lock held
+fn admit(binding: &Arc<Binding>, prepared: super::queue::Prepared, awaited: bool) -> Result<u64, TransportError> {
+    super::queue::admit(prepared, awaited, |prepared, awaited| {
+        let result = binding.state.lock().queue.enqueue_prepared(prepared, awaited);
+        if result.is_ok() { binding.wait.wake_all(); } result
+    }, |charge| {
+        trace_full(awaited, charge);
+        // SAFETY: Ctx above: no lock held; every room release and the
+        // connection's teardown wake this list, and the condition is rechecked.
+        let outcome = unsafe { sched::live::wait_event_killable(&binding.wait, || {
+            let s = binding.state.lock(); s.queue.is_dead() || s.queue.has_room(charge) }) };
+        if outcome == sched::WaitOutcome::Interrupted { super::queue::Park::Fatal } else { super::queue::Park::Woken }
+    })
+}
+
+/// One line per admission that found the queue full, so back pressure is
+/// observable where it used to drop a frame. Bounded: a desktop that falls
+/// behind does so for a burst, and the first lines place it. # C: O(1)
+fn trace_full(awaited: bool, charge: usize) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    const BUDGET: u32 = 32;
+    static SPENT: AtomicU32 = AtomicU32::new(0);
+    if SPENT.fetch_add(1, Ordering::Relaxed) >= BUDGET { return; }
+    klog::write_raw(if awaited { b"[WINDOWS-DISPLAY-FULL] awaited=1 charge=" } else { b"[WINDOWS-DISPLAY-FULL] awaited=0 charge=" });
+    klog::write_hex_u64(charge as u64);
+    klog::write_raw(b"\n");
+}
+
+/// Only canonical window owners may supply HWND mutations. No window state is
+/// retained here. The caller awaits the completion (`wait_completion_current`).
+/// # C: O(payload + bindings) + wait; # Sleeps: yes
 /// # Ctx: no GUI/GDI/transport lock held
 pub fn enqueue(group: &Arc<ThreadGroup>, opcode: Opcode, hwnd: u64, payload: Vec<u8>) -> Result<u64, TransportError> {
     let binding = lookup(group)?;
-    let mut prepared = Some(super::queue::Prepared::new(opcode, hwnd, payload)?);
-    let charge = prepared.as_ref().map_or(0, super::queue::Prepared::charge);
-    let deadline = net::sock_clock::monotonic_ns_safe().saturating_add(HANDSHAKE_NS);
-    loop {
-        let result = binding.state.lock().queue.enqueue_prepared(&mut prepared, true);
-        if result.is_ok() { binding.wait.wake_all(); }
-        if !super::queue::waits_for_room(&result, charge) || net::sock_clock::monotonic_ns_safe() >= deadline { return result; }
-        // SAFETY: Ctx above: no lock held; the writer wakes this list after
-        // each record it hands over and the reader after each acknowledgement
-        // and on disconnect, and the condition is rechecked.
-        unsafe { sched::live::wait_event_uninterruptible_until(&binding.wait, deadline,
-            net::sock_clock::monotonic_ns_safe, || { let s = binding.state.lock(); s.queue.is_dead() || s.queue.has_room(charge) }); }
-    }
+    admit(&binding, super::queue::Prepared::new(opcode, hwnd, payload)?, true)
 }
 
-/// Hand one record to the desktop. `awaited` says whether the caller will wait
-/// for its completion; a submission nobody waits for is the shape of a drawing
-/// operation, which reaches the screen with the frames around it instead of
-/// stopping its thread until the desktop answers.
-/// # C: O(payload + bindings); # Sleeps: no socket I/O
-pub fn submit(group: &Arc<ThreadGroup>, opcode: Opcode, hwnd: u64, payload: Vec<u8>, awaited: bool) -> Result<u64, TransportError> {
-    let binding = lookup(group)?;
-    let mut prepared = Some(super::queue::Prepared::new(opcode, hwnd, payload)?);
-    let result = binding.state.lock().queue.enqueue_prepared(&mut prepared, awaited);
-    if result.is_ok() { binding.wait.wake_all(); } result
-}
-
-/// # C: O(payload + bindings)
+/// Hand one drawing record to the desktop: nobody waits for its completion,
+/// so it reaches the screen with the frames around it instead of stopping its
+/// thread until the desktop answers. A full queue still waits for room
+/// (`admit`): a surface flush is never dropped.
+/// # C: O(payload + bindings) + wait; # Sleeps: on a full queue
+/// # Ctx: no GUI/GDI/transport lock held
 pub fn submit_current(opcode: Opcode, hwnd: u64, payload: Vec<u8>) -> Result<u64, TransportError> {
     let cur = sched::live::current().ok_or(TransportError::Disconnected)?;
-    submit(&cur.thread_group, opcode, hwnd, payload, false)
+    let binding = lookup(&cur.thread_group)?;
+    admit(&binding, super::queue::Prepared::new(opcode, hwnd, payload)?, false)
 }
 /// Take back the calling process's unsent frames of `hwnd` (`Queue::withdraw_frames`).
 /// No display, or none waiting, is `None`. # C: O(bindings + records); # Sleeps: no
 pub fn withdraw_frames_current(hwnd: u64) -> Option<syscall::nt_compositor::Damage> {
     let cur = sched::live::current()?;
-    lookup(&cur.thread_group).ok()?.state.lock().queue.withdraw_frames(hwnd)
+    let binding = lookup(&cur.thread_group).ok()?;
+    let withdrawn = binding.state.lock().queue.withdraw_frames(hwnd);
+    // Withdrawn records free room another thread may be waiting for (`admit`).
+    if withdrawn.is_some() { binding.wait.wake_all(); }
+    withdrawn
 }
 /// Wait outside GUI/GDI locks. Terminal completion is consumed for controls and frames alike.
 /// Timeout invalidates the connection: an abandoned transaction cannot later claim success.
@@ -209,7 +231,10 @@ pub fn wait_completion_current(ticket: u64, timeout_ns: u64) -> Result<Completio
     unsafe { sched::live::wait_event_uninterruptible_until(&binding.wait, deadline,
         net::sock_clock::monotonic_ns_safe, || binding.state.lock().queue.completion_ready(ticket)); }
     let result = binding.state.lock().queue.take_completion(ticket);
-    if result == Ok(Completion::Pending) { retire(&binding); Err(TransportError::Timeout) } else { result }
+    if result == Ok(Completion::Pending) { retire(&binding); return Err(TransportError::Timeout); }
+    // A consumed completion frees its slot for a waiting admission (`admit`).
+    if result.is_ok() { binding.wait.wake_all(); }
+    result
 }
 /// Empty/missing/disconnected desktop data is unavailable. # C: O(bindings + monitors)
 pub fn monitors(group: &Arc<ThreadGroup>) -> Option<Vec<Monitor>> {

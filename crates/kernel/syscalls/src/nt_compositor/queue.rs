@@ -4,8 +4,9 @@ use syscall::nt_compositor::{self as wire, Opcode, Record};
 /// `NoDisplay`: the caller's desktop has no display connection, so it is
 /// served by the null display driver (`membership::Registry::serving`).
 /// `Disconnected`: a connection that existed has ended.
+/// `Interrupted`: a fatal signal ended the caller's wait for queue room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransportError { Invalid, Full, Disconnected, Unknown, NoMemory, Busy, Timeout, NoDisplay }
+pub enum TransportError { Invalid, Full, Disconnected, Unknown, NoMemory, Busy, Timeout, NoDisplay, Interrupted }
 impl TransportError {
     /// Whether this answer is the null display driver: the window exists,
     /// messages flow, and the display-side operation completes having shown
@@ -23,14 +24,40 @@ pub enum Completion { Pending, Presented, Failed(u32) }
 pub enum Settled { Presented, Carried, Refused { opcode: Opcode, status: u32 } }
 pub(super) struct Prepared { bytes: Vec<u8>, hwnd: u64, opcode: Opcode }
 
-/// Whether an awaited submission refused with `result` waits for the desktop
-/// to drain the queue and retries. A full queue is back pressure, not a
-/// refusal: a display client's request waits for its connection's output to
-/// drain, and a window creation never fails because the display is behind.
-/// Only a record no queue could ever hold is refused outright. # C: O(1)
+/// Whether a submission refused with `result` waits for the desktop to drain
+/// the queue and retries. A full queue is back pressure, not a refusal: a
+/// display client's request waits for its connection's output to drain, a
+/// window creation never fails because the display is behind, and a surface
+/// flush blocks until the display releases room rather than losing its
+/// pixels. Only a record no queue could ever hold is refused outright. # C: O(1)
 #[cfg_attr(not(any(test, target_os = "oxide-kernel")), allow(dead_code))]
 pub(super) fn waits_for_room(result: &Result<u64, TransportError>, charge: usize) -> bool {
     matches!(result, Err(TransportError::Full)) && Queue::admissible(charge)
+}
+/// How one wait for queue room ended.
+#[cfg_attr(not(any(test, target_os = "oxide-kernel")), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Park { Woken, Fatal }
+/// The one admission path for every record, awaited or not: enqueue, and while
+/// the queue is full park until the desktop drains it or the connection ends,
+/// then retry. Only a fatal signal ends the wait early (`Interrupted`); the
+/// record is then never queued. A frame is not coalesced here: the window's
+/// unsent frames were already withdrawn into the one being submitted
+/// (`Queue::withdraw_frames`), so what remains queued belongs to the socket,
+/// other windows or controls, and only the desktop's progress frees it.
+/// `enqueue` runs under the queue owner's lock; `park` holds no lock.
+/// # C: O(1) per attempt; # Sleeps: in `park`
+#[cfg_attr(not(any(test, target_os = "oxide-kernel")), allow(dead_code))]
+pub(super) fn admit(prepared: Prepared, awaited: bool,
+    mut enqueue: impl FnMut(&mut Option<Prepared>, bool) -> Result<u64, TransportError>,
+    mut park: impl FnMut(usize) -> Park) -> Result<u64, TransportError> {
+    let charge = prepared.charge();
+    let mut prepared = Some(prepared);
+    loop {
+        let result = enqueue(&mut prepared, awaited);
+        if !waits_for_room(&result, charge) { return result; }
+        if park(charge) == Park::Fatal { return Err(TransportError::Interrupted); }
+    }
 }
 /// Frame payload offset of its damage rectangle, after extent, stride and format.
 const FRAME_DAMAGE_OFFSET: usize = 16;

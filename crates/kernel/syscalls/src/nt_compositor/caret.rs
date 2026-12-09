@@ -7,7 +7,8 @@ use syscall::nt_compositor::{caret::Snapshot,Opcode};
 /// a desktop round trip between the application and its next message - the
 /// edit control moves the caret once per typed character, which cost the pump
 /// over a hundred milliseconds per keystroke.
-/// # C: O(mask pixels); # Sleeps: no; no GUI/GDI locks may be held
+/// A full queue waits for room rather than losing the snapshot (`submit_current`).
+/// # C: O(mask pixels); # Sleeps: on a full queue; no GUI/GDI locks may be held
 pub(crate) fn publish_current(hwnd:u64,snapshot:&Snapshot)->bool{
     let Ok(payload)=snapshot.encode()else{return false;};
     super::submit_current(Opcode::Caret,hwnd,payload).is_ok()
