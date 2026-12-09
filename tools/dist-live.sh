@@ -81,12 +81,13 @@ mkdir -p "$DIST"
 # Highest respin already staged for today, plus one; 0 when today has none.
 if [ -z "${COMPOSE:-}" ]; then
   respin=0
-  # <date>.<respin> sits before the .<arch>.iso suffix, so strip two extensions.
+  # <date>.<respin> sits before the .<arch>.img suffix (.iso on media staged
+  # before 2026-12-09), so strip two extensions.
   while IFS= read -r f; do
-    n="${f%.iso}"; n="${n%.*}"; n="${n##*.}"
+    n="${f%.*}"; n="${n%.*}"; n="${n##*.}"
     case "$n" in ''|*[!0-9]*) continue ;; esac
     [ "$n" -ge "$respin" ] && respin=$((n + 1))
-  done < <(find "$DIST" -name "Oxide-*-${COMPOSE_DATE}.*.iso" 2>/dev/null)
+  done < <(find "$DIST" \( -name "Oxide-*-${COMPOSE_DATE}.*.img" -o -name "Oxide-*-${COMPOSE_DATE}.*.iso" \) 2>/dev/null)
   COMPOSE="${COMPOSE_DATE}.${respin}"
 fi
 echo "dist-live: compose $COMPOSE"
@@ -115,41 +116,41 @@ for arch in "${ARCHES[@]}"; do
     cargo run --quiet -p xtask -- artifacts --arch "$arch"
 
     echo "==> $tag: live image"
-    img="$HERE/target/oxide-live-${tag}.iso"
+    img="$HERE/target/oxide-live-${tag}.img"
     OXIDE_LIVE_IMG="$img" ./tools/live-image.sh "$profile" "$arch"
     [ -f "$img" ] || die "live-image.sh produced no $img"
 
     # ../images/docs/media-naming.md:
-    #   <Product>-<Edition>-<Media>-<Release>-<Compose>.<Arch>.iso
-    #   dist/releases/<Release>/<Edition>/<Arch>/iso/
+    #   <Product>-<Edition>-<Media>-<Release>-<Compose>.<Arch>.img
+    #   dist/releases/<Release>/<Edition>/<Arch>/images/
     # Arch is LAST and dot-separated: Fedora moved it there, and a name that
     # matches what mirroring tools and visitors already parse is worth more
     # than one we invented.
     rel="${VERSION:-$(release_of "$sqfs")}"
     edition="$(printf '%s' "${profile:0:1}" | tr a-z A-Z)${profile:1}"
-    leaf="$DIST/releases/$rel/$edition/$arch/iso"
+    leaf="$DIST/releases/$rel/$edition/$arch/images"
     mkdir -p "$leaf"
     base="Oxide-${edition}-Live-${rel}-${COMPOSE}.${arch}"
-    out="$leaf/${base}.iso"
+    out="$leaf/${base}.img"
     mv -f "$img" "$out"
 
     # Fedora puts the checksum beside the image, one per edition and arch,
     # so a visitor who downloaded one file can verify it without fetching an
     # index covering media they did not want.
-    ( cd "$leaf" && sha256sum "${base}.iso" \
+    ( cd "$leaf" && sha256sum "${base}.img" \
         > "Oxide-${edition}-${rel}-${COMPOSE}-${arch}-CHECKSUM" )
 
-    staged+=("releases/$rel/$edition/$arch/iso/${base}.iso"
-             "releases/$rel/$edition/$arch/iso/Oxide-${edition}-${rel}-${COMPOSE}-${arch}-CHECKSUM")
-    printf '    %-52s %s\n' "${base}.iso" "$(du -h "$out" | cut -f1)"
+    staged+=("releases/$rel/$edition/$arch/images/${base}.img"
+             "releases/$rel/$edition/$arch/images/Oxide-${edition}-${rel}-${COMPOSE}-${arch}-CHECKSUM")
+    printf '    %-52s %s\n' "${base}.img" "$(du -h "$out" | cut -f1)"
 
     if [ "$ARCHIVE" = "1" ]; then
       echo "==> $tag: archive"
       rm -f "$out.7z"
       "$SEVENZ" a -bso0 -bsp0 -t7z -mx=9 "$out.7z" "$out" >/dev/null
       [ -f "$out.7z" ] || die "7-Zip produced no $out.7z"
-      staged+=("releases/$rel/$edition/$arch/iso/${base}.iso.7z")
-      printf '    %-52s %s\n' "${base}.iso.7z" "$(du -h "$out.7z" | cut -f1)"
+      staged+=("releases/$rel/$edition/$arch/images/${base}.img.7z")
+      printf '    %-52s %s\n' "${base}.img.7z" "$(du -h "$out.7z" | cut -f1)"
     fi
   done
 done
@@ -169,17 +170,17 @@ done
   while IFS= read -r iso; do
     name="$(basename "$iso")"
     relpath="${iso#$DIST/}"
-    # releases/<release>/<Edition>/<arch>/iso/<file>
+    # releases/<release>/<Edition>/<arch>/{images,iso}/<file>
     IFS=/ read -r _ m_rel m_ed m_arch _ _ <<<"$relpath"
-    # <Product>-<Edition>-Live-<release>-<compose>.<arch>.iso
-    m_compose="${name%.*.iso}"; m_compose="${m_compose##*-}"
+    # <Product>-<Edition>-Live-<release>-<compose>.<arch>.{img,iso}
+    m_compose="${name%.*.*}"; m_compose="${m_compose##*-}"
     sum="$(dirname "$iso")/Oxide-${m_ed}-${m_rel}-${m_compose}-${m_arch}-CHECKSUM"
     [ -f "$sum" ] || die "no CHECKSUM beside $relpath"
     printf '%s    {"path": "%s", "edition": "%s", "arch": "%s", "release": "%s", "compose": "%s", "bytes": %s, "sha256": "%s"}' \
       "$sep" "$relpath" "$m_ed" "$m_arch" "$m_rel" "$m_compose" \
       "$(stat -c %s "$iso")" "$(cut -d' ' -f1 < "$sum")"
     sep=$',\n'
-  done < <(find "$DIST/releases" -name '*.iso' | sort)
+  done < <(find "$DIST/releases" \( -name '*.img' -o -name '*.iso' \) | sort)
   printf '\n  ]\n}\n'
 } > "$DIST/manifest.json"
 python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$DIST/manifest.json" \
