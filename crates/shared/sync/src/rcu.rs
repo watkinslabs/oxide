@@ -431,6 +431,7 @@ pub fn rcu_barrier() {
     PENDING.fetch_add(1, Ordering::AcqRel);
     push_incoming(sealed, target, Box::new(move || {
         marker.store(true, Ordering::Release);
+        notify_waiters();
     }));
     BARRIER_INSTALL.fetch_add(1, Ordering::Release);
     while !done.load(Ordering::Acquire) {

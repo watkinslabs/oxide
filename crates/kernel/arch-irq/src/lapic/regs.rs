@@ -102,7 +102,10 @@ pub(crate) fn enable_x2apic_transport(remap_x2apic: bool) -> bool {
         hyp_x2apic_available: hyp.x2apic_available, hyp_msi_ext_dest_id: hyp.msi_ext_dest_id,
     });
     match mode {
-        X2apicMode::Xapic => { MAX_APIC_ID.store(XAPIC_MAX_APIC_ID, Ordering::Release); false }
+        X2apicMode::Xapic => {
+            if x2apic_supported() { klog::write_raw(b"[APIC] xAPIC mode: x2APIC needs interrupt remapping or a hypervisor guarantee\n"); }
+            MAX_APIC_ID.store(XAPIC_MAX_APIC_ID, Ordering::Release); false
+        }
         // Leaving firmware x2APIC is not implemented (the selection runs after
         // local-APIC programming); the firmware mode stays in use.
         X2apicMode::Disable => { MAX_APIC_ID.store(u32::MAX, Ordering::Release); true }
@@ -110,6 +113,9 @@ pub(crate) fn enable_x2apic_transport(remap_x2apic: bool) -> bool {
             // SAFETY: BSP runs this before AP startup; IA32_APIC_BASE permits the architected x2APIC mode transition.
             unsafe { wrmsr(MSR_IA32_APIC_BASE, base | APIC_GLOBAL_ENABLE | APIC_X2_ENABLE); }
             MAX_APIC_ID.store(max_apic_id, Ordering::Release);
+            klog::write_raw(b"[APIC] x2APIC mode, max APIC ID ");
+            klog::write_dec_u64(max_apic_id as u64);
+            klog::write_raw(b"\n");
             X2APIC_REQUESTED.store(true, Ordering::Release); select_eoi_path(); true
         }
     }

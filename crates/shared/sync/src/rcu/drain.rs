@@ -78,7 +78,9 @@ pub fn rcu_core<E: CoreEnv>(env: &E) -> bool {
         if batch.stop(count, env) { break; }
     }
     batch::note_pass_end(PENDING.load(Ordering::Acquire));
-    if completed || count != 0 { notify_waiters(); }
+    // Waiters wait for a grace period or for a barrier marker (which wakes
+    // them itself); invoking ordinary callbacks changes neither.
+    if completed { notify_waiters(); }
     !DONE.lock().is_empty()
 }
 
@@ -107,3 +109,4 @@ fn collect_ready() -> Option<(usize, bool)> {
     }
     Some((done.len(), completed))
 }
+
