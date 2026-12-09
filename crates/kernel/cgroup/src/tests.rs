@@ -8,6 +8,7 @@ use alloc::string::ToString;
 mod identity;
 mod memory_accounting;
 mod root_options;
+mod switch_lock_order;
 
 fn s(v: &[u8]) -> &str { core::str::from_utf8(v).unwrap() }
 

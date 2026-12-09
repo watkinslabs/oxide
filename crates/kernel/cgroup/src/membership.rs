@@ -68,8 +68,9 @@ pub fn charge_thread(parent_pid: u64, tid: u64) -> u64 {
     tree.cgroup_of(tid)
 }
 
-/// Whether canonical membership contains this process or thread. # C: O(log n)
-pub fn contains_task(tid: u64) -> bool { TREE.lock().contains_task(tid) }
+/// Whether canonical membership contains this process or thread; reads the
+/// RCU membership index. # C: O(chain)
+pub fn contains_task(tid: u64) -> bool { crate::state::TASK_INDEX.get(tid).is_some() }
 
 /// Move a live process and all its threads under one hierarchy lock.
 /// # C: O(threads)

@@ -8,6 +8,7 @@ use alloc::sync::Arc;
 use super::bpf_types::CgroupBpfState;
 use super::controllers::{ALL, MEMORY};
 use crate::memcg::{MemCg, MemcgIndex};
+use super::task_index::TaskIndex;
 use super::hugetlb_types::{HierarchyKind, HugetlbState};
 
 pub type KResult<T> = core::result::Result<T, VfsError>;
@@ -305,10 +306,12 @@ pub struct Tree {
     /// Next cgroupfs node inode.  Directory and control-file nodes share this
     /// one hierarchy-owned sequence, so a file handle names exactly one node.
     pub(super) next_ino: Ino,
-    /// pid → cgid membership index (for fork inheritance + /proc).
-    pub(super) proc_cg: BTreeMap<u64, u64>,
-    /// thread tid → (thread-group leader, owning cgroup).
-    pub(super) thread_cg: BTreeMap<u64, (u64, u64)>,
+    /// tid → cgid for every tracked leader and thread: the only record of a
+    /// task's cgroup, read lock-free by the scheduler and charge paths.
+    pub(super) tasks: &'static TaskIndex,
+    /// Non-leader thread tid → its thread-group leader. Leaders are the
+    /// remaining `tasks` entries, listed per node in `Node::procs`.
+    pub(super) thread_leader: BTreeMap<u64, u64>,
     /// Leaders that exited while another thread retained the process.
     pub(super) exited_procs: BTreeSet<u64>,
     pub(super) mounted: bool,
@@ -324,18 +327,23 @@ pub struct Tree {
 pub const ROOT: u64 = 1;
 
 impl Tree {
-    /// Empty (unmounted) tree.
-    /// # C: O(1)
-    pub const fn new() -> Self {
-        Self { nodes: BTreeMap::new(), dying: BTreeMap::new(), next_id: ROOT, next_ino: ROOT, proc_cg: BTreeMap::new(),
-               thread_cg: BTreeMap::new(), exited_procs: BTreeSet::new(), mounted: false,
+    /// Empty (unmounted) tree publishing membership to `tasks`. # C: O(1)
+    pub const fn with_task_index(tasks: &'static TaskIndex) -> Self {
+        Self { nodes: BTreeMap::new(), dying: BTreeMap::new(), next_id: ROOT, next_ino: ROOT, tasks,
+               thread_leader: BTreeMap::new(), exited_procs: BTreeSet::new(), mounted: false,
                hierarchy: HierarchyKind::V2, memcg_index: None }
     }
 
-    /// Empty tree whose memcgs are published to `index`. # C: O(1)
-    pub const fn with_memcg_index(index: &'static MemcgIndex) -> Self {
-        let mut t = Self::new();
-        t.memcg_index = Some(index);
+    /// Empty private tree (hosted tests): its own leaked membership index.
+    /// # C: O(1)
+    #[cfg(test)]
+    pub fn new() -> Self { Self::with_task_index(alloc::boxed::Box::leak(alloc::boxed::Box::default())) }
+
+    /// Empty tree whose memcgs and memberships are published to the given
+    /// lock-free indexes. # C: O(1)
+    pub const fn with_indexes(memcg: &'static MemcgIndex, tasks: &'static TaskIndex) -> Self {
+        let mut t = Self::with_task_index(tasks);
+        t.memcg_index = Some(memcg);
         t
     }
 
