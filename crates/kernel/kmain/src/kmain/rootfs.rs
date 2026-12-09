@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use crate::BootInfo;
 use super::entry::step;
 
-/// Rootfs, mount graph, keymap, and first-userspace handoff.
+/// Rootfs, mount graph, and first-userspace handoff.
 ///
 /// Every phase below is a SEPARATE frame on purpose (Linux
 /// `noinline_for_stack`). They run strictly in sequence and nothing one
@@ -31,7 +31,6 @@ pub unsafe fn init(info: &BootInfo) {
     verify_serial_console_ready();
     log_dev_null_owner();
     debug_boot_rootfs();
-    step("load_keymap", load_keymap);
     console::boot_progress::publish(console::boot_progress::Phase::Userspace);
     step("handoff_to_userspace", || handoff_to_userspace(info));
 }
@@ -353,28 +352,6 @@ fn socket_filter_cpu() -> u32 {
 fn socket_filter_cpu() -> u32 {
     use hal::CpuOps;
     hal_aarch64::ArmCpuOps::current_cpu()
-}
-
-/// Its own frame; see `init`. The keymap parser works out of a multi-kilobyte
-/// scan buffer, and inlined here it would be reserved for the whole of
-/// `init` — including the userspace handoff, which runs after the keymap is
-/// already loaded and is the deepest chain in the kernel.
-/// # C: O(keymap bytes)
-#[cfg(target_os = "oxide-kernel")]
-#[inline(never)]
-fn load_keymap() {
-    if let Some(blob) = ext4::rootfs::read_file(b"/etc/keymap") {
-        match vt::keyboard::keymap::load_text(&blob) {
-            Ok(_name) => { debug_boot! {
-                klog::write_raw(b"[INFO]  keymap loaded: ");
-                klog::write_raw(_name.as_bytes());
-                klog::write_raw(b"\n");
-            } }
-            Err(_) => { debug_boot! {
-                klog::write_raw(b"[WARN]  /etc/keymap: parse error\n");
-            } }
-        }
-    }
 }
 
 /// First-userspace handoff. Its own frame; see `init`. `run_as_task` carries

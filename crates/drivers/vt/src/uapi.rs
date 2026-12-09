@@ -35,25 +35,6 @@ pub struct ConsoleFontOp {
     pub data_ptr: u64,
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Default, Debug)]
-pub struct KbEntry {
-    pub kb_table: u8,
-    pub kb_index: u8,
-    pub kb_value: u16,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug)]
-pub struct KbSentry {
-    pub kb_func: u8,
-    pub kb_string: [u8; 512],
-}
-
-impl Default for KbSentry {
-    fn default() -> Self { Self { kb_func: 0, kb_string: [0; 512] } }
-}
-
 pub const KDGETMODE: u64 = 0x4B3B;
 pub const KDSETMODE: u64 = 0x4B3A;
 pub const KDGKBMODE: u64 = 0x4B44;
@@ -85,11 +66,13 @@ pub const KDGKBSENT: u64 = 0x4B48;
 pub const KDSKBSENT: u64 = 0x4B49;
 pub const KDGKBDIACR: u64 = 0x4B4A;
 pub const KDSKBDIACR: u64 = 0x4B4B;
+pub const KDGKBDIACRUC: u64 = 0x4BFA;
+pub const KDSKBDIACRUC: u64 = 0x4BFB;
+pub const KDGKBMETA: u64 = 0x4B62;
+pub const KDSKBMETA: u64 = 0x4B63;
 pub const KDGETKEYCODE: u64 = 0x4B4C;
 pub const KDSETKEYCODE: u64 = 0x4B4D;
 pub const KDSIGACCEPT: u64 = 0x4B4E;
-pub const KDGKBMAP: u64 = 0x4B70;
-pub const KDSKBMAP: u64 = 0x4B71;
 pub const GIO_UNIMAP: u64 = 0x4B66;
 pub const PIO_UNIMAP: u64 = 0x4B67;
 pub const PIO_UNIMAPCLR: u64 = 0x4B68;

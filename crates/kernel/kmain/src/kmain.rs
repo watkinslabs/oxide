@@ -64,7 +64,7 @@ pub use boot_info::{BootInfo, BootMemKind, BootMemRegion};
 // - `early`: boot CPU, allocator, memory, and early subsystem bring-up.
 // - `runtime`: IRQ, console, SMP, and runtime hook installation.
 // - `acpi_sci`: x86 FADT SCI routing into the ACPI event owner.
-// - `rootfs`: PCI, mounts, rootfs, keymap, and first-userspace handoff.
+// - `rootfs`: PCI, mounts, rootfs, and first-userspace handoff.
 // - `hooks`: shared tick and diagnostics hooks used by the boot path.
 // - `tests`: crate-local layout checks.
 mod kmain {

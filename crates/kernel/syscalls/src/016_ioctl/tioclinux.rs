@@ -92,7 +92,7 @@ pub(super) fn handle_tioclinux(arg: u64) -> i64 {
         vt::tiocl::TIOCL_GETSHIFTSTATE => {
             // The reference answers in the SUBCODE byte itself, not in the
             // parameter block: the caller passes a one-byte buffer.
-            let bits = vt::tiocl::linux_shift_state(vt::keyboard::keymap::mods().bits());
+            let bits = vt::keyboard::keymap::shift_state() as u8;
             match user::put_u8(arg + user::TIOCL_SUBCODE, bits) { Ok(()) => 0, Err(rv) => rv }
         }
         vt::tiocl::TIOCL_SETVESABLANK => {

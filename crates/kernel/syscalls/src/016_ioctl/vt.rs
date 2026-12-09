@@ -3,6 +3,7 @@
 use crate::ioctl_user as user;
 
 use super::font::handle_font_ioctl;
+use super::kbd::handle_kbd_ioctl;
 use super::tioclinux::handle_tioclinux;
 
 /// VT_WAITACTIVE sleep queue: a task blocks here until a VT switch completes
@@ -61,6 +62,7 @@ pub(super) fn handle_vt_ioctl(inode: &vfs::InodeRef, req: u64, arg: u64) -> Opti
         klog::write_raw(b"]\n");
     }
     if !(1..=63).contains(&vt_target) { return None; }
+    if let Some(rv) = handle_kbd_ioctl(inode, vt_target, req, arg) { return Some(rv); }
     use syscall::errno::Errno;
     let errno = |e: Errno| -(e.as_i32() as i64);
     match req {
@@ -71,17 +73,6 @@ pub(super) fn handle_vt_ioctl(inode: &vfs::InodeRef, req: u64, arg: u64) -> Opti
         vt::KDSETMODE => {
             let mode = arg as u32;
             match vt::set_kd_mode(vt_target, mode) {
-                Ok(()) => Some(0),
-                Err(_) => Some(errno(Errno::Einval)),
-            }
-        }
-        vt::KDGKBMODE => {
-            let v = vt::slot(vt_target).map(|s| s.kb_mode).unwrap_or(vt::K_XLATE);
-            Some(user::put_u32(arg, v).map_or_else(|rv| rv, |()| 0))
-        }
-        vt::KDSKBMODE => {
-            let mode = arg as u32;
-            match vt::set_kb_mode(vt_target, mode) {
                 Ok(()) => Some(0),
                 Err(_) => Some(errno(Errno::Einval)),
             }
@@ -224,20 +215,6 @@ pub(super) fn handle_vt_ioctl(inode: &vfs::InodeRef, req: u64, arg: u64) -> Opti
             match vt::reldisp(arg as i32, vpid, tid) {
                 Ok(()) => Some(0),
                 Err(vt::Error::Perm) => Some(errno(Errno::Eperm)),
-                Err(_) => Some(errno(Errno::Einval)),
-            }
-        }
-        vt::KDGETLED | vt::KDGKBLED => {
-            let leds = vt::slot(vt_target).map(|s| s.leds).unwrap_or(0) as u8;
-            Some(user::put_u8(arg, leds).map_or_else(|rv| rv, |()| 0))
-        }
-        vt::KDSETLED | vt::KDSKBLED => {
-            // arg = LED bitmask by value (Scroll=1,Num=2,Caps=4); 0xff means
-            // "revert to the default kbd-driven state" — no LED hardware, so
-            // store the bits (0 on revert).
-            let leds = if (arg as u32) == 0xff { 0 } else { (arg as u32) & 0x7 };
-            match vt::set_leds(vt_target, leds) {
-                Ok(()) => Some(0),
                 Err(_) => Some(errno(Errno::Einval)),
             }
         }

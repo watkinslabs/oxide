@@ -1,4 +1,3 @@
-use crate::keyboard::keymap::Out;
 use crate::keyboard::raw::{emulate_at, emulate_plain, mediumraw};
 
 fn collect(f: impl FnOnce(&mut dyn FnMut(u8))) -> alloc::vec::Vec<u8> {
@@ -33,12 +32,4 @@ fn mediumraw_splits_codes_above_127() {
     assert_eq!(collect(|o| mediumraw(30, false, &mut |b| o(b))), [0x9e]);
     assert_eq!(collect(|o| mediumraw(0x1f1, true, &mut |b| o(b))), [0x00, 0x83, 0xf1]);
     assert_eq!(collect(|o| mediumraw(0x1f1, false, &mut |b| o(b))), [0x80, 0x83, 0xf1]);
-}
-
-#[test]
-fn xlate_keeps_latin1_and_drops_wider_codepoints() {
-    assert_eq!(Out::from_codepoint(0xe9).to_8bit().as_bytes(), [0xe9]);
-    assert_eq!(Out::from_codepoint(0x20ac).to_8bit().as_bytes(), []);
-    assert_eq!(Out::from_codepoint(0xe9).with_meta().to_8bit().as_bytes(), [0x1b, 0xe9]);
-    assert_eq!(Out::seq(b"\x1b[A").to_8bit().as_bytes(), b"\x1b[A");
 }

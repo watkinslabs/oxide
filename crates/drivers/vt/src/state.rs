@@ -11,7 +11,6 @@ pub struct VtSlot {
     pub vt_mode: VtMode,
     pub owner_vpid: u32,
     pub owner_tid: u32,
-    pub leds: u32,
     pub cols: u16,
     pub rows: u16,
     pub locked: bool,
@@ -25,7 +24,6 @@ impl Default for VtSlot {
             vt_mode: VtMode { mode: VT_AUTO, waitv: 0, relsig: 0, acqsig: 0, frsig: 0 },
             owner_vpid: 0,
             owner_tid: 0,
-            leds: 0,
             cols: 80,
             rows: 25,
             locked: false,
@@ -34,12 +32,8 @@ impl Default for VtSlot {
     }
 }
 
-/// Linux `kbd_table[].kbdmode`, per VT. Atomic, not under `SLOTS`: the
-/// keyboard handler reads it from the input core's IRQ-context fan-out, where
-/// the process-context `SLOTS` lock must never be taken. Default follows the
-/// reference's UTF-8 console default (`K_UNICODE`).
-pub static KB_MODE: [AtomicU32; MAX_NR_CONSOLES] =
-    [const { AtomicU32::new(K_UNICODE) }; MAX_NR_CONSOLES];
+/// Previous foreground VT (1-based), the `Last_Console` key's target.
+pub static LAST_VT: AtomicU8 = AtomicU8::new(1);
 pub static PENDING_SWITCH: AtomicU8 = AtomicU8::new(0);
 pub static SIGNAL_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 pub static OWNER_ALIVE: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
@@ -51,7 +45,6 @@ pub static SLOTS: Spinlock<[VtSlot; MAX_NR_CONSOLES], DriverLockClass> = Spinloc
         vt_mode: VtMode { mode: VT_AUTO, waitv: 0, relsig: 0, acqsig: 0, frsig: 0 },
         owner_vpid: 0,
         owner_tid: 0,
-        leds: 0,
         cols: 80,
         rows: 25,
         locked: false,
@@ -113,7 +106,6 @@ pub struct VtSlotSnap {
     pub vt_mode: VtMode,
     pub owner_vpid: u32,
     pub owner_tid: u32,
-    pub leds: u32,
     pub cols: u16,
     pub rows: u16,
     pub locked: bool,

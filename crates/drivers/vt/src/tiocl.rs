@@ -116,28 +116,6 @@ pub fn kmsg_redirect() -> u8 { KMSG_REDIRECT.load(Ordering::Acquire) }
 // PURE helpers (host-testable)
 // ============================================================
 
-/// Map the keyboard-driver modifier bits to the Linux TIOCL_GETSHIFTSTATE
-/// byte (Linux `getshiftstate`: bit0 SHIFT, bit1 ALTGR, bit2 CTRL, bit3 ALT).
-/// `mods` is the `keyboard::keymap::Mods` raw bitmask
-/// (SHIFT=1<<0, CTRL=1<<1, ALT=1<<2, ALTGR=1<<3, …). Pure so the bit mapping
-/// can be unit-tested without a boot. # C: O(1)
-pub fn linux_shift_state(mods: u8) -> u8 {
-    const M_SHIFT: u8 = 1 << 0;
-    const M_CTRL:  u8 = 1 << 1;
-    const M_ALT:   u8 = 1 << 2;
-    const M_ALTGR: u8 = 1 << 3;
-    const L_SHIFT: u8 = 1; // (1<<KG_SHIFT)
-    const L_ALTGR: u8 = 2; // (1<<KG_ALTGR)
-    const L_CTRL:  u8 = 4; // (1<<KG_CTRL)
-    const L_ALT:   u8 = 8; // (1<<KG_ALT)
-    let mut out = 0u8;
-    if mods & M_SHIFT != 0 { out |= L_SHIFT; }
-    if mods & M_ALTGR != 0 { out |= L_ALTGR; }
-    if mods & M_CTRL  != 0 { out |= L_CTRL; }
-    if mods & M_ALT   != 0 { out |= L_ALT; }
-    out
-}
-
 /// Linear cell index for `(x, y)` on a `cols`-wide grid. # C: O(1)
 #[inline]
 fn cell_index(x: u16, y: u16, cols: u16) -> usize { y as usize * cols as usize + x as usize }
@@ -208,22 +186,6 @@ pub fn widen_to_words(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shift_state_maps_each_modifier() {
-        // Mods: SHIFT=1, CTRL=2, ALT=4, ALTGR=8.
-        assert_eq!(linux_shift_state(0), 0);
-        assert_eq!(linux_shift_state(1), 1, "SHIFT → bit0");
-        assert_eq!(linux_shift_state(8), 2, "ALTGR → bit1");
-        assert_eq!(linux_shift_state(2), 4, "CTRL → bit2");
-        assert_eq!(linux_shift_state(4), 8, "ALT → bit3");
-        // Combined SHIFT|CTRL → 1|4 = 5.
-        assert_eq!(linux_shift_state(1 | 2), 5);
-        // SHIFT|CTRL|ALT|ALTGR → 1|4|8|2 = 15.
-        assert_eq!(linux_shift_state(1 | 2 | 4 | 8), 15);
-        // Unrelated bits (CAPS=1<<5, NUM=1<<6) are ignored.
-        assert_eq!(linux_shift_state(1 << 5 | 1 << 6), 0);
-    }
 
     #[test]
     fn selection_char_span_same_row() {

@@ -1,188 +1,126 @@
+// The single keyboard state instance and its event lock (`kbd_event_lock`).
+// The keyboard handler translates under it from the input core's IRQ-context
+// fan-out; the KD* ioctls read and replace tables under it from process
+// context. Allocation happens before the lock is taken.
+
 extern crate alloc;
 
-use alloc::string::String;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 
-use sync::{Spinlock, Tty as KbdLockClass};
-
+use super::ioctl::{self, Caps, KbdResult};
+use super::kbd::{Diacr, KbdState};
+use super::translate::{self, Action, Ctx, Sink};
+use super::uapi::{u, KB_STRING_LEN, K_HOLE, MAX_DIACR, NR_KEYS};
 use crate::keyboard::irq::KbdLock;
+use crate::MAX_NR_CONSOLES;
 
-const TABLE_SIZE: usize = 256;
+static KBD: KbdLock<KbdState> = KbdLock::new(KbdState::new());
 
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct Mods(u8);
-
-impl Mods {
-    pub const SHIFT: Self = Self(1 << 0);
-    pub const CTRL: Self = Self(1 << 1);
-    pub const ALT: Self = Self(1 << 2);
-    pub const ALTGR: Self = Self(1 << 3);
-    pub const META: Self = Self(1 << 4);
-    pub const CAPS: Self = Self(1 << 5);
-    pub const NUM: Self = Self(1 << 6);
-    pub const SCROLL: Self = Self(1 << 7);
-
-    /// # C: O(1)
-    pub const fn empty() -> Self {
-        Self(0)
-    }
-
-    /// # C: O(1)
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-
-    /// # C: O(1)
-    pub const fn from_bits_truncate(bits: u8) -> Self {
-        Self(bits)
-    }
-
-    /// # C: O(1)
-    pub const fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) == other.0
-    }
-
-    /// Effective shift state for letter keys: `Shift XOR CapsLock`.
-    /// # C: O(1)
-    pub fn shifted_letter(self) -> bool {
-        self.contains(Self::SHIFT) ^ self.contains(Self::CAPS)
-    }
-}
-
-impl core::ops::BitOr for Mods {
-    type Output = Self;
-
-    /// # C: O(1)
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
-/// Runtime keymap. Each slot stores a Unicode codepoint (0 = no
-/// mapping); `translate()` UTF-8-encodes on output. This lets
-/// non-ASCII locales (DE umlauts, ES ñ, FR accents, …) ride the
-/// same loader without a separate "multibyte" path.
-/// Loaded from `/etc/keymap` via [`crate::keyboard::keymap::load_text`];
-/// callers must own it for as long as it is the active map.
-pub struct Keymap {
-    pub name: String,
-    pub plain: [u32; TABLE_SIZE],
-    pub shift: [u32; TABLE_SIZE],
-    pub altgr: [u32; TABLE_SIZE],
-    pub shift_altgr: [u32; TABLE_SIZE],
-}
-
-impl Keymap {
-    /// Construct an all-zero map. Used as a placeholder before the
-    /// first `load_text` lands; every entry returns `Out::None`.
-    /// # C: O(TABLE_SIZE × 4)
-    pub fn empty() -> Self {
-        Self {
-            name: String::new(),
-            plain: [0; TABLE_SIZE],
-            shift: [0; TABLE_SIZE],
-            altgr: [0; TABLE_SIZE],
-            shift_altgr: [0; TABLE_SIZE],
-        }
-    }
-}
-
-/// IRQ-safe: the keyboard handler translates from the input core's
-/// hard-IRQ fan-out while a process-context load may hold the map.
-static ACTIVE: KbdLock<Option<alloc::boxed::Box<Keymap>>> = KbdLock::new(None);
-static LOADED: AtomicBool = AtomicBool::new(false);
-
-/// Live modifier mask. Updated by the drain.
-static MODS_RAW: AtomicU8 = AtomicU8::new(0);
-
-// Per-side flags.
-static SHIFT_L: AtomicBool = AtomicBool::new(false);
-static SHIFT_R: AtomicBool = AtomicBool::new(false);
-static CTRL_L: AtomicBool = AtomicBool::new(false);
-static CTRL_R: AtomicBool = AtomicBool::new(false);
-static ALT_L: AtomicBool = AtomicBool::new(false);
-static ALT_R: AtomicBool = AtomicBool::new(false);
-
-/// Per-side modifier identity.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Side {
-    ShiftLeft,
-    ShiftRight,
-    CtrlLeft,
-    CtrlRight,
-    AltLeft,
-    AltRight,
-}
-
-pub(crate) fn active_keymap() -> impl core::ops::Deref<Target = Option<alloc::boxed::Box<Keymap>>> {
-    ACTIVE.lock()
-}
-
-pub(crate) fn install_keymap(keymap: Keymap) {
-    *ACTIVE.lock() = Some(alloc::boxed::Box::new(keymap));
-    LOADED.store(true, Ordering::Release);
-}
-
-/// True iff at least one keymap has been loaded. Drain checks this
-/// before translating; if false, EV_KEY events are dropped on the
-/// floor (userspace must `loadkeys` before keystrokes flow).
+/// Console index for VT number `n` (1-based); `None` out of range.
 /// # C: O(1)
-pub fn is_loaded() -> bool {
-    LOADED.load(Ordering::Acquire)
+pub fn console_of(n: u8) -> Option<usize> {
+    (1..=MAX_NR_CONSOLES).contains(&(n as usize)).then(|| n as usize - 1)
 }
 
-/// Read the live modifier mask. Lock-free.
+/// Bytes go to `put`; the console action, at most one per event, is returned
+/// so it runs after the event lock is dropped.
+struct Collect<'a, P: FnMut(u8)> { put: &'a mut P, action: Option<Action> }
+
+impl<P: FnMut(u8)> Sink for Collect<'_, P> {
+    fn put(&mut self, b: u8) { (self.put)(b); }
+    fn action(&mut self, a: Action) { self.action = Some(a); }
+}
+
+/// One key transition for the foreground console. # C: O(1) amortised
+/// # Ctx: hard IRQ or input event lock, IRQs off # Sleeps: no
+pub fn event(ctx: &Ctx, keycode: u16, value: i32, put: &mut impl FnMut(u8)) -> Option<Action> {
+    let mut sink = Collect { put, action: None };
+    translate::keycode(&mut KBD.lock(), ctx, keycode, value, &mut sink);
+    sink.action
+}
+
+/// Live modifier state (`shift_state`, bit `KG_*`). # C: O(1)
+pub fn shift_state() -> u32 { KBD.lock().core.shift_state }
+
+/// `KDGKBMODE` value of console `c`. # C: O(1)
+pub fn kbd_mode(c: usize) -> u32 { KBD.lock().cons[c].kbdmode }
+
+/// Re-derive held modifiers after a console switch. # C: O(NR_KEYS)
+pub fn compute_shiftstate() { KBD.lock().compute_shiftstate(); }
+
+/// Keyboard side of a console reset. # C: O(1)
+pub fn reset_console(c: usize) { KBD.lock().reset_console(c); }
+
 /// # C: O(1)
-pub fn mods() -> Mods {
-    Mods::from_bits_truncate(MODS_RAW.load(Ordering::Acquire))
+pub fn kdgkbent(c: usize, table: u8, index: u8) -> u16 { ioctl::kdgkbent(&KBD.lock(), c, table, index) }
+
+/// # C: see `ioctl::kdskbent`
+pub fn kdskbent(c: usize, table: u8, index: u8, val: u16, caps: Caps) -> KbdResult<()> {
+    let spare = Box::new([u(K_HOLE); NR_KEYS]);
+    ioctl::kdskbent(&mut KBD.lock(), c, table, index, val, caps, spare)
 }
 
-/// Update a level-triggered modifier bit.
+/// # C: O(len)
+pub fn kdgkbsent(func: u8, buf: &mut [u8; KB_STRING_LEN]) -> KbdResult<usize> {
+    ioctl::kdgkbsent(&KBD.lock(), func, buf)
+}
+
+/// `KDSKBSENT`: permission, then `fetch` reads the string. # C: O(len)
+pub fn kdskbsent(func: u8, caps: Caps, fetch: impl FnOnce() -> KbdResult<Box<[u8]>>) -> KbdResult<()> {
+    ioctl::kdskbsent_perm(caps)?;
+    let s = fetch()?;
+    let old = ioctl::kdskbsent_set(&mut KBD.lock(), func, s);
+    drop(old);
+    Ok(())
+}
+
+/// `KDGKBDIACR`. # C: O(MAX_DIACR)
+pub fn kdgkbdiacr() -> Vec<[u8; 3]> {
+    let mut v = Vec::with_capacity(MAX_DIACR);
+    ioctl::kdgkbdiacr(&KBD.lock(), &mut v);
+    v
+}
+
+/// `KDGKBDIACRUC`. # C: O(MAX_DIACR)
+pub fn kdgkbdiacruc() -> Vec<Diacr> {
+    let mut v = Vec::with_capacity(MAX_DIACR);
+    ioctl::kdgkbdiacruc(&KBD.lock(), &mut v);
+    v
+}
+
+/// `KDSKBDIACR`/`KDSKBDIACRUC`: permission, count, bound, then `fetch(ct)`
+/// reads the entries. # C: O(ct)
+pub fn kdskbdiacr(perm: bool, count: impl FnOnce() -> KbdResult<u32>,
+                  fetch: impl FnOnce(usize) -> KbdResult<Vec<Diacr>>) -> KbdResult<()> {
+    let ct = ioctl::kdskbdiacr_check(perm, count)?;
+    let table = if ct == 0 { Vec::new() } else { fetch(ct)? };
+    let old = ioctl::kdskbdiacr_set(&mut KBD.lock(), table);
+    drop(old);
+    Ok(())
+}
+
+/// `KDSKBMODE` (permission already granted). # C: O(NR_KEYS)
+pub fn kdskbmode(c: usize, mode: u64) -> KbdResult<()> { ioctl::kdskbmode(&mut KBD.lock(), c, mode) }
+
 /// # C: O(1)
-pub fn set_mod(bit: Mods, pressed: bool) {
-    if pressed {
-        MODS_RAW.fetch_or(bit.bits(), Ordering::Release);
-    } else {
-        MODS_RAW.fetch_and(!bit.bits(), Ordering::Release);
-    }
-}
+pub fn kdskbmeta(c: usize, arg: u64) -> KbdResult<()> { ioctl::kdskbmeta(&mut KBD.lock(), c, arg) }
 
-/// Toggle a Caps / Num / Scroll lock bit (call only on key press,
-/// ignore the release).
 /// # C: O(1)
-pub fn toggle_lock(bit: Mods) {
-    MODS_RAW.fetch_xor(bit.bits(), Ordering::Release);
-}
+pub fn kdgkbmeta(c: usize) -> u32 { ioctl::kdgkbmeta(&KBD.lock(), c) }
 
-/// Set the per-side flag and update the global merged bit so the
-/// mask reflects "either side held".
 /// # C: O(1)
-pub fn set_side(side: Side, pressed: bool) {
-    let (flag, group, peer) = match side {
-        Side::ShiftLeft => (&SHIFT_L, Mods::SHIFT, &SHIFT_R),
-        Side::ShiftRight => (&SHIFT_R, Mods::SHIFT, &SHIFT_L),
-        Side::CtrlLeft => (&CTRL_L, Mods::CTRL, &CTRL_R),
-        Side::CtrlRight => (&CTRL_R, Mods::CTRL, &CTRL_L),
-        Side::AltLeft => (&ALT_L, Mods::ALT, &ALT_R),
-        Side::AltRight => (&ALT_R, Mods::ALTGR, &ALT_L),
-    };
-    flag.store(pressed, Ordering::Release);
-    let any = pressed || peer.load(Ordering::Acquire);
-    set_mod(group, any);
-}
+pub fn kdgkbled(c: usize) -> u8 { ioctl::kdgkbled(&KBD.lock(), c) }
 
+/// # C: O(1)
+pub fn kdskbled(c: usize, arg: u64, perm: bool) -> KbdResult<()> { ioctl::kdskbled(&mut KBD.lock(), c, arg, perm) }
+
+/// # C: O(1)
+pub fn kdgetled(fg: usize) -> u8 { ioctl::kdgetled(&KBD.lock(), fg) }
+
+/// # C: O(1)
+pub fn kdsetled(c: usize, arg: u64, perm: bool) -> KbdResult<()> { ioctl::kdsetled(&mut KBD.lock(), c, arg, perm) }
+
+/// Restore the compiled-in tables and default console state. # C: O(1)
 #[cfg(test)]
-pub(crate) fn set_loaded(loaded: bool) {
-    LOADED.store(loaded, Ordering::Release);
-}
-
-#[cfg(test)]
-pub(crate) fn set_mods_raw(bits: u8) {
-    MODS_RAW.store(bits, Ordering::Relaxed);
-}
-
-#[cfg(test)]
-pub(crate) fn test_serial_lock() -> sync::Guard<'static, (), KbdLockClass> {
-    static SERIAL: Spinlock<(), KbdLockClass> = Spinlock::new(());
-    SERIAL.lock()
-}
+pub(crate) fn reset_for_tests() { *KBD.lock() = KbdState::new(); }
