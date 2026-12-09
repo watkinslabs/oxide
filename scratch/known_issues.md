@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1044** — 1026 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 1045** — 1027 `OPEN`, 18 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1488,3 +1488,4 @@ representation, including every subauthority.
 | KI-2284 | OPEN | DEFECT | low | aarch64 redistributor model: gic::enable_intid/disable_intid for SGIs/PPIs program the boot CPU redistributor (GICR_VA) whichever CPU calls them; Linux unmask/mask of a per-CPU interrupt touches the calling CPU redistributor. Registered PPIs are replayed on APs only at their bring-up. | crates/kernel/arch-irq/src/gic/lines.rs enable_intid intid<32 branch uses GICR_VA (boot CPU); the memory-mapped model (gic/v2.rs) uses banked distributor state and is per-calling-CPU. Observed by B4106. | unowned |
 | KI-2285 | OPEN | COVERAGE | med | aarch64 GICv3 TCG Nano boot: a serial-console login session ended 0.2 s after session-1.scope started (no shell prompt, getty restarted); the same probe on GICv2 got a shell. One sample, cause not identified; GICv2 and GICv3 both reach the login prompt. | B4106 run /home/nd/oxide/lane-scratch/B4106/run-gicv3-2/serial.log lines 5791-5810 (Started session-1.scope 47.486, Deactivated 47.692); probe /home/nd/oxide/lane-scratch/B4106/probe.py; GICv2 run-gicv2-3 same probe got a shell and /proc/interrupts. Image Oxide-Nano-Live-0.1-20261209.1 from B4106 be5e62c04c. | unowned |
 | KI-2286 | OPEN | COVERAGE | low | hal::IrqOps (enable_line/disable_line/eoi/set_affinity/alloc_msi/send_ipi/ack) has no implementor and no caller on either arch; the live interrupt-controller boundary is arch_irq::gic / arch_irq::lapic. Machinery without callers. | crates/arch/hal/src/traits.rs trait IrqOps; grep finds no impl and no use outside the re-export (B4106). | unowned |
+| KI-2287 | OPEN | INFRA | low | firmware hosted test fdt::providers::tests::fixed_owners_preserve_the_hardware_values_and_refuse_a_different_rate is intermittent: failed 1 of 4 full `cargo test -p firmware` runs, passes alone. The providers tests share the global clk/regulator registries across parallel test threads; cause of the one failure not isolated. | B4106 (merge of origin/main 15fd3ef3e7): run 1 FAILED 201/202, runs 2-4 202/202, filtered run 1/1. Test at crates/kernel/firmware/src/fdt/providers.rs:100. No B4106 change touches clk/regulator or that module. | unowned |
