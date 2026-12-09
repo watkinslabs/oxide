@@ -61,7 +61,7 @@ pub(crate) fn request(dc: u64, rect: MenuRect, units: &[u16], align: MenuTextAli
         height: font.height, width: font.width, weight: font.weight, italic: font.italic as u32, foreground, background,
         has_rect: 0, reserved: 0, background_mode: TRANSPARENT, alignment: state.attributes.alignment,
         current_x: state.attributes.current_position.0, current_y: state.attributes.current_position.1,
-        break_extra: state.break_extra, break_rem: state.break_rem }
+        break_extra: state.break_extra, break_rem: state.break_rem, face: font.face }
 }
 
 #[cfg(test)]

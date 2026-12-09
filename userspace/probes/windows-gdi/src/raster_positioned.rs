@@ -1,7 +1,7 @@
-use super::{RasterFont, RasterError, RasterSurface, MAX_TEXT_PIXELS, blend};
+use super::{Outline, RasterError, RasterSurface, MAX_TEXT_PIXELS, blend};
 use syscall::nt_native_gdi as abi;
 
-impl RasterFont {
+impl Outline {
     /// Rasterize caller glyph IDs or UTF-16 with signed paired placement, retaining tile origin.
     pub fn rasterize_positioned(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
         foreground: u32, background: Option<u32>) -> Result<(i32, i32, RasterSurface), RasterError> {

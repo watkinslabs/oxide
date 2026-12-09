@@ -1,0 +1,81 @@
+//! Every realization query answered by the face kind that holds it: an
+//! outline face from its glyph outlines, a bitmap face from its cells.
+use super::{RasterFont, Kind, RasterError, RasterSurface, FontMeasurement, GlyphRaster};
+
+impl RasterFont {
+    /// Rasterize caller glyph IDs or UTF-16 with signed paired placement, retaining tile origin.
+    /// # C: O(N_text + pixels)
+    pub fn rasterize_positioned(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
+        foreground: u32, background: Option<u32>) -> Result<(i32, i32, RasterSurface), RasterError> {
+        match &self.kind {
+            Kind::Outline(o) => o.rasterize_positioned(text, advances, flags, foreground, background),
+            Kind::Bitmap(b) => b.rasterize_positioned(text, advances, flags, foreground, background),
+        }
+    }
+
+    /// Measure selected glyph IDs without Unicode decoding. # C: O(N_glyphs)
+    pub fn measure_glyphs(&self, glyphs: &[u16], max_extent: i32) -> Result<FontMeasurement, RasterError> {
+        match &self.kind { Kind::Outline(o) => o.measure_glyphs(glyphs, max_extent), Kind::Bitmap(b) => b.measure_glyphs(glyphs, max_extent) }
+    }
+
+    /// Measure exactly the advances this realization draws with. # C: O(N_units)
+    pub fn measure_utf16(&self, text: &[u16], max_extent: i32) -> Result<FontMeasurement, RasterError> {
+        match &self.kind { Kind::Outline(o) => o.measure_utf16(text, max_extent), Kind::Bitmap(b) => b.measure_utf16(text, max_extent) }
+    }
+
+    /// One character's own advance in sub-pixel units of `scale`. # C: O(1)
+    pub fn scaled_advance(&self, character: char, scale: i32) -> u16 {
+        match &self.kind { Kind::Outline(o) => o.scaled_advance(character, scale), Kind::Bitmap(b) => b.scaled_advance(character, scale) }
+    }
+
+    /// Supported character codes, ascending. # C: O(chars log chars)
+    pub fn character_codes(&self) -> Vec<u32> {
+        match &self.kind { Kind::Outline(o) => o.character_codes(), Kind::Bitmap(b) => b.character_codes() }
+    }
+
+    /// Glyph identifier for one character code, zero when unsupported. # C: O(1)
+    pub fn glyph_for(&self, code: u32) -> u16 {
+        match &self.kind { Kind::Outline(o) => o.glyph_for(code), Kind::Bitmap(b) => b.glyph_for(code) }
+    }
+
+    /// Number of glyph identifiers the face defines. # C: O(1)
+    pub fn glyph_count(&self) -> u16 {
+        match &self.kind { Kind::Outline(o) => o.glyph_count(), Kind::Bitmap(b) => b.glyph_count() }
+    }
+
+    /// Design units per em of an outline face; a bitmap face has none (0). # C: O(1)
+    pub fn design_units_per_em(&self) -> f32 {
+        match &self.kind { Kind::Outline(o) => o.design_units_per_em(), Kind::Bitmap(_) => 0.0 }
+    }
+
+    /// Raster em size of an outline realization; a bitmap face's cell height. # C: O(1)
+    pub fn pixel_size(&self) -> f32 {
+        match &self.kind { Kind::Outline(o) => o.pixel_size(), Kind::Bitmap(b) => b.cell_height() as f32 }
+    }
+
+    /// Horizontal scale applied to advances by a logical average width. # C: O(1)
+    pub fn width_scale(&self) -> f32 {
+        match &self.kind { Kind::Outline(o) => o.width_scale(), Kind::Bitmap(_) => 1.0 }
+    }
+
+    /// Rasterize one glyph at the realized size. # C: O(pixels)
+    pub fn glyph_raster(&self, glyph: u16) -> Result<GlyphRaster, RasterError> {
+        match &self.kind { Kind::Outline(o) => o.glyph_raster(glyph), Kind::Bitmap(b) => b.glyph_raster(glyph) }
+    }
+
+    /// Design units scaled to this outline realization; a bitmap face has no design units (0). # C: O(1)
+    pub fn scale_design_units(&self, value: i32, horizontal: bool) -> i32 {
+        match &self.kind { Kind::Outline(o) => o.scale_design_units(value, horizontal), Kind::Bitmap(_) => 0 }
+    }
+
+    /// Map WCHAR units independently; preserve the missing glyph marker and the real default glyph. # C: O(N_units)
+    pub fn glyph_indices(&self, text: &[u16], default: u16, mark_missing: bool) -> Vec<u16> {
+        match &self.kind { Kind::Outline(o) => o.glyph_indices(text, default, mark_missing),
+            Kind::Bitmap(b) => b.glyph_indices(text, b.default_glyph(), mark_missing) }
+    }
+
+    /// Integer ABC of one glyph index. # C: O(1)
+    pub fn glyph_abc(&self, glyph: u16) -> Result<[i32; 3], RasterError> {
+        match &self.kind { Kind::Outline(o) => o.glyph_abc(glyph), Kind::Bitmap(b) => b.glyph_abc(glyph) }
+    }
+}

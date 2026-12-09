@@ -73,7 +73,9 @@ fn a_written_menu_face_is_the_face_the_measurement_uses() {
     use crate::win32_sysparams::{parameters, NONCLIENT_FACES, NONCLIENT_MENU_FACE};
     let _face = crate::win32_gdi::face_test_lock().lock();
     let stock = menu_font().unwrap();
-    let written = Font { height: -22, width: 0, weight: 700, italic: true };
+    // The settings store keeps every profile face at the default charset.
+    let written = Font { face: syscall::nt_native_gdi::LogicalFace { charset: 1, ..syscall::nt_native_gdi::LogicalFace::NONE },
+        ..Font::sized(-22, 0, 700, true) };
     assert_ne!(written, stock);
     fixture_menu_face();
     let mut faces = [[0u8; crate::win32_gdi::LOGFONTW_BYTES]; NONCLIENT_FACES];
@@ -105,7 +107,7 @@ fn a_point_size_menu_face_is_measured_in_pixels() {
     use crate::win32_sysparams::{action, parameters, StructWrite};
     let _face = crate::win32_gdi::face_test_lock().lock();
     let stock = menu_font().unwrap();
-    let mut points = crate::win32_gdi::FontRecord::from_font(Font { height: 8, width: 0, weight: 400, italic: false })
+    let mut points = crate::win32_gdi::FontRecord::from_font(Font::sized(8, 0, 400, false))
         .unwrap().bytes();
     points[23] = 0;
     let words = [1, 16, 16, 18, 18, 12, 15, 18, 18];

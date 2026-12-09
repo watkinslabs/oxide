@@ -1,18 +1,20 @@
 use syscall::nt_native_gdi as abi;
-use windows_gdi::RasterFont;
+use super::select::Realized;
 
-pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
+pub(super) fn execute(realized: &Realized, request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
+    let (font, bytes) = (&realized.font, &realized.face.bytes[..]);
     if !request.valid() || (request.input != 0 && input.len() != request.count as usize) { return None; }
     match request.kind {
         abi::QUERY_SYSTEM_METRIC => Some((super::nonclient::system_metric(input, request.first)?, Vec::new())),
         abi::QUERY_NONCLIENT => Some((1, super::nonclient::normalize(input, request.capacity)?)),
+        // The realization's charset, and the selected face's signature.
         abi::QUERY_CHARSET => {
-            let signature = super::resource::signature(bytes)?;
-            Some((0, if request.output == 0 { Vec::new() } else { signature.to_vec() }))
+            let signature: Vec<u8> = realized.face.meta.fs.iter().flat_map(|value| value.to_le_bytes()).collect();
+            Some((u32::from(realized.charset), if request.output == 0 { Vec::new() } else { signature }))
         }
         abi::QUERY_DATA => super::resource::font_data(bytes, request.table, request.offset, request.capacity, request.output != 0),
         abi::QUERY_GLYPHS => {
-            let default = super::resource::default_character(bytes)?;
+            let default = if font.scalable() { super::resource::default_character(bytes)? } else { 0 };
             let glyphs = font.glyph_indices(input, default, request.flags & 1 != 0);
             Some((request.count, glyphs.iter().flat_map(|g| g.to_le_bytes()).collect()))
         }
@@ -47,7 +49,7 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
             if request.output == 0 { Some((output.len() as u32, Vec::new())) }
             else { output.truncate(request.capacity as usize); Some((output.len() as u32, output)) }
         }
-        _ => super::family::execute(font, bytes, request, input),
+        _ => super::family::execute(realized, request, input),
     }
 }
 
@@ -62,13 +64,12 @@ pub(super) unsafe fn callback(pointer: *const abi::QueryRequest) -> u64 {
     // SAFETY: native entry selects the fully copied fixed-size query header by its ABI size.
     let request = unsafe { pointer.read_unaligned() };
     if !request.valid() { return 0; }
-    let Some(font) = super::native::selected_font_with_width(request.height, request.width, request.weight, request.italic) else { return 0; };
-    let Some(bytes) = super::native::selected_bytes(request.weight, request.italic) else { return 0; };
+    let Some(realized) = super::select::realize(request.height, request.width, request.weight, request.italic, &request.face) else { return 0; };
     let input = if request.input == 0 || request.count == 0 { &[] } else {
         // SAFETY: kernel copied bounded WORD input onto this Task's aligned callback stack.
         unsafe { std::slice::from_raw_parts(request.input as *const u16, request.count as usize) }
     };
-    let Some((result, data)) = execute(&font, bytes, &request, input) else { return 0; };
+    let Some((result, data)) = execute(&realized, &request, input) else { return 0; };
     // The data keeps its heap buffer when it moves into the slot.
     let output = abi::QueryOutput { result, length: data.len() as u32, data: data.as_ptr() as u64, reserved: 0 };
     if !request.accepts(&output) { return 0; }

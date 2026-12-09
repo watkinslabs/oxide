@@ -12,8 +12,8 @@ fn default_profile_serializes_all_five_canonical_stock_fonts() {
         assert_eq!(integer(&bytes, offset + 4), stock.logical.width);
         assert_eq!(integer(&bytes, offset + 16), if i == 0 { 700 } else { 400 });
         assert_eq!(bytes[offset + 23], 1);
-        assert_eq!(bytes[offset + 27], stock.pitch_and_family);
-        for (j, unit) in stock.face.encode_utf16().enumerate() {
+        assert_eq!(bytes[offset + 27], stock.logical.face.pitch_and_family);
+        for (j, unit) in stock.logical.face.face_name().iter().copied().enumerate() {
             assert_eq!(u16::from_le_bytes(bytes[offset + 28 + j * 2..offset + 30 + j * 2].try_into().unwrap()), unit);
         }
     }

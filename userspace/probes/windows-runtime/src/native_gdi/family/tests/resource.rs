@@ -31,8 +31,11 @@ fn the_face_name_is_truncated_into_the_callers_buffer_and_terminated() {
 #[test]
 fn realization_identity_names_a_face_whose_file_can_be_read_back() {
     let _guard = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut cache_num = None;
     for capacity in [abi::REALIZATION_V0_BYTES, abi::REALIZATION_BYTES] {
         let (result, data) = run(&abi::QueryRequest { capacity, ..request(abi::QUERY_REALIZATION) }, &[]).unwrap();
+        // One realization reports one cache number however often it is asked.
+        assert_eq!(*cache_num.get_or_insert(dword(&data, 8)), dword(&data, 8));
         assert_eq!((result, data.len()), (1, capacity as usize));
         assert_eq!(dword(&data, 0), capacity);
         // Both bits report a realized, scalable face.
@@ -44,6 +47,11 @@ fn realization_identity_names_a_face_whose_file_can_be_read_back() {
             assert_eq!((short(&data, 20), short(&data, 22)), (0, 0));
         }
         let face = registry::face(instance).expect("the realization names a registered face");
+        let simulated = run(&abi::QueryRequest { capacity, weight: 700, italic: 1, ..request(abi::QUERY_REALIZATION) }, &[]).unwrap().1;
+        if capacity == abi::REALIZATION_BYTES {
+            // The test list holds bold and italic faces: nothing is synthesized.
+            assert_eq!(short(&simulated, 20), 0);
+        }
         let request = abi::QueryRequest { first: instance, capacity: 12, output: 0x10000, value: 4,
             ..deviceless(abi::QUERY_FONT_FILE_DATA) };
         let (ok, bytes) = run(&request, &[]).unwrap();
@@ -137,7 +145,8 @@ fn a_font_resource_is_added_once_per_call_and_removed_on_the_last_release() {
 fn a_memory_resource_is_installed_from_the_callers_own_bytes_and_removed_by_handle() {
     let _guard = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
     native::prepare_fonts().unwrap();
-    let bytes = std::fs::read(FONT).unwrap();
+    // A face of its own: one equal to a listed face is not listed again.
+    let bytes = crate::native_gdi::test_fonts::sfnt(&crate::native_gdi::test_fonts::Outline { family: "Memory Face", ..Default::default() });
     let add = abi::QueryRequest { value: bytes.as_ptr() as u64, capacity: bytes.len() as u32,
         aux: 0x30000, ..deviceless(abi::QUERY_ADD_MEM_FONT) };
     let before = registry::faces().len();

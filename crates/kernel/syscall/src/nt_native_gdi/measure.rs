@@ -14,6 +14,7 @@ pub struct MeasureRequest {
     // Justification state selected into the device context; applied per break
     // character to every cumulative position the measurement reports.
     pub break_extra: i32, pub break_rem: i32,
+    pub face: LogicalFace,
 }
 
 #[repr(C)]

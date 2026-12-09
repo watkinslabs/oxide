@@ -6,7 +6,7 @@ fn selected_object_query_uses_internal_type_and_retained_identity() {
     let dc = state.create_dc(2, 2).unwrap();
     assert_eq!(state.selected_object(dc, TYPE_FONT), Some(DEFAULT_DC_FONT_HANDLE));
     assert_eq!(state.selected_object(dc, TYPE_BRUSH), Some(state.stock_object(0).unwrap().handle));
-    let font = state.create_font(Font { height: -16, width: 0, weight: 400, italic: false }).unwrap();
+    let font = state.create_font(Font::sized(-16, 0, 400, false)).unwrap();
     state.select_font(dc, font).unwrap(); state.delete_object(font).unwrap();
     assert_eq!(state.selected_object(dc, TYPE_FONT), Some(font));
     assert_eq!(state.selected_object(dc, 6), None);
@@ -16,7 +16,7 @@ fn selected_object_query_uses_internal_type_and_retained_identity() {
     assert!(!state.contains_object(font));
 }
 
-fn font() -> Font { Font { height: -16, width: 0, weight: 400, italic: false } }
+fn font() -> Font { Font::sized(-16, 0, 400, false) }
 
 #[test]
 fn live_projection_contains_exact_stock_and_typed_dynamic_identities_once() {

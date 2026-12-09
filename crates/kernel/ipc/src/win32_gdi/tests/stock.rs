@@ -12,8 +12,8 @@ fn stock_font_logical_values_match_ansi_default_objects() {
         let object = owner.stock_object(index).unwrap();
         assert_eq!(object.handle, 0x008a_0000 | (32 + index));
         let StockDescription::Font(font) = object.description else { unreachable!() };
-        assert_eq!(font.logical, Font { height, width, weight, italic: false });
-        assert_eq!((font.face, font.charset, font.pitch_and_family), (face, charset, pitch));
+        let named = syscall::nt_native_gdi::LogicalFace::named(face, charset, pitch);
+        assert_eq!(font.logical, Font { height, width, weight, italic: false, face: named });
         assert_eq!(owner.stock_font(object.handle), Some(font.logical));
     }
     assert_eq!(DEFAULT_DC_FONT_HANDLE, 0x008a_002d);
@@ -65,7 +65,7 @@ fn stock_queries_do_not_consume_dynamic_slots_or_create_mutable_fonts() {
 fn default_dc_selects_system_font_and_stock_deletion_preserves_selection() {
     let mut owner = GdiManager::new();
     let dc = owner.create_dc(8, 8).unwrap();
-    assert_eq!(owner.text_state(dc).unwrap().font, Font { height: 16, width: 7, weight: 700, italic: false });
+    assert_eq!(owner.text_state(dc).unwrap().font, Font { face: syscall::nt_native_gdi::LogicalFace::named("System", 0, 0x22), ..Font::sized(16, 7, 700, false) });
     let ansi = stock_object(11).unwrap();
     assert_eq!(owner.select_font(dc, ansi.handle), Ok(DEFAULT_DC_FONT_HANDLE));
     assert_eq!(owner.delete_object(ansi.handle), Ok(()));

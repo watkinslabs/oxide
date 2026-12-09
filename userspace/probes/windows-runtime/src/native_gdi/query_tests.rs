@@ -1,14 +1,14 @@
 use syscall::nt_native_gdi as abi;
-use super::{native, query, resource};
+use super::{native, query};
 fn request(kind: u32) -> abi::QueryRequest {
     abi::QueryRequest { version: abi::VERSION, size: std::mem::size_of::<abi::QueryRequest>() as u32, dc: 1, kind, flags: 0,
         height: 16, width: 0, weight: 400, italic: 0, first: 0, count: 0, input: 0,
-        output: 0x10000, table: 0, offset: 0, capacity: 0, reserved: 0, aux: 0, value: 0, aux_bytes: 0, reserved2: 0 }
+        output: 0x10000, table: 0, offset: 0, capacity: 0, reserved: 0, aux: 0, value: 0, aux_bytes: 0, reserved2: 0, face: syscall::nt_native_gdi::LogicalFace::NONE }
 }
 fn run(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
     native::prepare_fonts().unwrap();
     let font = native::selected_font_with_width(request.height, request.width, request.weight, request.italic)?;
-    query::execute(&font, native::selected_bytes(request.weight, request.italic)?, request, input)
+    query::execute(&font, request, input)
 }
 fn word(bytes: &[u8], offset: usize) -> u32 { u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) }
 
@@ -19,14 +19,13 @@ fn charset_reads_real_os2_signature_all_selected_resources() {
         let (charset, signature) = run(&req, &[]).unwrap();
         assert_eq!(charset, 0); assert_eq!(signature.len(), 24);
         let bytes = native::selected_bytes(weight, italic).unwrap();
-        let os2 = native::font_height::table(bytes, b"OS/2").unwrap();
+        let os2 = native::font_height::table(&bytes, b"OS/2").unwrap();
         for (i, offset) in [42, 46, 50, 54, 78, 82].into_iter().enumerate() {
             assert_eq!(word(&signature, i * 4), u32::from_be_bytes(os2[offset..offset + 4].try_into().unwrap()));
         }
         assert_ne!(word(&signature, 0), 0); assert_ne!(word(&signature, 16) & 1, 0);
         assert_eq!(run(&abi::QueryRequest { output: 0, ..req }, &[]), Some((0, Vec::new())));
     }
-    assert!(resource::signature(&[0; 40]).is_none());
 }
 
 #[test]
@@ -94,7 +93,7 @@ fn outline_full_record_real_names_and_short_prefix() {
 
 #[test]
 fn query_wire_and_copyout_bounds_reject_untrusted_lengths_before_writes() {
-    assert_eq!(std::mem::size_of::<abi::QueryRequest>(), 104);
+    assert_eq!(std::mem::size_of::<abi::QueryRequest>(), 176, "104 bytes of request, then the 72-byte logical face");
     assert_eq!(std::mem::size_of::<abi::QueryOutput>(), 24);
     assert_eq!(std::mem::offset_of!(abi::QueryRequest, input), 48);
     let req = request(abi::QUERY_CHARSET);
@@ -169,4 +168,20 @@ fn the_face_cell_request_carries_no_caller_buffer() {
     assert!(base.accepts(&out), "an answer with no caller buffer is admitted for a kernel-consumed kind");
     assert!(!base.accepts(&abi::QueryOutput { length: abi::FACE_CELL_BYTES - 2, ..out }));
     assert!(!base.accepts(&abi::QueryOutput { result: 0, ..out }));
+}
+
+/// An OS/2 version 1 record ends before the capital and x heights: outline
+/// metrics still answer, with both heights zero.
+#[test]
+fn outline_metrics_answer_a_version_one_os2_record_with_zero_cap_and_x_heights() {
+    let mut bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
+    let font = windows_gdi::RasterFont::from_bytes(&bytes, 13.0).unwrap();
+    let whole = super::outline::metrics(&font, &bytes, 400, 0).unwrap();
+    assert_ne!((word(&whole, 112), word(&whole, 116)), (0, 0), "the full record reports both heights");
+    // Cut the OS/2 directory entry to the 86-byte version 1 length.
+    let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|at| &bytes[*at..*at + 4] == b"OS/2").unwrap();
+    bytes[entry + 12..entry + 16].copy_from_slice(&86u32.to_be_bytes());
+    let otm = super::outline::metrics(&font, &bytes, 400, 0).expect("a version 1 OS/2 record answers");
+    assert_eq!((word(&otm, 112), word(&otm, 116)), (0, 0));
 }

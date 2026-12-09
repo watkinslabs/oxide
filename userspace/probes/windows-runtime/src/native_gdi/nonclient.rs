@@ -29,13 +29,19 @@ fn min_width(bytes: &[u8]) -> Option<u32> {
     let caption_width = integer(bytes, 16)?;
     let caption_height = integer(bytes, 20)?;
     let frame = DLG_FRAME.checked_add(integer(bytes, 4)?.max(1))?;
-    let average = super::native::selected_font_with_width(integer(bytes, 24)?, integer(bytes, 28)?,
-        integer(bytes, 40)?, u32::from(bytes[44] != 0))
-        .and_then(|font| font.measure_utf16(&LETTERS.encode_utf16().collect::<Vec<_>>(), i32::MAX).ok())
+    let average = realize_profile_face(bytes, 24)
+        .and_then(|realized| realized.font.measure_utf16(&LETTERS.encode_utf16().collect::<Vec<_>>(), i32::MAX).ok())
         .map(|run| (run.width / 26 + 1) / 2).filter(|width| *width != 0).unwrap_or(UNMEASURED_CHAR);
     let value = caption_width.checked_mul(3)?.checked_add(caption_height)?.checked_add(average.checked_mul(4)?)?
         .checked_add(frame.checked_mul(2)?)?.checked_add(4)?;
     u32::try_from(value).ok().filter(|value| *value > 0)
+}
+
+/// The realization of the `LOGFONTW` a profile carries at `offset`. # C: O(1) after first use
+fn realize_profile_face(bytes: &[u8], offset: usize) -> Option<std::sync::Arc<super::select::Realized>> {
+    let face = abi::LogicalFace::from_logfont(bytes.get(offset..)?)?;
+    super::select::realize(integer(bytes, offset)?, integer(bytes, offset + 4)?, integer(bytes, offset + 16)?,
+        u32::from(bytes[offset + 20] != 0), &face)
 }
 
 pub(super) fn normalize(input: &[u16], size: u32) -> Option<Vec<u8>> {
@@ -46,9 +52,8 @@ pub(super) fn normalize(input: &[u16], size: u32) -> Option<Vec<u8>> {
         let value = integer(&bytes, offset)?.max(minimum); put(&mut bytes, offset, value);
     }
     for (offset, height_field, external) in [(24, 20, false), (124, 120, false), (224, 220, true)] {
-        let font = super::native::selected_font_with_width(integer(&bytes, offset)?, integer(&bytes, offset + 4)?,
-            integer(&bytes, offset + 16)?, u32::from(bytes[offset + 20] != 0))?;
-        let tm = font.text_metrics_w(integer(&bytes, offset + 16)?, u32::from(bytes[offset + 20] != 0)).ok()?;
+        let realized = realize_profile_face(&bytes, offset)?;
+        let tm = realized.font.text_metrics_w(integer(&bytes, offset + 16)?, u32::from(bytes[offset + 20] != 0)).ok()?;
         let height = 2i32.checked_add(integer(&tm, 0)?)?.checked_add(if external { integer(&tm, 16)? } else { 0 })?;
         let height = integer(&bytes, height_field)?.max(height);
         put(&mut bytes, height_field, height);
