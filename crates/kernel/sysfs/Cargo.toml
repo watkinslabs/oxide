@@ -22,6 +22,7 @@ namespace-identity = { path = "../namespace-identity" }
 drm   = { path = "../../drivers/drm" }
 input = { path = "../input" }
 backlight = { path = "../backlight" }
+rtc = { path = "../rtc" }
 power-supply = { path = "../power-supply" }
 thermal = { path = "../thermal" }
 cpufreq = { path = "../cpufreq" }

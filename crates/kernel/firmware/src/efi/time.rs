@@ -3,7 +3,7 @@
 //! The firmware clock is taken as UTC: `TimeZone` is ignored, and `Daylight`
 //! sets only `isdst`, never an adjustment.
 
-use super::uapi::{EfiTime, EFI_TIME_ADJUST_DAYLIGHT, EFI_TIME_IN_DAYLIGHT};
+use super::uapi::{EfiTime, EFI_TIME_ADJUST_DAYLIGHT, EFI_TIME_IN_DAYLIGHT, EFI_UNSPECIFIED_TIMEZONE};
 use timekeeper::rtc::{tm_to_time64, valid_tm, year_days, RtcTime};
 
 /// Both daylight bits: in daylight saving and adjusting for it.
@@ -43,4 +43,15 @@ pub fn convert_from_efi_time(eft: &EfiTime) -> Option<RtcTime> {
 pub fn efi_time_to_secs(eft: &EfiTime) -> Option<i64> {
     let tm = convert_from_efi_time(eft)?;
     valid_tm(&tm).then(|| tm_to_time64(&tm))
+}
+
+/// `rtc_time` → EFI_TIME for SetTime: zero nanoseconds, unspecified time
+/// zone, both daylight bits when `isdst` is nonzero. # C: O(1)
+pub fn convert_to_efi_time(tm: &RtcTime) -> EfiTime {
+    EfiTime {
+        year: (tm.year + timekeeper::rtc::tm::TM_YEAR_BASE) as u16, month: (tm.mon + 1) as u8,
+        day: tm.mday as u8, hour: tm.hour as u8, minute: tm.min as u8, second: tm.sec as u8,
+        nanosecond: 0, daylight: if tm.isdst != 0 { EFI_ISDST } else { 0 },
+        timezone: EFI_UNSPECIFIED_TIMEZONE, ..EfiTime::default()
+    }
 }

@@ -1,0 +1,23 @@
+[package]
+name = "rtc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+syscall    = { path = "../syscall" }
+sync       = { path = "../../shared/sync" }
+kstrtox    = { path = "../../shared/kstrtox" }
+timekeeper = { path = "../timekeeper" }
+vfs        = { path = "../vfs" }
+drv        = { path = "../../drivers/drv" }
+sched      = { path = "../sched" }
+timer      = { path = "../timer" }
+uaccess    = { path = "../uaccess" }
+klog       = { path = "../../shared/klog" }
+
+[lints]
+workspace = true

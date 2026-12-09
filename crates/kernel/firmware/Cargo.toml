@@ -13,6 +13,7 @@ fdt  = { path = "../../shared/fdt" }
 crc  = { path = "../../shared/crc" }
 klog = { path = "../../shared/klog" }
 sync = { path = "../../shared/sync" }
+syscall = { path = "../syscall" }
 pci  = { path = "../../drivers/pci" }
 ext4 = { path = "../ext4" }
 aml = { path = "../../../vendor/rust/aml-0.16.4" }

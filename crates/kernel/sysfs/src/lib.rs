@@ -26,6 +26,7 @@ use vfs::{default_file_ops, mk_mode, FileOps, FileType, Ino, Inode,
           InodeBuilder, InodeOps, InodeRef, KResult, VfsError};
 
 pub mod backlight;
+pub mod rtc;
 pub mod block;
 pub mod bus;
 pub mod char_class;
@@ -205,6 +206,7 @@ pub fn init() {
     power_supply::init();
     hwmon::init();
     backlight::init();
+    rtc::init();
     thermal::init();
     dmi::init();
     // Device tree, when the firmware provided one (arm64 DT boots).

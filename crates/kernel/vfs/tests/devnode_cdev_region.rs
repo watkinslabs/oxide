@@ -124,3 +124,15 @@ fn block_region_routes_by_minor_too() {
     assert!(lookup_blkdev(Devt::new(major, 8)).is_none(), "gap between block ranges → no driver");
     unregister_blkdev(major);
 }
+
+/// Dynamic char majors are handed out from 254 downward to 234, then from 511
+/// downward to 384 — the order `/proc/devices` reveals on a reference boot.
+#[test]
+fn dynamic_major_search_runs_high_to_low_then_extended() {
+    use vfs::devnode::find_dynamic_major;
+    assert_eq!(find_dynamic_major(|_| false), Some(254));
+    assert_eq!(find_dynamic_major(|m| m >= 250), Some(249));
+    assert_eq!(find_dynamic_major(|m| m <= 254), Some(511));
+    assert_eq!(find_dynamic_major(|m| m <= 254 || m >= 500), Some(499));
+    assert_eq!(find_dynamic_major(|_| true), None);
+}

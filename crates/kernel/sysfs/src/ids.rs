@@ -41,6 +41,12 @@ pub(crate) const BACKLIGHT_VIRT: u64 = 0x510C_0002;
 pub(crate) const BACKLIGHT_DIR: u64 = 0x510C_1000;
 pub(crate) const BACKLIGHT_ATTR: u64 = 0x510C_2000;
 pub(crate) const BACKLIGHT_LINK: u64 = 0x510C_3000;
+// RTC class (`/sys/class/rtc`, `/sys/devices/virtual/rtc`).
+pub(crate) const RTC_CLASS: u64 = 0x510E_0001;
+pub(crate) const RTC_VIRT: u64 = 0x510E_0002;
+pub(crate) const RTC_DIR: u64 = 0x510E_1000;
+pub(crate) const RTC_ATTR: u64 = 0x510E_2000;
+pub(crate) const RTC_LINK: u64 = 0x510E_3000;
 pub(crate) const THERMAL_CLASS: u64 = 0x510D_0001;
 pub(crate) const THERMAL_VIRT: u64 = 0x510D_0002;
 pub(crate) const THERMAL_DIR: u64 = 0x510D_1000;

@@ -42,6 +42,7 @@ network-namespace = { path = "../network-namespace" }
 namespace-identity = { path = "../namespace-identity" }
 user-namespace = { path = "../user-namespace" }
 sysfs = { path = "../sysfs" }
+rtc = { path = "../rtc" }
 firmware = { path = "../firmware" }
 fdt = { path = "../../shared/fdt" }
 cgroup = { path = "../cgroup" }

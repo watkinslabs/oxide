@@ -198,6 +198,30 @@ pub fn register_chrdev(major: u32, ops: Arc<dyn CharDevOps>) {
 pub fn register_chrdev_region(major: u32, baseminor: u32, count: u32, ops: Arc<dyn CharDevOps>) -> KResult<()> {
     region_insert(&mut CHRDEV.lock(), major, baseminor, count, ops)
 }
+/// Dynamic char-major search window, highest first: the classic range down
+/// to `CHRDEV_MAJOR_DYN_END`, then the extended range.
+pub const CHRDEV_MAJOR_DYN_START: u32 = 254;
+pub const CHRDEV_MAJOR_DYN_END: u32 = 234;
+pub const CHRDEV_MAJOR_DYN_EXT_START: u32 = 511;
+pub const CHRDEV_MAJOR_DYN_EXT_END: u32 = 384;
+
+/// `find_dynamic_major`: the highest classic-range major with no region,
+/// else the highest free extended-range major. # C: O(range · log N)
+pub fn find_dynamic_major(taken: impl Fn(u32) -> bool) -> Option<u32> {
+    (CHRDEV_MAJOR_DYN_END..=CHRDEV_MAJOR_DYN_START).rev()
+        .chain((CHRDEV_MAJOR_DYN_EXT_END..=CHRDEV_MAJOR_DYN_EXT_START).rev())
+        .find(|m| !taken(*m))
+}
+
+/// `alloc_chrdev_region(baseminor, count)` + `cdev_add`: claim `count` minors
+/// on a dynamically chosen major; `Ebusy` when the dynamic range is full.
+/// # C: O(range · log N)
+pub fn alloc_chrdev_region(baseminor: u32, count: u32, ops: Arc<dyn CharDevOps>) -> KResult<u32> {
+    let mut map = CHRDEV.lock();
+    let major = find_dynamic_major(|m| map.contains_key(&m)).ok_or(VfsError::Ebusy)?;
+    region_insert(&mut map, major, baseminor, count, ops)?;
+    Ok(major)
+}
 /// `lookup_chrdev(devt)` — the driver whose region covers this exact
 /// `(major,minor)`, if any (Linux `kobj_lookup` of `cdev_map`). # C: O(R)
 pub fn lookup_chrdev(devt: Devt) -> Option<Arc<dyn CharDevOps>> {

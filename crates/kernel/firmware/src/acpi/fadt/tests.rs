@@ -310,3 +310,17 @@ fn the_pm_timer_is_an_io_port_on_a_full_acpi_platform_only() {
     r.pm_timer = Gas { address: 0, ..io };
     assert_eq!(pm_timer_port_of(&r), None);
 }
+
+#[test]
+fn cmos_alarm_and_century_indexes_come_from_bytes_106_to_108() {
+    let mut t = blank(V2_LEN);
+    t[8] = 2;
+    t[106] = 0x0d; t[107] = 0x0e; t[108] = 0x32;
+    let r = parse_fadt(&t[..V2_LEN]).unwrap().rtc;
+    assert_eq!((r.day_alarm, r.month_alarm, r.century), (0x0d, 0x0e, 0x32));
+    assert_eq!(r.century_reg(), Some(0x32));
+    t[8] = 1;
+    assert_eq!(parse_fadt(&t[..V2_LEN]).unwrap().rtc.century_reg(), None, "century needs revision 2");
+    t[106] = 0x80;
+    assert_eq!(parse_fadt(&t[..V2_LEN]).unwrap().rtc.sanitized().day_alarm, 0, "past CMOS RAM: absent");
+}

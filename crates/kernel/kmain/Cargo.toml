@@ -47,6 +47,7 @@ kexec     = { path = "../kexec" }
 timer     = { path = "../timer" }
 timekeeper = { path = "../timekeeper" }
 sysfs     = { path = "../sysfs" }
+rtc       = { path = "../rtc" }
 syscalls  = { path = "../syscalls" }
 pci-boot  = { path = "../pci-boot" }
 devpts    = { path = "../devpts" }

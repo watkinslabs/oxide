@@ -12,6 +12,8 @@ use crate::acpi::log::{alog_dec, alog_hex, alog_raw};
 use crate::acpi::read::read_u32_le;
 use sync::{Devices, Spinlock};
 
+pub mod rtc;
+
 /// Generic Address Structure: the 12-byte descriptor ACPI uses wherever a
 /// register may live in port, MMIO or PCI-config space.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -58,6 +60,9 @@ const OFF_PM1A_EVT32: usize = 56;
 const OFF_PM1B_EVT32: usize = 60;
 const OFF_PM2_CNT32: usize = 72;
 const OFF_PM_TIMER32: usize = 76;
+const OFF_DAY_ALRM: usize = 106;
+const OFF_MON_ALRM: usize = 107;
+const OFF_CENTURY: usize = 108;
 const OFF_GPE0_BLK32: usize = 80;
 const OFF_GPE1_BLK32: usize = 84;
 const OFF_PM1_EVT_LEN: usize = 88;
@@ -124,6 +129,9 @@ pub struct Fadt {
     pub gpe1_base: u8,
     pub sleep_control: Gas,
     pub sleep_status: Gas,
+    /// CMOS RAM indexes of the RTC day/month alarm and century registers
+    /// (`DAY_ALRM`, `MON_ALRM`, `CENTURY`); 0 = absent.
+    pub rtc: rtc::RtcRegisters,
 }
 
 /// FADT-owned event registers consumed by the SCI/GPE owner.
@@ -284,6 +292,8 @@ pub fn parse_fadt(t: &[u8]) -> Option<Fadt> {
         gpe1_base: if t.len() > OFF_GPE1_BASE { t[OFF_GPE1_BASE] } else { 0 },
         sleep_control: gas_at(t, OFF_SLEEP_CONTROL),
         sleep_status: gas_at(t, OFF_SLEEP_STATUS),
+        rtc: rtc::RtcRegisters { revision: t[OFF_REVISION], day_alarm: t[OFF_DAY_ALRM],
+            month_alarm: t[OFF_MON_ALRM], century: t[OFF_CENTURY] },
     })
 }
 
@@ -467,6 +477,7 @@ pub unsafe fn decode_fadt(pa: u64, hhdm_offset: u64) {
     crate::acpi::psci::publish(f.arm_boot_flags);
     set_cstate_registers(cstate_registers(&f));
     set_event_registers(event_registers(&f));
+    rtc::publish(f.rtc);
     crate::acpi::sleep_types::set_sleep_registers(crate::acpi::sleep_types::sleep_registers(&f));
     // SAFETY: the FADT-derived FACS address names a firmware table retained
     // in firmware memory for this boot, under the same HHDM contract as FADT.

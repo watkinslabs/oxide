@@ -122,7 +122,6 @@ pub use syscall::{
     LINUX_CURRENT_TASK_OFFSET,
 };
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub use timer::read_rtc_unix_secs;
 pub use clocksource::tsc_khz;
 pub use timer::X86TimerOps;
 pub use tsd::{cr4_with_tsd, set_tsd, CR4_TSD};
