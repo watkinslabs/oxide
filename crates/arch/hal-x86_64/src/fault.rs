@@ -13,7 +13,7 @@ mod stubs;
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel", feature = "debug-watchdog"))]
 mod nmi_bt;
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel", feature = "debug-watchdog"))]
-use nmi_bt::nmi_backtrace;
+use nmi_bt::{nmi_backtrace, oops_trace};
 #[path = "fault_labels.rs"]
 mod labels;
 pub mod stack_info;
@@ -374,6 +374,7 @@ unsafe extern "C" fn oxide_fault_print_rust(regs: *mut PtRegs, cr2: u64) -> bool
                 klog::write_primary_raw(b" r14=");          klog::write_primary_hex_u64(g.r14);
                 klog::write_primary_raw(b" r15=");          klog::write_primary_hex_u64(g.r15);
                 klog::write_primary_raw(b"\n");
+                oops_trace(g);
                 // debug-heappoison: if any GPR points into a still-quarantined
                 // (freed+poisoned) block, this fault is a use-after-free. The
                 // block size names the victim type (ArcInner<File>/<Task>/dentry

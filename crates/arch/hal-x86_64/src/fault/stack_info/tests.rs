@@ -71,3 +71,16 @@ fn fixed_stacks_are_found_per_cpu() {
     assert_eq!(fixed_info(3, 0x9_4000), None);
     assert_eq!(fixed_info(2, 0x9_1000), None);
 }
+
+#[test]
+fn overflow_walk_starts_from_the_frame_pointer_below_the_guard() {
+    // Guard-page hit on B: rsp sits in 0x1_5000..0x1_6000, the frame chain
+    // still lies on B.
+    let mut m = Mem(HashMap::new());
+    m.frame(0x1_6040, 0x1_6100, 0xaaa);
+    m.frame(0x1_6100, 0, 0xbbb);
+    let (sp, fp) = (0x1_5fc0, 0x1_6040);
+    assert!(walk(&m, sp, fp).is_empty());
+    assert_eq!(walk(&m, walk_start(sp, fp, info_of), fp), [0xaaa, 0xbbb]);
+    assert_eq!(walk_start(0x1_6010, fp, info_of), 0x1_6010);
+}
