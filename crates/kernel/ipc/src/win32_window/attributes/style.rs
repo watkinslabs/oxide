@@ -67,6 +67,21 @@ pub const fn fix_ex_style(style: u32, ex_style: u32) -> u32 {
     } else { ex_style & !WS_EX_WINDOWEDGE }
 }
 
+/// Styles a new window's record holds, from the creation's `style` and its
+/// already fitted `ex_style` (`fix_ex_style`, which the CREATESTRUCT carries):
+/// WS_VISIBLE waits for the creation show; a window that is not a child clips
+/// its siblings, and one that is not a popup either has a caption; a top-level
+/// dialog or thick frame keeps its window edge. # C: O(1)
+pub const fn creation_record_styles(style: u32, ex_style: u32) -> (u32, u32) {
+    let mut style = style & !WS_VISIBLE;
+    if style & (WS_CHILD | WS_POPUP) != WS_CHILD {
+        style |= WS_CLIPSIBLINGS;
+        if style & WS_POPUP == 0 { style |= WS_CAPTION; }
+    }
+    let edge = style & (WS_DLGFRAME | WS_THICKFRAME) != 0 && style & (WS_CHILD | WS_POPUP) == 0;
+    (style, if edge { ex_style | WS_EX_WINDOWEDGE } else { ex_style })
+}
+
 /// GWL_STYLE value stored after WM_STYLECHANGING: a top-level window keeps
 /// WS_CLIPSIBLINGS and a minimized one keeps WS_MINIMIZE. # C: O(1)
 pub const fn style_long_value(requested: u32, current: u32, top_level: bool) -> u32 {

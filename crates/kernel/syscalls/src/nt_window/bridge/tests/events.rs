@@ -47,12 +47,12 @@ fn create_snapshot_copies_canonical_rect_parent_title_visibility() {
     state.set_text(id, &[b'X' as u16]).unwrap();
     assert_eq!(saved.title, "notes 🦀".as_bytes());
     assert!(saved.visible);
-    let payload = saved.create_payload(0x1234, 0x4567).unwrap();
+    let payload = saved.create_payload(false).unwrap();
     let decoded = event(Opcode::Create, id, payload);
     assert_eq!(wire::Rect::decode(&decoded.payload[..16]).unwrap(), wire::Rect { x: -10, y: 12, width: 100, height: 50 });
     assert_eq!(wire::u64_at(&decoded.payload, 16), Ok(parent.raw() as u64));
-    assert_eq!(wire::u32_at(&decoded.payload, 24), Ok(0x1234));
-    assert_eq!(wire::u32_at(&decoded.payload, 28), Ok(0x4567));
+    assert_eq!(wire::u32_at(&decoded.payload, 24), Ok(saved.style));
+    assert_eq!(wire::u32_at(&decoded.payload, 28), Ok(saved.ex_style));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn owned_popup_snapshot_retains_transient_owner_without_child_parentage() {
     state.set_popup_owner(popup, Some(owner)).unwrap();
     assert_eq!(state.get(popup).unwrap().parent, None);
     let saved = snapshot(&state, popup.raw() as u64).unwrap();
-    let payload = saved.create_payload(0x8000_0000, 0).unwrap();
+    let payload = saved.create_payload(false).unwrap();
     assert_eq!(wire::u64_at(&payload, 16), Ok(owner.raw() as u64));
     assert_eq!(wire::u32_at(&payload, 24), Ok(0x8000_0000));
 }
@@ -227,12 +227,13 @@ fn notepad_visible_statusbar_child_keeps_zero_geometry_and_main_parent() {
     assert_eq!(edit_snapshot.parent, main.raw() as u64);
     assert_eq!((edit_snapshot.rect.width, edit_snapshot.rect.height), (200, 100));
     let statusbar = state.create(17, Some(main), 0).unwrap();
+    state.set_window_styles(statusbar, WS_CHILD, 0).unwrap();
     state.show(17, statusbar, true).unwrap();
     let initial = snapshot(&state, statusbar.raw() as u64).unwrap();
     assert!(initial.visible);
     assert_eq!(initial.rect, wire::Rect { x: 0, y: 0, width: 0, height: 0 });
     assert_eq!(initial.parent, main.raw() as u64);
-    let create = event(Opcode::Create, statusbar, initial.create_payload(WS_VISIBLE | WS_CHILD, 0).unwrap());
+    let create = event(Opcode::Create, statusbar, initial.create_payload(true).unwrap());
     assert_eq!(wire::Rect::decode_window(&create.payload[..16]).unwrap(), initial.rect);
     assert_eq!(wire::u64_at(&create.payload, 16), Ok(main.raw() as u64));
     assert_eq!(wire::u32_at(&create.payload, 24), Ok(WS_VISIBLE | WS_CHILD));
@@ -325,14 +326,29 @@ fn bridge_key_queues_only_the_key_and_canonical_control_state() {
 fn creation_snapshot_publishes_canonical_styles_before_backend_readiness() {
     let (mut state, main) = state();
     let child = state.create(17, Some(main), 43).unwrap();
-    let value = create_snapshot(&mut state, child.raw() as u64, 0x5000_0000, 0x200).unwrap();
+    // The creation's record styles (`creation_record_styles`) are the record's;
+    // publication reads them and never rewrites them.
+    let (style, ex_style) = ipc::win32_window::creation_record_styles(0x5000_0000, 0x200);
+    state.set_window_styles(child, style, ex_style).unwrap();
+    let value = snapshot(&state, child.raw() as u64).unwrap();
     assert!(!value.ready);
     // The requested WS_VISIBLE waits for the creation show: until then the
     // window is hidden, and the style bit is what says so.
     assert!(!value.visible);
     assert_eq!(state.window_styles(child), Some((0x4000_0000, 0x200)));
-    assert_eq!((state.get(child).unwrap().style, state.get(child).unwrap().ex_style), (0x4000_0000, 0x200));
     assert_eq!((value.rect.width, value.rect.height), (0, 0));
+    // The display still learns the creation asked to be shown.
+    let payload = value.create_payload(true).unwrap();
+    assert_eq!(wire::u32_at(&payload, 24), Ok(0x5000_0000));
+    assert_eq!(wire::u32_at(&payload, 28), Ok(0x200));
+    // An overlapped window reaches the display with its caption, so it is a
+    // managed window from creation.
+    let top = state.create(17, None, 43).unwrap();
+    let (style, ex_style) = ipc::win32_window::creation_record_styles(0, ipc::win32_window::fix_ex_style(0, 0));
+    state.set_window_styles(top, style, ex_style).unwrap();
+    let payload = snapshot(&state, top.raw() as u64).unwrap().create_payload(false).unwrap();
+    let (style, ex_style) = (wire::u32_at(&payload, 24).unwrap(), wire::u32_at(&payload, 28).unwrap());
+    assert!(syscall::nt_compositor::managed::at_creation(style, ex_style));
 }
 
 #[test]

@@ -134,3 +134,21 @@ fn a_style_commit_answers_the_old_value_and_refits_the_edge() {
     assert_eq!(windows.get(id).unwrap().ex_style, WS_EX_TOOLWINDOW);
     assert_eq!(windows.get(id).unwrap().style, 0);
 }
+
+#[test]
+fn a_created_window_record_takes_the_creation_style_corrections() {
+    // Overlapped: siblings clipped, caption added, and the caption's dialog
+    // frame brings the window edge; the CREATESTRUCT exstyle stays as fitted.
+    assert_eq!(creation_record_styles(0, fix_ex_style(0, 0)), (WS_CLIPSIBLINGS | WS_CAPTION, WS_EX_WINDOWEDGE));
+    assert_eq!(creation_record_styles(WS_VISIBLE, fix_ex_style(WS_VISIBLE, WS_EX_TOOLWINDOW)),
+        (WS_CLIPSIBLINGS | WS_CAPTION, WS_EX_TOOLWINDOW | WS_EX_WINDOWEDGE));
+    // Popup: clipped, no caption, no edge without a frame.
+    assert_eq!(creation_record_styles(WS_POPUP, fix_ex_style(WS_POPUP, 0)), (WS_POPUP | WS_CLIPSIBLINGS, 0));
+    // A thick-framed popup's edge comes from the fitted exstyle only.
+    assert_eq!(creation_record_styles(WS_POPUP | WS_THICKFRAME, fix_ex_style(WS_POPUP | WS_THICKFRAME, 0)),
+        (WS_POPUP | WS_THICKFRAME | WS_CLIPSIBLINGS, WS_EX_WINDOWEDGE));
+    // Child: untouched apart from visibility; a stale edge was already fitted away.
+    assert_eq!(creation_record_styles(WS_CHILD | WS_VISIBLE, fix_ex_style(WS_CHILD, WS_EX_WINDOWEDGE)), (WS_CHILD, 0));
+    // WS_CHILD | WS_POPUP is a popup.
+    assert_eq!(creation_record_styles(WS_CHILD | WS_POPUP, 0), (WS_CHILD | WS_POPUP | WS_CLIPSIBLINGS, 0));
+}

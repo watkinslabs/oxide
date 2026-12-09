@@ -2,6 +2,7 @@
 //! Signature verified against Fedora-prepared Wine 10.20 include/ntuser.h;
 //! DWORD/INT padding and NULL HWND failures are independent of NTSTATUS.
 #![allow(dead_code)]
+extern crate alloc;
 
 use std::cell::RefCell;
 #[path = "../geometry.rs"] mod geometry;
@@ -345,7 +346,8 @@ fn atom_and_full_width_parent_reach_the_canonical_owner() {
     assert_eq!(create_window(args), 42);
     STATE.with(|s| { let s = s.borrow();
         assert_eq!(s.class, Some((21, 0)));
-        assert_eq!(s.metadata, Some((42, args.a4 as u32, 0, u64::MAX)));
+        // WS_OVERLAPPEDWINDOW: the fitted exstyle carries the window edge.
+        assert_eq!(s.metadata, Some((42, args.a4 as u32, 0x100, u64::MAX)));
         assert_eq!(s.creation.unwrap().parent, u64::MAX);
         assert_eq!(s.creation_ansi, Some(false));
     });
@@ -433,3 +435,25 @@ fn successful_creation_writes_no_console_text_without_the_trace_feature() {
 #[path = "create_geometry.rs"] mod create_geometry;
 #[path = "create_metadata_hosted.rs"] mod create_metadata_hosted;
 #[path = "create_last_error.rs"] mod create_last_error;
+
+/// The CREATESTRUCT and the window record take the creation's fitted extended
+/// style: a dialog or thick frame without a static edge gains the window
+/// edge, any other frame loses it.
+#[test]
+fn creation_fits_the_window_edge_before_the_record_and_createstruct() {
+    const WS_EX_WINDOWEDGE: u32 = 0x100;
+    const WS_EX_STATICEDGE: u32 = 0x2_0000;
+    for (style, ex, parent, fitted) in [
+        (0x00cf_0000u64, 0u64, 0u64, WS_EX_WINDOWEDGE),              // WS_OVERLAPPEDWINDOW
+        (0x00cf_0000, WS_EX_STATICEDGE as u64, 0, WS_EX_STATICEDGE), // static edge suppresses it
+        (0x5000_0000, WS_EX_WINDOWEDGE as u64, 7, 0),                // frameless child drops it
+    ] {
+        let mut args = input(); args.a4 = style; args.a0 = ex;
+        STATE.with(|s| s.borrow_mut().stack[9] = parent);
+        assert_eq!(create_window(args), 42, "style {style:#x}");
+        STATE.with(|s| { let s = s.borrow();
+            assert_eq!(s.metadata.map(|m| m.2), Some(fitted), "record exstyle for {style:#x}/{ex:#x}");
+            assert_eq!(s.creation.map(|c| c.ex_style), Some(fitted), "CREATESTRUCT exstyle for {style:#x}/{ex:#x}");
+        });
+    }
+}
