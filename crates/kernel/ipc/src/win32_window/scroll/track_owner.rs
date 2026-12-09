@@ -51,6 +51,7 @@ impl WindowManager {
     /// Run one tracking event against the window's current bar. # C: O(N_windows)
     pub fn scroll_track_event(&mut self, window: WindowId, bar: i32, event: ScrollEvent, pt: (i32, i32), cx: i32, cy: i32, dpi: u32)
         -> Result<Vec<ScrollEffect>, ScrollError> {
+        if bar != SB_CTL { self.allocate_standard_scroll(window)?; }
         let (geometry, state) = self.scroll_bar_geometry(window, bar, cx, cy, dpi)?;
         let style = self.get(window).ok_or(ScrollError::InvalidWindow)?.style;
         let painted = bar != SB_CTL && state.painted;

@@ -17,12 +17,11 @@ fn style_bit(bar: i32) -> Option<u32> {
 }
 
 impl OwnedWindow {
-    /// Keep non-client scrollbar visibility in lockstep with the owning HWND
-    /// style. The style is the authority for whether a standard scrollbar
-    /// exists; SCROLLINFO transitions update it through set_scrollbar_style.
-    pub(crate) fn sync_scrollbar_visibility(&mut self, style: u32) {
-        self.scroll[0].visible = style & WS_HSCROLL != 0;
-        self.scroll[1].visible = style & WS_VSCROLL != 0;
+    /// Whether the HWND style shows this standard bar. The style is the only
+    /// authority; `ScrollState::visible` is filled from it on every read and
+    /// before every SetScrollInfo, never kept beside it. # C: O(1)
+    fn styled(&self, bar: i32) -> bool {
+        style_bit(bar).is_some_and(|bit| self.record.style & bit != 0)
     }
 
     pub fn get_scroll_info(&self, bar: i32, info: &mut ScrollInfo) -> Result<bool, ScrollError> {
@@ -30,14 +29,18 @@ impl OwnedWindow {
         self.scroll[index].fill(info)
     }
 
+    /// The returned action's show/hide is the style change the caller then
+    /// applies through `set_scrollbar_style`. # C: O(1)
     pub fn set_scroll_info(&mut self, bar: i32, info: ScrollInfo, redraw: bool) -> Result<ScrollOutcome, ScrollError> {
         let Some(index) = index(bar) else { return Err(ScrollError::InvalidBar); };
+        self.scroll_allocated = true;
+        self.scroll[index].visible = self.styled(bar);
         self.scroll[index].apply_for_bar(bar, info, redraw)
     }
 
     pub fn scroll_state(&self, bar: i32) -> Result<ScrollState, ScrollError> {
         let Some(index) = index(bar) else { return Err(ScrollError::InvalidBar); };
-        Ok(self.scroll[index])
+        Ok(ScrollState { visible: self.styled(bar), ..self.scroll[index] })
     }
 }
 
@@ -47,6 +50,23 @@ impl WindowManager {
         let (style, ex_style) = self.window_styles(window).ok_or(WindowError::NoSuchWindow)?;
         let next = if visible { style | bit } else { style & !bit };
         self.set_window_styles(window, next, ex_style).map(|(previous, _)| previous)
+    }
+
+    /// Allocate both standard bars' state at its defaults if absent: the
+    /// first set, enable, draw, track or bar-info query does. # C: O(N_windows)
+    pub fn allocate_standard_scroll(&mut self, window: WindowId) -> Result<(), ScrollError> {
+        let Some((_, owned)) = self.windows.iter_mut().find(|(candidate, _)| *candidate == window) else {
+            return Err(ScrollError::InvalidWindow);
+        };
+        owned.scroll_allocated = true;
+        Ok(())
+    }
+
+    /// The state a draw of a standard bar paints; drawing allocates it, as
+    /// the first set, enable, track or bar-info query does. # C: O(N_windows)
+    pub fn draw_scroll_state(&mut self, window: WindowId, bar: i32) -> Result<ScrollState, ScrollError> {
+        if bar != SB_CTL { self.allocate_standard_scroll(window)?; }
+        self.owned_scroll_state(window, bar)
     }
 
     pub fn owned_scroll_state(&self, window: WindowId, bar: i32) -> Result<ScrollState, ScrollError> {
@@ -68,11 +88,10 @@ impl WindowManager {
         let Some((_, owned)) = self.windows.iter().find(|(candidate, _)| *candidate == window) else {
             return Err(ScrollError::InvalidWindow);
         };
-        // Standard scrollbar state is addressable only while its HWND style
-        // advertises that bar. This preserves the Win32 failure boundary for
-        // a window with no WS_HSCROLL/WS_VSCROLL bar.
-        let Some(bit) = style_bit(bar) else { return Err(ScrollError::InvalidBar); };
-        if owned.record.style & bit == 0 { return Ok(false); }
+        // A window's standard bars answer once their state exists, whatever
+        // the style says: a hidden bar keeps its range. Before the first
+        // set, enable, draw, track or bar-info query there is nothing to read.
+        if !owned.scroll_allocated { return Ok(false); }
         owned.get_scroll_info(bar, info)
     }
 
@@ -124,7 +143,9 @@ impl WindowManager {
     /// clip; a scrollbar control has no such record. # C: O(N_windows)
     pub fn set_standard_scroll_painted(&mut self, window: WindowId, bar: i32, painted: bool) {
         let Some(index) = index(bar) else { return; };
-        if let Some((_, owned)) = self.windows.iter_mut().find(|(candidate, _)| *candidate == window) { owned.scroll[index].painted = painted; }
+        if let Some((_, owned)) = self.windows.iter_mut().find(|(candidate, _)| *candidate == window) {
+            owned.scroll[index].painted = painted;
+        }
     }
 
     /// A `WM_NCPAINT` about to be sent leaves each styled bar not yet painted.
@@ -145,6 +166,7 @@ impl WindowManager {
             return Err(ScrollError::InvalidWindow);
         };
         let changed = owned.scroll[index].flags != flags;
+        owned.scroll_allocated = true;
         owned.scroll[index].flags = flags;
         Ok(changed)
     }

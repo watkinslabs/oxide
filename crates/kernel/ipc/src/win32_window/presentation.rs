@@ -13,7 +13,6 @@ impl WindowManager {
         let previous = (record.style, record.ex_style);
         record.style = style;
         record.ex_style = ex_style;
-        owned.sync_scrollbar_visibility(style);
         Ok(previous)
     }
 

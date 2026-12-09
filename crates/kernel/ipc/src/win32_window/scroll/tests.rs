@@ -60,12 +60,54 @@ fn owner_helpers_keep_scroll_state_with_the_window_lifetime() {
 }
 
 #[test]
-fn get_standard_scroll_info_rejects_a_missing_style_bar() {
+fn get_standard_scroll_info_fails_until_the_state_exists_whatever_the_style() {
     let mut manager = WindowManager::new();
     let window = manager.create(7, None, 0).unwrap();
     let mut info = INFO;
     assert!(!manager.get_owned_scroll_info(window, SB_VERT, &mut info).unwrap());
     manager.set_window_styles(window, 0x0020_0000, 0).unwrap();
+    assert!(!manager.get_owned_scroll_info(window, SB_VERT, &mut info).unwrap());
+    manager.allocate_standard_scroll(window).unwrap();
+    assert!(manager.get_owned_scroll_info(window, SB_VERT, &mut info).unwrap());
+}
+
+#[test]
+fn first_allocation_reports_the_default_range_on_both_bars() {
+    let mut manager = WindowManager::new();
+    let window = manager.create(7, None, 0).unwrap();
+    // EnableScrollBar allocates, as the first SetScrollInfo, draw or track does.
+    manager.set_scroll_flags(window, SB_VERT, ESB_ENABLE_BOTH).unwrap();
+    for bar in [SB_HORZ, SB_VERT] {
+        let mut get = ScrollInfo { cb_size: 28, mask: SIF_ALL, min: -1, max: -1, page: 7, pos: 7, track_pos: 7 };
+        assert!(manager.get_owned_scroll_info(window, bar, &mut get).unwrap());
+        assert_eq!((get.min, get.max, get.page, get.pos), (0, 100, 0, 0));
+    }
+}
+
+#[test]
+fn hidden_standard_bar_keeps_a_readable_range() {
+    let mut manager = WindowManager::new();
+    let window = manager.create(7, None, 0).unwrap();
+    manager.set_window_styles(window, 0x0020_0000, 0).unwrap();
+    let set = ScrollInfo { cb_size: 28, mask: SIF_RANGE | SIF_PAGE, min: 0, max: 336, page: 60, pos: 0, track_pos: 0 };
+    manager.set_owned_scroll_info(window, SB_VERT, set, false).unwrap();
+    manager.set_scrollbar_style(window, SB_VERT, false).unwrap();
+    let mut get = ScrollInfo { cb_size: 28, mask: SIF_RANGE | SIF_PAGE, min: 0, max: 0, page: 0, pos: 0, track_pos: 0 };
+    assert!(manager.get_owned_scroll_info(window, SB_VERT, &mut get).unwrap());
+    assert_eq!((get.min, get.max, get.page), (0, 336, 60));
+}
+
+#[test]
+fn drawing_a_standard_bar_allocates_its_state() {
+    let mut manager = WindowManager::new();
+    let window = manager.create(7, None, 0).unwrap();
+    manager.set_window_styles(window, 0x0020_0000, 0).unwrap();
+    manager.clear_standard_scroll_painted(window);
+    let mut info = INFO;
+    assert!(!manager.get_owned_scroll_info(window, SB_VERT, &mut info).unwrap());
+    manager.set_standard_scroll_painted(window, SB_VERT, true);
+    assert!(!manager.get_owned_scroll_info(window, SB_VERT, &mut info).unwrap(), "the clip record is not the draw");
+    assert_eq!(manager.draw_scroll_state(window, SB_VERT).unwrap().max, STANDARD_DEFAULT_MAX);
     assert!(manager.get_owned_scroll_info(window, SB_VERT, &mut info).unwrap());
 }
 
@@ -101,4 +143,22 @@ fn style_initializes_query_visibility_and_set_scroll_info_hides_it() {
     manager.set_scrollbar_style(window, SB_VERT, false).unwrap();
     assert!(!manager.owned_scroll_state(window, SB_VERT).unwrap().visible);
     assert_eq!(manager.window_styles(window).unwrap().0 & 0x0020_0000, 0);
+}
+
+#[test]
+fn bar_visibility_follows_every_style_writer() {
+    let mut manager = WindowManager::new();
+    let window = manager.create(7, None, 0).unwrap();
+    manager.set_window_styles(window, 0x0020_0000, 0).unwrap();
+    assert!(manager.owned_scroll_state(window, SB_VERT).unwrap().visible);
+    // SetWindowLong(GWL_STYLE) without WS_VSCROLL: ShowScrollBar must then see a hidden bar.
+    manager.commit_style_long(window, false, 0).unwrap();
+    assert!(!manager.owned_scroll_state(window, SB_VERT).unwrap().visible);
+    manager.set_style_bits(window, 0x0020_0000, 0).unwrap();
+    assert!(manager.owned_scroll_state(window, SB_VERT).unwrap().visible);
+    // A SetScrollInfo decision starts from the style too: a bar hidden by
+    // SetWindowLong is shown again by a scrollable range.
+    manager.commit_style_long(window, false, 0).unwrap();
+    let set = ScrollInfo { cb_size: 28, mask: SIF_RANGE | SIF_PAGE, min: 0, max: 294, page: 60, pos: 0, track_pos: 0 };
+    assert!(manager.set_owned_scroll_info(window, SB_VERT, set, false).unwrap().action.show);
 }

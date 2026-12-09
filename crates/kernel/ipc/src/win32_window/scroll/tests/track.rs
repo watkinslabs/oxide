@@ -224,3 +224,17 @@ fn leave_tracking_arms_once_per_window_and_kind() {
     assert!(leave_needs_arm(client, id, true));
     assert!(!leave_needs_arm(MouseTracking { flags: TME_LEAVE | TME_NONCLIENT, ..client }, id, true));
 }
+
+#[test]
+fn tracking_a_standard_bar_allocates_its_state() {
+    let mut w = WindowManager::new();
+    let id = w.create(TID, None, 0).unwrap();
+    w.set_window_styles(id, WS_VSCROLL, 0).unwrap();
+    w.set_rect(id, WindowRect { left: 0, top: 0, right: 200, bottom: 150 }).unwrap();
+    w.set_client_rect(id, WindowRect { left: 0, top: 0, right: 183, bottom: 150 }).unwrap();
+    let mut query = ScrollInfo { mask: SIF_ALL, ..info_query() };
+    assert!(!w.get_owned_scroll_info(id, SB_VERT, &mut query).unwrap());
+    let _ = event(&mut w, id, SB_VERT, ScrollEvent::NcMouseMove, (190, 50));
+    assert!(w.get_owned_scroll_info(id, SB_VERT, &mut query).unwrap());
+    assert_eq!((query.min, query.max), (0, 100));
+}
