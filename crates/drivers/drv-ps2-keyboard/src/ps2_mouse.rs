@@ -22,6 +22,8 @@ pub(crate) enum PacketMode {
     Bare,
     Wheel,
     Explorer,
+    /// 3-byte frames only announce queued backdoor packets (`vmmouse`).
+    VmMouse,
 }
 
 /// evdev `id.vendor` of every generic-protocol PS/2 mouse.
@@ -31,7 +33,7 @@ pub(crate) const AUX_PHYS: &[u8] = b"isa0060/serio1/input0";
 
 impl PacketMode {
     pub(crate) const fn packet_len(self) -> u8 {
-        match self { Self::Bare => 3, Self::Wheel | Self::Explorer => 4 }
+        match self { Self::Bare | Self::VmMouse => 3, Self::Wheel | Self::Explorer => 4 }
     }
 
     /// evdev name: `<protocol> <vendor> <model>`. # C: O(1)
@@ -40,12 +42,13 @@ impl PacketMode {
             Self::Bare => b"PS/2 Generic Mouse",
             Self::Wheel => b"ImPS/2 Generic Wheel Mouse",
             Self::Explorer => b"ImExPS/2 Generic Explorer Mouse",
+            Self::VmMouse => crate::vmmouse::NAME,
         }
     }
 
     /// evdev `id.product`: the protocol's number in the PS/2 mouse protocol table. # C: O(1)
     pub(crate) const fn product(self) -> u16 {
-        match self { Self::Bare => 1, Self::Wheel => 5, Self::Explorer => 6 }
+        match self { Self::Bare => 1, Self::Wheel => 5, Self::Explorer => 6, Self::VmMouse => crate::vmmouse::PRODUCT }
     }
 }
 
@@ -94,7 +97,7 @@ pub(crate) fn decode(bytes: [u8; 4], mode: PacketMode) -> Packet {
         extra: None,
     };
     match mode {
-        PacketMode::Bare => {}
+        PacketMode::Bare | PacketMode::VmMouse => {}
         PacketMode::Wheel => packet.wheel = -i16::from(bytes[3] as i8),
         PacketMode::Explorer => match bytes[3] & EXPLORER_KIND_MASK {
             EXPLORER_VERTICAL => packet.wheel = -sign_extend_6(bytes[3]),
@@ -198,5 +201,7 @@ mod tests {
         assert_eq!(PacketMode::Wheel.name(), b"ImPS/2 Generic Wheel Mouse");
         assert_eq!(PacketMode::Explorer.name(), b"ImExPS/2 Generic Explorer Mouse");
         assert_eq!([PacketMode::Bare.product(), PacketMode::Wheel.product(), PacketMode::Explorer.product()], [1, 5, 6]);
+        assert_eq!(PacketMode::VmMouse.name(), b"VirtualPS/2 VMware VMMouse");
+        assert_eq!((PacketMode::VmMouse.product(), PacketMode::VmMouse.packet_len()), (19, 3));
     }
 }

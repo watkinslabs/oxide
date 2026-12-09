@@ -19,6 +19,8 @@
 //! * `atkbd` — AT keyboard connect command sequence over a `Ps2Dev`; host-testable.
 //! * `xlate` — i8042 set-2 → set-1 translation table (hardware contract).
 //! * `scancode` — pure byte-stream → keycode decoder; host-testable.
+//! * `ps2_mouse` — PS/2 mouse packet framing/decode and protocol identity.
+//! * `vmmouse` — VMware/QEMU backdoor absolute-pointer protocol; host-testable.
 //! * `noop` — off-target shell (aarch64, host test builds): every entry point
 //!   an empty fn so the workspace member always builds.
 //! * `imp` — the real device, x86_64 kernel target only.
@@ -46,6 +48,8 @@ mod xlate;
 mod scancode;
 #[cfg(target_arch = "x86_64")]
 mod ps2_mouse;
+#[cfg(target_arch = "x86_64")]
+mod vmmouse;
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
 #[path = "noop.rs"]

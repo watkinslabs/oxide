@@ -54,6 +54,8 @@ mod tsd;
 mod tss;
 mod uaccess;
 pub mod vmm;
+// VMware backdoor port hypercall (vmmouse transport).
+pub mod vmware;
 
 pub use context::{ContextX86_64, ForkRegs};
 pub use nt_callback::publish_entry_stack;

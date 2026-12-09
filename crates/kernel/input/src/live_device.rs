@@ -43,6 +43,13 @@ impl DeviceHandle {
     /// Withdraw this generation without affecting a replacement.
     /// # C: O(N_devices + packet)
     pub fn remove(&self) -> Option<u32> { crate::registry::remove_handle(self) }
+    /// Whether key `code` is currently held in this installation's EV_KEY state.
+    /// # C: O(contention)
+    pub fn key_down(&self, code: u16) -> bool {
+        let state = self.state();
+        let byte = state.state_bits(crate::uapi::EV_KEY).and_then(|bits| bits.get(usize::from(code) / 8)).copied();
+        byte.is_some_and(|byte| byte & (1u8 << (code % 8)) != 0)
+    }
     /// Submit to this installation even if its minor has since been reused.
     /// # C: O(packet + clients)
     pub fn report(&self, ev_type: u16, code: u16, value: i32) -> bool {
