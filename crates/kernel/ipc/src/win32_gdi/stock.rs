@@ -20,9 +20,7 @@ const VARIABLE_SWISS: u8 = 0x22;
 const WHITE: u32 = 0x00ff_ffff;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StockFont {
-    pub logical: Font, pub face: &'static str, pub charset: u8, pub pitch_and_family: u8,
-}
+pub struct StockFont { pub logical: Font }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StockStyle { Solid, Null }
@@ -40,7 +38,8 @@ pub enum StockDescription { Font(StockFont), Brush(StockBrush), Pen(StockPen), P
 pub struct StockObject { pub index: u32, pub handle: u32, pub description: StockDescription }
 
 fn font(height: i32, width: i32, weight: i32, face: &'static str, charset: u8, pitch: u8) -> StockDescription {
-    StockDescription::Font(StockFont { logical: Font { height, width, weight, italic: false }, face, charset, pitch_and_family: pitch })
+    StockDescription::Font(StockFont { logical: Font { height, width, weight, italic: false,
+        face: syscall::nt_native_gdi::LogicalFace::named(face, charset, pitch) } })
 }
 
 /// Describe one supported public stock index without materializing mutable objects. # C: O(1)

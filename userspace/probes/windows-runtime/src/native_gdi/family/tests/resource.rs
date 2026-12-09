@@ -137,7 +137,8 @@ fn a_font_resource_is_added_once_per_call_and_removed_on_the_last_release() {
 fn a_memory_resource_is_installed_from_the_callers_own_bytes_and_removed_by_handle() {
     let _guard = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
     native::prepare_fonts().unwrap();
-    let bytes = std::fs::read(FONT).unwrap();
+    // A face of its own: one equal to a listed face is not listed again.
+    let bytes = crate::native_gdi::test_fonts::sfnt(&crate::native_gdi::test_fonts::Outline { family: "Memory Face", ..Default::default() });
     let add = abi::QueryRequest { value: bytes.as_ptr() as u64, capacity: bytes.len() as u32,
         aux: 0x30000, ..deviceless(abi::QUERY_ADD_MEM_FONT) };
     let before = registry::faces().len();

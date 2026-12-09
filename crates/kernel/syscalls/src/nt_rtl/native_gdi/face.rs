@@ -13,7 +13,8 @@ pub(crate) fn realize_face(font: ipc::win32_gdi::Font) -> Option<ipc::win32_gdi:
     let request = abi::QueryRequest { version: abi::VERSION, size: core::mem::size_of::<abi::QueryRequest>() as u32,
         dc: 0, kind: abi::QUERY_FACE_CELLS, flags: 0, height: font.height, width: font.width,
         weight: font.weight, italic: font.italic as u32, first: 0, count: 0, input: 0, output: 0,
-        table: 0, offset: 0, capacity: abi::FACE_CELL_BYTES, reserved: 0, aux: 0, value: 0, aux_bytes: 0, reserved2: 0 };
+        table: 0, offset: 0, capacity: abi::FACE_CELL_BYTES, reserved: 0, aux: 0, value: 0, aux_bytes: 0, reserved2: 0,
+        face: font.face };
     super::query::begin_query_checked(request)?;
     ipc::win32_gdi::realized_face(font)
 }
@@ -38,7 +39,7 @@ pub(crate) fn dialog_char_size() -> Option<(i32, i32)> {
 /// # C: O(N_cells)
 pub(crate) fn publish(request: &abi::QueryRequest, bytes: &[u8]) -> bool {
     let font = ipc::win32_gdi::Font { height: request.height, width: request.width,
-        weight: request.weight, italic: request.italic != 0 };
+        weight: request.weight, italic: request.italic != 0, face: request.face };
     let Some(cells) = ipc::win32_gdi::cells_from_answer(bytes) else { return false; };
     ipc::win32_gdi::publish_realized_face(font, cells);
     true

@@ -1,16 +1,12 @@
-//! Canonical LOGFONTW storage, derived metrics and selected-object lifetime; 31fk§1.
+//! Canonical LOGFONTW storage, derived logical font and selected-object lifetime; 31fk§1, 31ge§12.
 use super::{Font, GdiError, GdiManager, ObjectQuery, TYPE_FONT, DEFAULT_DC_FONT_HANDLE};
 use super::stock::StockDescription;
 
-pub const LOGFONTW_BYTES: usize = 92;
+pub const LOGFONTW_BYTES: usize = syscall::nt_native_gdi::LOGFONTW_RECORD_BYTES;
 const HEIGHT: usize = 0;
 const WIDTH: usize = 4;
 const WEIGHT: usize = 16;
 const ITALIC: usize = 20;
-const CHARSET: usize = 23;
-const PITCH: usize = 27;
-const FACE: usize = 28;
-const FACE_UNITS: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FontRecord { bytes: [u8; LOGFONTW_BYTES], deleted: bool }
@@ -31,13 +27,15 @@ impl FontRecord {
         bytes[WIDTH..WIDTH + 4].copy_from_slice(&font.width.to_le_bytes());
         bytes[WEIGHT..WEIGHT + 4].copy_from_slice(&font.weight.to_le_bytes());
         bytes[ITALIC] = u8::from(font.italic);
+        font.face.write_logfont(&mut bytes).ok_or(GdiError::InvalidDimensions)?;
         Self::from_bytes(bytes)
     }
 
     /// Measurement values are derived, never a second retained font description. # C: O(1)
     pub fn metrics(&self) -> Font {
         let integer = |offset: usize| i32::from_le_bytes([self.bytes[offset], self.bytes[offset + 1], self.bytes[offset + 2], self.bytes[offset + 3]]);
-        Font { height: integer(HEIGHT), width: integer(WIDTH), weight: integer(WEIGHT), italic: self.bytes[ITALIC] != 0 }
+        let face = syscall::nt_native_gdi::LogicalFace::from_logfont(&self.bytes).unwrap_or_default();
+        Font { height: integer(HEIGHT), width: integer(WIDTH), weight: integer(WEIGHT), italic: self.bytes[ITALIC] != 0, face }
     }
 
     /// Copy the unmodified logical bytes for object queries. # C: O(1)
@@ -70,14 +68,7 @@ impl GdiManager {
     pub fn font_record(&self, handle: u32) -> Result<FontRecord, GdiError> {
         if let Some(description) = self.stock_description(handle) {
             let StockDescription::Font(stock) = description else { return Err(GdiError::NoSuchObject); };
-            let mut record = FontRecord::from_font(stock.logical)?;
-            record.bytes[CHARSET] = stock.charset;
-            record.bytes[PITCH] = stock.pitch_and_family;
-            for (index, unit) in stock.face.encode_utf16().take(FACE_UNITS - 1).enumerate() {
-                let offset = FACE + index * 2;
-                record.bytes[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
-            }
-            return Ok(record);
+            return FontRecord::from_font(stock.logical);
         }
         self.fonts.iter().find(|(id, _)| *id == handle).map(|(_, font)| *font).ok_or(GdiError::NoSuchObject)
     }

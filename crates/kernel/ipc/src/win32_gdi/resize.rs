@@ -46,7 +46,7 @@ mod tests {
         let dc = gdi.acquire_window_dc(7, 2, 2).unwrap();
         gdi.fill_rect(dc, Rect { left: 0, top: 0, right: 2, bottom: 2 }, 0x123456).unwrap();
         gdi.set_text_attribute(dc, TextAttribute::Foreground, 0xabcdef).unwrap();
-        let font = gdi.create_font(Font { height: 17, width: 0, weight: 400, italic: false }).unwrap();
+        let font = gdi.create_font(Font::sized(17, 0, 400, false)).unwrap();
         gdi.select_font(dc, font).unwrap();
         let old = gdi.text_state(dc).unwrap();
         assert_eq!(gdi.acquire_window_dc(7, 3, 1), Ok(dc));

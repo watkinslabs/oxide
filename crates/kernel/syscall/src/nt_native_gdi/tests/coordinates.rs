@@ -4,7 +4,7 @@ fn request() -> TextRequest {
         dc: 1, x: -10, y: 20, flags: OPAQUE | CLIPPED, count: 1, text: 1, advances: 8,
         rect: [-10, 20, 30, 50], height: 16, width: 0, weight: 400, italic: 0,
         foreground: 0, background: 0xffffff, has_rect: 1, reserved: 0,
-        background_mode: 2, alignment: 0, current_x: -17, current_y: 29, break_extra: 2, break_rem: 1 }
+        background_mode: 2, alignment: 0, current_x: -17, current_y: 29, break_extra: 2, break_rem: 1, face: crate::nt_native_gdi::LogicalFace::NONE }
 }
 #[test]
 fn device_translation_preserves_lengths_advances_and_logical_position() {

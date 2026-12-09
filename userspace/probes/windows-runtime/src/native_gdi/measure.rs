@@ -45,10 +45,11 @@ pub(super) unsafe fn callback(pointer: *const abi::MeasureRequest) -> u64 {
     // SAFETY: caller selected the kernel-copied measurement header by its fixed ABI size.
     let request = unsafe { pointer.read_unaligned() };
     if !request.valid() { trace(&request,"request",None); return 0; }
-    let Some(font) = super::native::selected_font_with_width(request.height, request.width, request.weight, request.italic) else { trace(&request,"font",None); return 0; };
+    let Some(realized) = super::select::realize(request.height, request.width, request.weight, request.italic, &request.face) else { trace(&request,"font",None); return 0; };
+    let font = &realized.font;
     // SAFETY: kernel rewrites text to its aligned complete bounded UTF-16 stack copy, including empty text.
     let text = unsafe { std::slice::from_raw_parts(request.text as *const u16, request.count as usize) };
-    let Ok(mut measured) = measure(&font, &request, text) else { trace(&request,"measure",None); return 0; };
+    let Ok(mut measured) = measure(font, &request, text) else { trace(&request,"measure",None); return 0; };
     // The advances keep their heap buffer when the measurement moves into the slot.
     measured.output.cumulative = measured.cumulative.as_ptr() as u64;
     trace(&request,"answer",Some(&measured.output));

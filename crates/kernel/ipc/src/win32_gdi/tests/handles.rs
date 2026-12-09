@@ -5,7 +5,7 @@ use crate::win32_gdi::Font;
 fn object_types_are_encoded_in_the_canonical_handle() {
     let mut state = GdiManager::new();
     let dc = state.create_dc(2, 2).unwrap();
-    let font = state.create_font(Font { height: 16, width: 0, weight: 400, italic: false }).unwrap();
+    let font = state.create_font(Font::sized(16, 0, 400, false)).unwrap();
     assert_eq!(dc, super::TYPE_MEMDC | FIRST_DYNAMIC_SLOT);
     assert_eq!(font, TYPE_FONT | (FIRST_DYNAMIC_SLOT + 1));
     assert_eq!(dc & 0x1f0000, TYPE_DC);
@@ -23,7 +23,7 @@ fn handle_exhaustion_never_wraps_into_stock_or_existing_slots() {
     let dc = state.create_dc(1, 1).unwrap();
     assert_eq!(dc & SLOT_MASK, SLOT_LIMIT - 1);
     assert_eq!(state.create_dc(1, 1), Err(GdiError::HandleLimit));
-    assert_eq!(state.create_font(Font { height: 16, width: 0, weight: 400, italic: false }), Err(GdiError::HandleLimit));
+    assert_eq!(state.create_font(Font::sized(16, 0, 400, false)), Err(GdiError::HandleLimit));
     assert_eq!(state.pixels(dc).unwrap(), &[0]);
 }
 

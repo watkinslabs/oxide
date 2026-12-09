@@ -4,9 +4,9 @@
 //! realize owns face name and realization identity; resource owns font
 //! resources, font files and the font directory record.
 use syscall::nt_native_gdi as abi;
-use windows_gdi::RasterFont;
+use super::select::Realized;
 
-mod charset;
+pub(super) mod charset;
 mod enumerate;
 mod widths;
 mod ranges;
@@ -17,7 +17,8 @@ mod resource;
 
 /// Answer one font-family query from the registered font faces.
 /// # C: bounded by the query's own record count
-pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
+pub(super) fn execute(realized: &Realized, request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
+    let (font, bytes) = (&realized.font, &realized.face.bytes[..]);
     match request.kind {
         abi::QUERY_ENUM_FONTS => enumerate::execute(request, input),
         abi::QUERY_CHAR_WIDTH => widths::char_width(font, request, input),
@@ -25,8 +26,8 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
         abi::QUERY_KERNING_PAIRS => widths::kerning(font, bytes, request),
         abi::QUERY_UNICODE_RANGES => ranges::execute(font, request),
         abi::QUERY_GLYPH_OUTLINE => glyph::execute(font, bytes, request, input),
-        abi::QUERY_TEXT_FACE => realize::text_face(bytes, request),
-        abi::QUERY_REALIZATION => realize::realization(request),
+        abi::QUERY_TEXT_FACE => realize::text_face(&realized.name, request),
+        abi::QUERY_REALIZATION => realize::realization(realized, request),
         _ => resource::execute(request, input),
     }
 }

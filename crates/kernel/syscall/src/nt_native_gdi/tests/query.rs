@@ -5,7 +5,7 @@ const HEAD: usize = core::mem::size_of::<QueryRequest>();
 fn metric_request(index: u32) -> QueryRequest {
     QueryRequest { version: VERSION, size: HEAD as u32, dc: 0, kind: QUERY_SYSTEM_METRIC, flags: 0, height: 0, width: 0, weight: 0, italic: 0,
         first: index, count: NONCLIENT_BYTES / 2, input: 0, output: 0, table: 0, offset: 0, capacity: 0, reserved: 0, aux: 0, value: 0,
-        aux_bytes: 0, reserved2: 0 }
+        aux_bytes: 0, reserved2: 0, face: crate::nt_native_gdi::LogicalFace::NONE }
 }
 
 /// A kernel-built request carries its input in the payload, not at a caller

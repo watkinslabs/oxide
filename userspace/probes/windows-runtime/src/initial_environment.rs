@@ -19,6 +19,8 @@ pub use block::Block;
 pub use registry::{add_registry, Key, RegistrySource, RegistryValue, REG_EXPAND_SZ, REG_SZ};
 #[cfg(target_arch = "x86_64")]
 pub use nt::{publish, PublishError};
+#[cfg(all(target_arch = "x86_64", not(test)))]
+pub(crate) use nt::token_user_sid;
 
 #[cfg(test)]
 #[path = "initial_environment/tests.rs"]

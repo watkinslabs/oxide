@@ -227,7 +227,7 @@ fn create_font(pointer: syscall::UserPtr<NtGdiFont>) -> u64 {
     let mut bytes = [0u8; core::mem::size_of::<NtGdiFont>()];
     if uaccess::copy_from_user(&mut bytes, pointer.as_u64()).is_err() { return STATUS_INVALID_PARAMETER; }
     let field = |index: usize| i32::from_le_bytes(bytes[index..index + 4].try_into().unwrap());
-    match lifecycle::create_font_for_current(ipc::win32_gdi::Font { height: field(0), width: field(4), weight: field(8), italic: field(12) != 0 }) {
+    match lifecycle::create_font_for_current(ipc::win32_gdi::Font::sized(field(0), field(4), field(8), field(12) != 0)) {
         Ok(handle) => handle as u64, Err(_) => STATUS_INVALID_PARAMETER,
     }
 }

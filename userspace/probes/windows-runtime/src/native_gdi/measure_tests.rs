@@ -2,9 +2,9 @@ use syscall::nt_native_gdi as abi;
 use super::{measure::measure, native};
 
 fn request(count: usize) -> abi::MeasureRequest {
-    abi::MeasureRequest { version: 1, size: std::mem::size_of::<abi::MeasureRequest>() as u32, dc: 1, kind: abi::MEASURE_EXTENT, count: count as u32,
+    abi::MeasureRequest { version: abi::VERSION, size: std::mem::size_of::<abi::MeasureRequest>() as u32, dc: 1, kind: abi::MEASURE_EXTENT, count: count as u32,
         height: 16, width: 0, weight: 400, italic: 0, max_extent: -1, flags: 0,
-        text: 0x1000, metrics: 0, extent: 0x2000, fit: 0x3000, cumulative: 0x4000, break_extra: 0, break_rem: 0 }
+        text: 0x1000, metrics: 0, extent: 0x2000, fit: 0x3000, cumulative: 0x4000, break_extra: 0, break_rem: 0, face: syscall::nt_native_gdi::LogicalFace::NONE }
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn utf16_fit_and_copyout_prefix_are_bounded_and_validated() {
 
 #[test]
 fn measurement_empty_text_and_malformed_requests_fail_before_outputs() {
-    assert_eq!(std::mem::size_of::<abi::MeasureRequest>(), 96);
+    assert_eq!(std::mem::size_of::<abi::MeasureRequest>(), 168, "96 bytes of request, then the 70-byte logical face, padded");
     assert_eq!(std::mem::size_of::<abi::MeasureOutput>(), 88);
     let valid = request(0);
     for bad in [abi::MeasureRequest { count: abi::MAX_UNITS + 1, ..valid },
@@ -104,7 +104,8 @@ fn logical_cell_em_and_default_heights_select_distinct_real_font_sizes() {
     let em_size = em.measure_utf16(&text, -1).unwrap();
     assert!(cell_size.width < em_size.width);
     assert!(cell_size.height < em_size.height);
-    assert!(std::sync::Arc::ptr_eq(&default, &cell));
+    // A zero height realizes the default cell height: the same face at the same size.
+    assert_eq!(default.text_metrics_w(400, 0).unwrap(), cell.text_metrics_w(400, 0).unwrap());
     for height in [0, 16, -16] {
         assert!(abi::MeasureRequest { height, ..request(text.len()) }.valid());
     }

@@ -4,7 +4,7 @@ use ipc::win32_gdi::{Font, GdiManager};
 use syscall::nt_native_gdi as abi;
 
 fn decode(ordinal: u64, args: &[u64]) -> abi::QueryRequest { raw::decode(ordinal, args).unwrap().unwrap() }
-fn snapshot() -> Font { Font { height: -19, width: 7, weight: 700, italic: true } }
+fn snapshot() -> Font { Font::sized(-19, 7, 700, true) }
 
 #[test]
 fn exact_ordinals_signatures_and_short_calls_stay_claimed() {
@@ -116,4 +116,17 @@ fn invalid_bounds_never_snapshot_or_enter_and_owner_failure_keeps_api_domain() {
             assert_eq!(raw::route(ordinal, &args, |_| Some(snapshot()), |_| result), Some(result));
         }
     }
+}
+
+/// The face a realization is selected by travels with the size fields: the
+/// backend reads the canonical logical font's face name, charset and pitch.
+#[test]
+fn the_selected_logical_face_reaches_the_backend_request() {
+    let face = abi::LogicalFace::named("System", 1, 0x22);
+    let named = Font { face, ..snapshot() };
+    let mut seen = None;
+    raw::route(raw::GET_TEXT_CHARSET, &[9, 0, 0], |_| Some(named), |request| { seen = Some(request); 0 });
+    let request = seen.expect("the charset query enters the backend");
+    assert_eq!(request.face, face);
+    assert_eq!((request.height, request.weight), (-19, 700));
 }

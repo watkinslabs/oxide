@@ -1,0 +1,72 @@
+//! Realization (`31ge§12`): one logical font selected to one listed face
+//! and realized at its size, kept for every later request naming the same
+//! logical font. Every text, measurement and query callback realizes
+//! through here; no other face table exists.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use syscall::nt_native_gdi::LogicalFace;
+use windows_gdi::{BitmapScale, CodePage, Identity, RasterFont};
+use super::matching::{self, Want};
+use super::registry::{self, Face};
+
+/// `OUT_TT_ONLY_PRECIS`: the request admits outline faces only.
+const OUT_TT_ONLY_PRECIS: u8 = 7;
+/// `lfWeight` above which a face without a bold style is emboldened.
+const BOLD_THRESHOLD: i32 = 550;
+/// `CP_SYMBOL`: a symbol face is indexed by the character's low byte.
+const CP_SYMBOL: u32 = 42;
+/// A logical width this many times the cell height or more is ignored.
+const MAX_WIDTH_RATIO: i32 = 100;
+
+/// One realization: the face, the name it reports, the charset it realizes with.
+pub(super) struct Realized { pub font: RasterFont, pub face: Face, pub name: Vec<u16>, pub charset: u8 }
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct Key { face: LogicalFace, height: i32, width: i32, weight: i32, italic: u32 }
+
+static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Realized>>>> = OnceLock::new();
+
+/// The realization of one logical font. `None` when no face can be
+/// selected or the face does not realize at the size. # C: O(faces log faces) on first use
+pub(super) fn realize(height: i32, width: i32, weight: i32, italic: u32, face: &LogicalFace) -> Option<Arc<Realized>> {
+    if height.checked_abs()? > syscall::nt_native_gdi::MAX_HEIGHT || width.checked_abs()? > syscall::nt_native_gdi::MAX_WIDTH
+        || italic > 1 || !(0..=1000).contains(&weight) { return None; }
+    let key = Key { face: *face, height, width, weight, italic };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = cache.lock().ok()?.get(&key) { return Some(Arc::clone(found)); }
+    let want = Want { face: *face, height, weight, italic: italic != 0, can_use_bitmap: face.out_precision != OUT_TT_ONLY_PRECIS };
+    let choice = matching::select(&registry::list(), &want, super::codepage::ansi())?;
+    let realized = Arc::new(build(choice, &key)?);
+    cache.lock().ok()?.insert(key, Arc::clone(&realized));
+    Some(realized)
+}
+
+fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
+    let face = choice.face;
+    let (underline, strike_out) = (key.face.underline != 0, key.face.strike_out != 0);
+    let font = match &face.meta.bitmap {
+        None => {
+            let size = super::native::font_height::pixel_size(&face.bytes, key.height)?;
+            let identity = Identity { charset: choice.charset, pitch_and_family: face.meta.pitch_and_family, underline, strike_out };
+            RasterFont::from_bytes(&face.bytes, size).ok()?.with_logical_width(key.width).ok()?.with_identity(identity)
+        }
+        Some(bitmap) => {
+            let header = &bitmap.header;
+            let scale_y = matching::bitmap_scale(key.height, face.meta.size.height, face.meta.size.internal_leading);
+            let average = if key.height != 0 { key.width.abs() } else { 0 };
+            let cell = i32::from(header.pixel_height).max(1);
+            let scale_x = if average != 0 && (average + cell - 1) / cell <= MAX_WIDTH_RATIO && header.avg_width != 0 {
+                f64::from(average) / f64::from(header.avg_width) } else { f64::from(scale_y) };
+            let fake_bold = key.weight > BOLD_THRESHOLD && !face.meta.bold() && face.meta.weight < BOLD_THRESHOLD;
+            let codepage = if choice.codepage == CP_SYMBOL { Arc::new(CodePage::identity(CP_SYMBOL)) } else { super::codepage::table(choice.codepage)? };
+            let identity = Identity { charset: header.charset, pitch_and_family: header.pitch_and_family, underline, strike_out };
+            RasterFont::from_bitmap(Arc::clone(bitmap), BitmapScale { scale_y, scale_x, fake_bold }, codepage).with_identity(identity)
+        }
+    };
+    Some(Realized { font, face, name: choice.name, charset: choice.charset })
+}
+
+impl std::ops::Deref for Realized {
+    type Target = RasterFont;
+    fn deref(&self) -> &RasterFont { &self.font }
+}

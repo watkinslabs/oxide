@@ -6,12 +6,12 @@ fn request() -> abi::TextRequest {
     abi::TextRequest { version: abi::VERSION, size: std::mem::size_of::<abi::TextRequest>() as u32, dc: 1, x: 4, y: 3, flags: 0, count: 0,
         text: 1, advances: 0, rect: [0, 0, 200, 60], height: 16,
         width: 0, weight: 400, italic: 0, foreground: 0, background: 0xffffff, has_rect: 1, reserved: 0,
-        background_mode: abi::BACKGROUND_OPAQUE, alignment: 0, current_x: 0, current_y: 0, break_extra: 0, break_rem: 0 }
+        background_mode: abi::BACKGROUND_OPAQUE, alignment: 0, current_x: 0, current_y: 0, break_extra: 0, break_rem: 0, face: syscall::nt_native_gdi::LogicalFace::NONE }
 }
 
 #[test]
 fn callback_abi_bounds_precede_any_pointer_dereference() {
-    assert_eq!(std::mem::size_of::<abi::TextRequest>(), 120);
+    assert_eq!(std::mem::size_of::<abi::TextRequest>(), 192, "120 bytes of request, then the 70-byte logical face, padded");
     assert_eq!(std::mem::offset_of!(abi::TextRequest, text), 32);
     assert_eq!(std::mem::offset_of!(abi::TextRequest, advances), 40);
     assert_eq!(std::mem::offset_of!(abi::TextRequest, rect), 48);

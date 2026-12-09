@@ -1,6 +1,6 @@
 use crate::win32_gdi::*;
 
-fn logical() -> Font { Font { height: -20, width: 0, weight: 700, italic: true } }
+fn logical() -> Font { Font::sized(-20, 0, 700, true) }
 fn assert_live(owner: &GdiManager, handle: u32) {
     assert!(owner.contains_object(handle));
     assert_eq!(owner.live_handles().iter().filter(|id| **id == handle).count(), 1);
@@ -106,7 +106,7 @@ fn all_logfont_bytes_and_derived_metrics_survive_pending_deletion() {
     assert_live(&owner, font);
     let retained = owner.font_record(font).unwrap();
     assert_eq!(retained.bytes(), bytes);
-    assert_eq!(retained.metrics(), logical());
+    assert_eq!(retained.metrics(), Font { face: syscall::nt_native_gdi::LogicalFace::from_logfont(&bytes).unwrap(), ..logical() });
     assert_eq!(owner.text_state(dc).unwrap().font, retained.metrics());
     owner.delete_object(dc).unwrap();
     assert_gone(&owner, font);
@@ -119,7 +119,7 @@ fn stock_font_query_is_immutable_and_wrong_object_types_fail() {
     let dc = owner.create_dc(2, 2).unwrap();
     let brush = owner.create_solid_brush(0).unwrap();
     let record = owner.font_record(DEFAULT_DC_FONT_HANDLE).unwrap();
-    assert_eq!(record.metrics(), Font { height: 16, width: 7, weight: 700, italic: false });
+    assert_eq!(record.metrics(), Font { face: syscall::nt_native_gdi::LogicalFace::named("System", 0, 0x22), ..Font::sized(16, 7, 700, false) });
     assert_eq!(record.bytes().len(), 92);
     owner.delete_object(DEFAULT_DC_FONT_HANDLE).unwrap();
     assert_eq!(owner.font_record(DEFAULT_DC_FONT_HANDLE).unwrap(), record);

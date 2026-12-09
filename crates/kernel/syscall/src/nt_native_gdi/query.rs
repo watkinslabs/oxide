@@ -26,6 +26,7 @@ pub struct QueryRequest {
     pub first: u32, pub count: u32, pub input: u64, pub output: u64,
     pub table: u32, pub offset: u32, pub capacity: u32, pub reserved: u32,
     pub aux: u64, pub value: u64, pub aux_bytes: u32, pub reserved2: u32,
+    pub face: super::LogicalFace,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -79,7 +80,8 @@ impl QueryRequest {
         match self.kind {
             QUERY_SYSTEM_METRIC => out.result > 0 && out.result <= i32::MAX as u32 && out.length == 0,
             QUERY_NONCLIENT => out.result == 1 && out.length == self.capacity,
-            QUERY_CHARSET => out.result == 0 && out.length == if self.output == 0 { 0 } else { 24 },
+            // The realized charset, one byte wide.
+            QUERY_CHARSET => out.result <= u32::from(u8::MAX) && out.length == if self.output == 0 { 0 } else { 24 },
             QUERY_DATA => out.result <= MAX_QUERY_BYTES && out.length == if self.output == 0 || self.capacity == 0 { 0 } else { out.result }
                 && out.length <= self.capacity,
             QUERY_GLYPHS => out.result == self.count && out.length == self.count * 2,

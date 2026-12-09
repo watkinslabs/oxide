@@ -1,44 +1,41 @@
-//! Installed and caller-added font faces: the one source the font family
-//! enumerates, realizes and reports files from.
-use std::sync::{Mutex, OnceLock};
+//! The process's font list: built once, on first use, the way the
+//! reference's font owner builds it at initialization, then grown and
+//! shrunk by font resources. The one source the font family enumerates,
+//! selects, realizes and reports files from.
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use super::face_bytes::FaceBytes;
+use super::font_list::FontList;
 use super::native::font_height::{table, word};
+pub(super) use super::font_list::Face;
 
-/// Windows epoch offset of the Unix epoch, in 100-nanosecond units.
-const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
-const HUNDRED_NANOS_PER_SECOND: u64 = 10_000_000;
-/// Face records are addressed by a realization handle that is never reused.
-const FIRST_HANDLE: u32 = 1;
+static LIST: OnceLock<Mutex<FontList>> = OnceLock::new();
+/// The resolution the code-page defaults are chosen for.
+const SCREEN_DPI: u32 = 96;
 
-#[derive(Clone)]
-pub(super) struct Face {
-    pub handle: u32,
-    pub bytes: std::sync::Arc<Vec<u8>>,
-    pub path: Vec<u16>,
-    pub writetime: u64,
-    pub weight: i32,
-    pub italic: bool,
-    /// Outstanding font-resource additions; a face reaching zero is removed.
-    pub refs: u32,
-    /// Non-zero for a face installed from caller memory rather than a file.
-    pub memory: u32,
+/// The list, built on first use. # C: O(1) after the first call, O(font files) on it
+pub(super) fn list() -> MutexGuard<'static, FontList> {
+    let list = LIST.get_or_init(|| Mutex::new(build()));
+    list.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-impl Face {
-    /// Family, full and style names as stored by the face itself. # C: O(name table)
-    pub fn names(&self) -> Option<[Vec<u16>; 3]> {
-        Some([self.name(1)?, self.name(4)?, self.name(2)?])
-    }
-    pub fn name(&self, id: u16) -> Option<Vec<u16>> { face_name(&self.bytes, id) }
+#[cfg(all(target_arch = "x86_64", not(test)))]
+fn build() -> FontList {
+    let (ansi, oem) = super::codepage::process_codepages();
+    super::font_init::build(&mut super::nt_fonts::NtFontRegistry, &super::font_init::Folders::installed(), ansi, oem, SCREEN_DPI)
 }
 
-#[derive(Default)]
-pub(super) struct Registry { faces: Vec<Face>, next_handle: u32, realizations: u32 }
-
-static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
-
-fn registry() -> &'static Mutex<Registry> {
-    REGISTRY.get_or_init(|| Mutex::new(Registry { faces: Vec::new(), next_handle: FIRST_HANDLE, realizations: 0 }))
+/// Hosted builds and architectures without the registry door list the
+/// installed system faces against an empty registry.
+#[cfg(any(not(target_arch = "x86_64"), test))]
+fn build() -> FontList {
+    let folders = super::font_init::Folders { windows: Default::default(), data: Default::default(), system: test_dirs() };
+    super::font_init::build(&mut super::font_init::MemoryRegistry::default(), &folders, 1252, 437, SCREEN_DPI)
 }
+
+#[cfg(test)]
+fn test_dirs() -> Vec<std::path::PathBuf> { vec![std::path::PathBuf::from("/usr/share/fonts/liberation-mono-fonts")] }
+#[cfg(all(not(test), not(target_arch = "x86_64")))]
+fn test_dirs() -> Vec<std::path::PathBuf> { super::font_init::Folders::installed().system }
 
 /// Read a UTF-16 name-table string, preferring the English entry. # C: O(name table)
 pub(super) fn face_name(bytes: &[u8], id: u16) -> Option<Vec<u16>> {
@@ -54,74 +51,40 @@ pub(super) fn face_name(bytes: &[u8], id: u16) -> Option<Vec<u16>> {
     Some(data.chunks_exact(2).map(|unit| u16::from_be_bytes([unit[0], unit[1]])).collect())
 }
 
-fn utf16(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
+/// Add a font resource file; the faces added, 0 when it holds none. A file
+/// already listed takes another reference. # C: O(faces * file faces)
+pub(super) fn install_file(path: &std::path::Path) -> u32 { super::font_init::add_file(&mut list(), path, true) }
 
-fn modified(path: &std::path::Path) -> u64 {
-    let Ok(time) = std::fs::metadata(path).and_then(|meta| meta.modified()) else { return FILETIME_UNIX_EPOCH; };
-    let seconds = time.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    FILETIME_UNIX_EPOCH + seconds.saturating_mul(HUNDRED_NANOS_PER_SECOND)
+/// Add faces from caller memory under a fresh token; the token and the
+/// faces added. # C: O(faces * file faces)
+pub(super) fn install_memory(bytes: Vec<u8>) -> Option<(u32, u32)> {
+    let metas = super::face_meta::parse(&bytes, true);
+    if metas.is_empty() { return None; }
+    let mut list = list();
+    let token = list.next_realization();
+    let added = list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &[], 0, token);
+    Some((token, added))
 }
 
-/// Register one face; an already-present file only takes another reference.
-/// # C: O(faces)
-pub(super) fn install(bytes: Vec<u8>, path: &str, weight: i32, italic: bool, memory: u32) -> Option<u32> {
-    let path16 = utf16(path);
-    let mut registry = registry().lock().ok()?;
-    if memory == 0 {
-        if let Some(face) = registry.faces.iter_mut().find(|face| face.path == path16 && face.memory == 0) {
-            face.refs = face.refs.saturating_add(1);
-            return Some(face.handle);
-        }
-    }
-    let handle = registry.next_handle;
-    registry.next_handle = handle.checked_add(1)?;
-    registry.faces.push(Face { handle, bytes: std::sync::Arc::new(bytes), path: path16,
-        writetime: modified(std::path::Path::new(path)), weight, italic, refs: 1, memory });
-    Some(handle)
-}
+/// Drop one reference to a file's faces; the last reference removes them. # C: O(faces)
+pub(super) fn uninstall_path(path: &str) -> bool { list().remove_path(&path.encode_utf16().collect::<Vec<u16>>()) }
 
-/// Drop one reference to a file-backed face; the last reference removes it. # C: O(faces)
-pub(super) fn uninstall_path(path: &str) -> bool {
-    let path16 = utf16(path);
-    let Ok(mut registry) = registry().lock() else { return false; };
-    let Some(index) = registry.faces.iter().position(|face| face.path == path16 && face.memory == 0) else { return false; };
-    registry.faces[index].refs -= 1;
-    if registry.faces[index].refs == 0 { registry.faces.remove(index); }
-    true
-}
+/// Drop a memory installation by its token. # C: O(faces)
+pub(super) fn uninstall_memory(token: u32) -> bool { list().remove_memory(token) }
 
-/// Drop a memory face by the handle its installation returned. # C: O(faces)
-pub(super) fn uninstall_memory(handle: u32) -> bool {
-    let Ok(mut registry) = registry().lock() else { return false; };
-    if let Some(index) = registry.faces.iter().position(|face| face.memory == handle && handle != 0) {
-        registry.faces.remove(index);
-    }
-    true
-}
+/// Every listed face in list order. # C: O(faces log faces)
+pub(super) fn faces() -> Vec<Face> { list().faces() }
 
-/// Every registered face, in installation order. # C: O(faces)
-pub(super) fn faces() -> Vec<Face> {
-    registry().lock().map(|registry| registry.faces.clone()).unwrap_or_default()
-}
-
-/// The registered face for one realization handle. # C: O(faces)
-pub(super) fn face(handle: u32) -> Option<Face> {
-    registry().lock().ok()?.faces.iter().find(|face| face.handle == handle).cloned()
-}
-
-/// The face a weight and slant realize onto in this installed set. # C: O(faces)
-pub(super) fn realized(weight: i32, italic: u32) -> Option<Face> {
-    let bold = weight >= 600;
-    let italic = italic != 0;
-    let registry = registry().lock().ok()?;
-    registry.faces.iter().find(|face| face.memory == 0 && (face.weight >= 600) == bold && face.italic == italic).cloned()
-}
+/// The listed face for one realization handle. # C: O(faces)
+pub(super) fn face(handle: u32) -> Option<Face> { list().face(handle) }
 
 /// A realization counter that only ever increases, as the caller observes. # C: O(1)
-pub(super) fn next_realization() -> u32 {
-    let Ok(mut registry) = registry().lock() else { return 0; };
-    registry.realizations = registry.realizations.saturating_add(1);
-    registry.realizations
+pub(super) fn next_realization() -> u32 { list().next_realization() }
+
+/// The face a size-only request of one weight and slant selects. # C: O(faces)
+#[cfg(test)]
+pub(super) fn realized(weight: i32, italic: u32) -> Option<Face> {
+    super::native::selected_font(16, weight, italic).map(|realized| realized.face.clone())
 }
 
 #[cfg(test)]
