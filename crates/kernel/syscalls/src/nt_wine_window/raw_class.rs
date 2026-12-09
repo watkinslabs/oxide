@@ -133,7 +133,9 @@ fn create_or_reject(args: SyscallArgs, read_arg: impl Fn(usize) -> Option<u64>) 
         klog::write_raw(b"\n");
     }
     let ansi = read_arg(16).unwrap_or(0) as u32 != 0;
-    if crate::nt_window::set_creation_metadata_current(hwnd, style as u32, args.a0 as u32, owner, if instance != 0 { instance } else { class_instance }, ansi).is_err()
+    // The CREATESTRUCT and the record both carry the fitted window edge.
+    let ex_style = ipc::win32_window::fix_ex_style(style as u32, args.a0 as u32);
+    if crate::nt_window::set_creation_metadata_current(hwnd, style as u32, ex_style, owner, if instance != 0 { instance } else { class_instance }, ansi).is_err()
         || placement == super::create_menu::CreateParent::MessageOnly && crate::nt_window::set_message_only_current(hwnd).is_err() {
         // Parent, owner and class were validated by the creation itself, so
         // what is left is the new window itself having gone.
@@ -178,7 +180,7 @@ fn create_or_reject(args: SyscallArgs, read_arg: impl Fn(usize) -> Option<u64>) 
     Ok(crate::nt_window::create_window_for_current(hwnd, crate::nt_window::CreateStructArgs {
         lp_create_params: create_params, instance: if instance != 0 { instance } else { class_instance },
         menu, parent, cy: coordinates.height, cx: coordinates.width, y: coordinates.y, x: coordinates.x,
-        style: style as i32, name: title_buffer, class: class_pointer, ex_style: args.a0 as u32,
+        style: style as i32, name: title_buffer, class: class_pointer, ex_style,
     }, crate::nt_window::CreateReturnConvention::RawHandle, show_command as u32))
 }
 

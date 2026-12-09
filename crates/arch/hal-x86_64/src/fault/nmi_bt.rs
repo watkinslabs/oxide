@@ -45,22 +45,36 @@ pub(super) fn nmi_backtrace(f: &PtRegs) {
             }
         }
     }
-    if !f.from_user() { emit_frames(f.rbp, f.rsp); }
+    if !f.from_user() { emit_frames(b"\n[NMI-BT] trace=", f.rbp, f.rsp, NMI_FRAMES); }
     klog::write_primary_raw(b"\n"); klog::printk_nmi_exit();
+}
+
+/// NMI backtrace depth: enough to name the spinning call site.
+const NMI_FRAMES: usize = 16;
+/// Unrecoverable-fault call trace depth: an overflowed 16 KiB stack holds a
+/// few hundred frames; the innermost show what nested.
+const OOPS_FRAMES: usize = 128;
+
+/// Call trace of an unrecoverable kernel-mode fault, printed before the CPU
+/// halts, as `[FAULT] trace=<ret>,...` innermost first. # C: O(frames)
+pub(super) fn oops_trace(f: &PtRegs) {
+    if f.from_user() { return; }
+    emit_frames(b"\n[FAULT] trace=", f.rbp, f.rsp, OOPS_FRAMES);
+    klog::write_primary_raw(b"\n");
 }
 
 /// Kernel frame-pointer chain under the interrupted frame: `[fp]` = caller fp,
 /// `[fp+8]` = return address. Every frame is checked against the known stack
 /// it lies on before it is read (`stack_info::unwind`).
 /// # C: O(frames)
-fn emit_frames(fp: u64, rsp: u64) {
+fn emit_frames(prefix: &'static [u8], fp: u64, rsp: u64, max: usize) {
     use hal::CpuOps;
-    const MAX_FRAMES: usize = 16;
     let cpu = crate::X86CpuOps::current_cpu() as usize;
-    klog::write_primary_raw(b"\n[NMI-BT] trace=");
+    let info_of = |a| super::stack_info::stack_info(cpu, a);
+    klog::write_primary_raw(prefix);
     // SAFETY: `unwind` passes only addresses inside a known, mapped stack of
     // this CPU or the task-stack window, 8-aligned, so the load cannot fault.
     let read = |a: u64| unsafe { core::ptr::read_volatile(a as *const u64) };
-    super::stack_info::unwind(rsp, fp, MAX_FRAMES, |a| super::stack_info::stack_info(cpu, a), read,
+    super::stack_info::unwind(super::stack_info::walk_start(rsp, fp, info_of), fp, max, info_of, read,
         |ret| { klog::write_primary_hex_u64(ret); klog::write_primary_raw(b","); });
 }

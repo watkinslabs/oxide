@@ -56,6 +56,13 @@ pub fn unwind(sp: u64, mut fp: u64, max: usize, info_of: impl Fn(u64) -> Option<
     }
 }
 
+/// Where a fault's walk starts: `sp` when it lies on a known stack, else
+/// `fp`. A stack overflow leaves `sp` in the guard page while `fp` still
+/// names the last complete frame on the overflowed stack. # C: O(1)
+pub fn walk_start(sp: u64, fp: u64, info_of: impl Fn(u64) -> Option<StackInfo>) -> u64 {
+    if info_of(sp).is_some() { sp } else { fp }
+}
+
 /// Fixed per-CPU stacks outside the task-stack window.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(usize)]

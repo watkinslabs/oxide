@@ -1,6 +1,6 @@
 # Wine conformance matrix
 
-Status: PARTIAL 2026-12-06. Suite: Wine conformance tests (Wine 11.16), x86_64 PE, per-unit timeout 120s, 4 modules in parallel. oxide = one headless gnome boot (SMP 4, 6G), native PE start, image gnome-x86_64 with oxide-wine 11.16 release; baseline = the same Wine 11.16 build on host Linux 6.19 (Xvfb). Harness: `make winetest-x86`. Raw logs: /home/nd/oxide/lane-scratch/F1687/run/{oxide,baseline,measured,boot}.
+Status: PARTIAL 2026-12-09 (latest: B4126 section, Office core COM/shell DLLs, all 123 units measured). First run 2026-12-06. Suite: Wine conformance tests (Wine 11.16), x86_64 PE, per-unit timeout 120s, 4 modules in parallel. oxide = one headless gnome boot (SMP 4, 6G), native PE start, image gnome-x86_64 with oxide-wine 11.16 release; baseline = the same Wine 11.16 build on host Linux 6.19 (Xvfb). Harness: `make winetest-x86`. Raw logs: /home/nd/oxide/lane-scratch/F1687/run/{oxide,baseline,measured,boot}.
 
 ## 0
 
@@ -678,3 +678,82 @@ Verification boot (fixed units only; kernel 812ef1fb9 = c85acf066 + the two fixe
 | riched20:editor | 440 failed / 10701 | 32 failed / 10699 | KI-2173 fixed: 0 `WINDOWS-WINDOW-CREATE-FAIL` lines (41 before); remaining 32 are scrollbar page/range and EM_SCROLL (KI-2184) |
 | riched20:richole | crash 0xc0000005 | 1 failed / 181430 | KI-2173 |
 | windowscodecs:bitmap | 10 failed | 10 failed | KI-2174 unchanged (line 760 still S_OK); KI-2180 open |
+
+## B4126 Office core COM/shell DLL sweep (KI-1878, KI-2346..KI-2352), 2026-12-09
+
+`make winetest-x86` WINETEST_BASELINE_DLLOVERRIDES= (empty), Wine 11.16, 4 modules parallel, deadline floor 30 s. sweep1: 10 modules, kernel 438b75206, halted at 192 s on a kernel stack overflow (KI-2346) after 96/123 units; sweep2: the 27 unreached units, kernel 37134bab3 (adds `[FAULT] trace=`), all ran, no fault. verify3: 32 units, kernel 64d005c3d3, floor 60 s, no fault. Host = same Wine on host Linux, Xvfb. Raw: /home/nd/oxide/lane-scratch/B4126/{sweep1,sweep2,verify3}.
+
+| Module | Units | pass | fail | crash | timeout | failed checks | host pass | host failed checks |
+|---|---|---|---|---|---|---|---|---|
+| ole32 | 14 | 12 | 1 | 0 | 1 | 2 | 13 | 2 |
+| oleaut32 | 10 | 8 | 2 | 0 | 0 | 4 | 10 | 0 |
+| rpcrt4 | 6 | 6 | 0 | 0 | 0 | 0 | 6 | 0 |
+| shell32 | 19 | 14 | 4 | 0 | 1 | 12 | 16 | 62 |
+| shlwapi | 11 | 10 | 1 | 0 | 0 | 2 | 11 | 0 |
+| comctl32 | 29 | 13 | 14 | 1 | 1 | 254 | 29 | 0 |
+| comdlg32 | 5 | 2 | 2 | 0 | 1 | 7 | 5 | 0 |
+| msxml3 | 7 | 4 | 3 | 0 | 0 | 4 | 7 | 0 |
+| urlmon | 7 | 7 | 0 | 0 | 0 | 0 | 7 | 0 |
+| windowscodecs | 15 | 14 | 0 | 1 | 0 | 1 | 15 | 0 |
+| **total** | 123 | 90 | 27 | 2 | 4 | 286 | 119 | 64 |
+
+Per unit, sweep1/sweep2 (failures: summary count; `*` = no summary line, failing checks counted in the log; exit: wtrun exit, `timeout` = per-unit deadline).
+
+| Unit | failures | exit | host failures | cause / row |
+|---|---|---|---|---|
+| ole32:clipboard | 2 | 2 | 2 | WM_DRAWCLIPBOARD (KI-2005 family); host fails the same 2 |
+| ole32:storage32 | 0* | timeout | 0 | not a hang: 30 s floor; passes in 47 s at floor 60 (verify3); KI-2348 |
+| ole32: compobj, defaulthandler, dragdrop, errorinfo, hglobalstream, marshal, moniker, ole2, ole_server, propvariant, stg_prop, usrmarshal | 0 | 0 | 0 | pass |
+| oleaut32:olefont | 2 | 2 | 0 | face resolves to Liberation Mono (KI-2057, GDI fonts lane) |
+| oleaut32:olepicture | 2 | 2 | 0 | IDI_APPLICATION icon (KI-2056) |
+| oleaut32: dispatch, safearray, tmarshal, typelib, usrmarshal, varformat, vartest, vartype | 0 | 0 | 0 | pass |
+| rpcrt4: cstub, generated, ndr_marshall, rpc, rpc_async, server | 0 | 0 | 0 | pass |
+| shell32:brsfolder | 0 | 0 | 3 |  |
+| shell32:ebrowser | 0 | 0 | 57 |  |
+| shell32:recyclebin | 2 | 2 | 0 | size/count 0 after delete-to-recycle (KI-2352) |
+| shell32:shelldispatch | 1* | 1 | 0 | CSIDL_SYSTEMX86 absent (KI-2352) |
+| shell32:shlexec | 4* | timeout | 0 | slow child processes, killed at 68 s (KI-2348) |
+| shell32:shlfileop | 1* | 1 | 2 | SHGetFileInfoA("c:\") (KI-2352); host fails 2 other checks |
+| shell32:systray | 4 | 4 | 0 | NIM_DELETE of unknown icon succeeds (KI-2352) |
+| shell32: appbar, assoc, autocomplete, generated, progman_dde, shelllink, shellole, shellpath, shfldr_special, shlfolder, shlview, string | 0 | 0 | 0 | pass |
+| shlwapi:ordinal | 2 | 2 | 0 | creation style corrections: fixed 64d005c3d3 (KI-2349); verify3 0 failed |
+| shlwapi: assoc, clist, clsid, generated, istream, path, shreg, string, thread, url | 0 | 0 | 0 | pass |
+| comctl32:button | 13 | 13 | 0 | SetFocus sequence button.c:877; verify3 28 with ole32:dragdrop in parallel (KI-2059 suspected, unattributed) |
+| comctl32:combo | 7 | 7 | 0 | CC32SubclassInfo (KI-2088) |
+| comctl32:datetime | 2 | 2 | 0 | window text after set |
+| comctl32:edit | 4* | timeout | 0 | stops in oversized-font test (KI-2090 family) |
+| comctl32:header | 7 | 7 | 0 | parent client width 678 vs 670 (KI-2084) |
+| comctl32:imagelist | 1* | 1 | 0 | ImageList_Create 32 bpp (KI-2142) |
+| comctl32:listbox | 7 | 7 | 0 | DlgDirList drives 5 vs 6 |
+| comctl32:listview | 50 | 50 | 0 | custom-draw stages (msg 0x004e) |
+| comctl32:misc | 137 | 137 | 0 | 19 control classes fail top-level CreateWindow; no WM_CTLCOLORSTATIC (KI-2351) |
+| comctl32:propsheet | 4 | 4 | 0 | verify3 2: style lines 184/422 fixed by 64d005c3d3; 1674/1702 remain |
+| comctl32:rebar | 3 | 3 | 0 | band heights 37 vs 29 |
+| comctl32:static | 2 | 2 | 0 | no WM_CTLCOLORSTATIC (KI-2351) |
+| comctl32:status | 10 | 10 | 0 | parent client width 680 vs 672 (KI-2084) |
+| comctl32:syslink | 4* | 0xc0000005 | 0 | WinEvent create/namechange missing, ObjectFromLresult crash (KI-2086) |
+| comctl32:treeview | 2 | 2 | 0 | colour ffffffff vs 00ffffff |
+| comctl32:updown | 1* | 1 | 0 | CC32SubclassInfo (KI-2088) |
+| comctl32: animate, dpa, ipaddress, monthcal, mru, pager, progress, subclass, tab, taskdialog, toolbar, tooltips, trackbar | 0 | 0 | 0 | pass |
+| comdlg32:filedlg | 2* | timeout | 0 | slow (20 s to first line), 38 s deadline (KI-2348) |
+| comdlg32:fontdlg | 4 | 4 | 0 | Symbol face -> Liberation Mono (GDI fonts lane) |
+| comdlg32:itemdlg | 1* | 1 | 0 | REGDB_E_READREGDB transient (KI-2347); verify3 pass |
+| comdlg32: finddlg, printdlg | 0 | 0 | 0 | pass |
+| msxml3:xmldoc | 1* | 1 | 0 | REGDB_E_READREGDB transient (KI-2347); verify3 pass |
+| msxml3:xmlparser | 1* | 1 | 0 | REGDB_E_READREGDB transient (KI-2347); verify3 pass |
+| msxml3:xmlview | 2 | 2 | 0 | REGDB_E_READREGDB transient (KI-2347); verify3 pass |
+| msxml3: domdoc, httpreq, saxreader, schema | 0 | 0 | 0 | pass |
+| urlmon: generated, misc, protocol, sec_mgr, stream, uri, url | 0 | 0 | 0 | pass |
+| windowscodecs:bitmap | 1* | 0xc0000005 | 0 | REGDB_E_READREGDB transient, then NULL deref (KI-2347); verify3 10 failed = KI-2174/KI-2180 |
+| windowscodecs: bmpformat, converter, ddsformat, gifformat, icoformat, info, jpegformat, metadata, palette, pngformat, propertybag, stream, tiffformat, wmpformat | 0 | 0 | 0 | pass |
+
+verify3 (fixed and regression-guard units): shlwapi:ordinal 2 -> 0; propsheet 4 -> 2; msxml3 xmldoc/xmlparser/xmlview, comdlg32:itemdlg pass (KI-2347 did not recur); storage32 pass in 47 s; other 8 shlwapi, domdoc, finddlg, printdlg, combo, header, imagelist, listview, rebar, static, status, toolbar, tooltips, treeview, compobj unchanged. comctl32:button 13 -> 28 and ole32:dragdrop 0 -> 58 ran concurrently (button 15-39 s, dragdrop 39-43 s); dragdrop's lines are the KI-2059 cursor-contention signature, button gains WM_KILLFOCUS in focus sequences. Not attributed: no matched single-unit rerun (boot budget spent).
+
+Serial follow-up (WINETEST_PARALLEL=1, comctl32:button + ole32:dragdrop, floor 60 s; raw /home/nd/oxide/lane-scratch/B4126/{serial4,main5}):
+
+| unit | origin/main c4c548e68 | branch 8dc9d39fe | verdict |
+|---|---|---|---|
+| comctl32:button | 6 failed | 6 failed | equal: verify3's 28 was parallel focus contention (KI-2059) |
+| ole32:dragdrop | 0 failed | 64 failed | regression from 64d005c3d3: captioned style-0 window is WM-managed and placed without position hints (KI-2353); hints added, guest unverified |
+
+Serial verify on 3d1e9d884d (position hints, KI-2353 fixed; raw /home/nd/oxide/lane-scratch/B4126/serial6): ole32:dragdrop 0, comctl32:button 1 (button.c:895 todo now succeeds), shlwapi:ordinal 0, comctl32:propsheet 2.
