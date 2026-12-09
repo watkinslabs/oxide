@@ -1,6 +1,5 @@
 //! Face identity and realization identity of the selected font.
 use super::{put, put16};
-use super::super::registry;
 use super::super::select::Realized;
 use syscall::nt_native_gdi as abi;
 
@@ -25,18 +24,19 @@ pub(super) fn text_face(name: &[u16], request: &abi::QueryRequest) -> Option<(u3
     Some((written, data))
 }
 
-/// Realization identity: an increasing cache number and the stable handle
-/// that names this face to the font-file queries. # C: O(faces)
+/// Realization identity: the realization's own cache number, the stable
+/// handle that names its face to the font-file queries, and the styles it
+/// synthesizes. # C: O(1)
 pub(super) fn realization(realized: &Realized, request: &abi::QueryRequest) -> Option<(u32, Vec<u8>)> {
     let face = &realized.face;
     let mut data = vec![0u8; request.capacity as usize];
     put(&mut data, 0, request.capacity as i32);
     put(&mut data, 4, REALIZED | if realized.font.scalable() { REALIZED_SCALABLE } else { 0 });
-    put(&mut data, 8, registry::next_realization() as i32);
+    put(&mut data, 8, realized.cache_num as i32);
     put(&mut data, 12, face.handle as i32);
     if request.capacity == abi::REALIZATION_BYTES {
         put(&mut data, 16, FILE_COUNT);
-        put16(&mut data, 20, 0);
+        put16(&mut data, 20, realized.simulations);
         put16(&mut data, 22, 0);
     }
     Some((1, data))

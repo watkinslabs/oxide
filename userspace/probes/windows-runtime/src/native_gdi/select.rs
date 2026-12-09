@@ -18,8 +18,14 @@ const CP_SYMBOL: u32 = 42;
 /// A logical width this many times the cell height or more is ignored.
 const MAX_WIDTH_RATIO: i32 = 100;
 
-/// One realization: the face, the name it reports, the charset it realizes with.
-pub(super) struct Realized { pub font: RasterFont, pub face: Face, pub name: Vec<u16>, pub charset: u8 }
+/// One realization: the face, the name it reports, the charset it realizes
+/// with, its cache number (assigned once, when it is first realized) and the
+/// styles it synthesizes (bit 0 bold, bit 1 italic) because its face lacks them.
+pub(super) struct Realized { pub font: RasterFont, pub face: Face, pub name: Vec<u16>, pub charset: u8, pub cache_num: u32, pub simulations: u16 }
+
+/// `simulations` bits of a realization.
+pub(super) const SIMULATED_BOLD: u16 = 0x1;
+pub(super) const SIMULATED_ITALIC: u16 = 0x2;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct Key { face: LogicalFace, height: i32, width: i32, weight: i32, italic: u32 }
@@ -63,10 +69,17 @@ fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
             RasterFont::from_bitmap(Arc::clone(bitmap), BitmapScale { scale_y, scale_x, fake_bold }, codepage).with_identity(identity)
         }
     };
-    Some(Realized { font, face, name: choice.name, charset: choice.charset })
+    let fake_bold = key.weight > BOLD_THRESHOLD && !face.meta.bold() && face.meta.weight < BOLD_THRESHOLD;
+    let fake_italic = key.italic != 0 && !face.meta.italic();
+    let simulations = if fake_bold { SIMULATED_BOLD } else { 0 } | if fake_italic { SIMULATED_ITALIC } else { 0 };
+    Some(Realized { font, face, name: choice.name, charset: choice.charset, cache_num: registry::next_realization(), simulations })
 }
 
 impl std::ops::Deref for Realized {
     type Target = RasterFont;
     fn deref(&self) -> &RasterFont { &self.font }
 }
+
+#[cfg(test)]
+#[path = "select_tests.rs"]
+mod tests;
