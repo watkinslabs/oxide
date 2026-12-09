@@ -755,3 +755,5 @@ Serial follow-up (WINETEST_PARALLEL=1, comctl32:button + ole32:dragdrop, floor 6
 |---|---|---|---|
 | comctl32:button | 6 failed | 6 failed | equal: verify3's 28 was parallel focus contention (KI-2059) |
 | ole32:dragdrop | 0 failed | 64 failed | regression from 64d005c3d3: captioned style-0 window is WM-managed and placed without position hints (KI-2353); hints added, guest unverified |
+
+Serial verify on 3d1e9d884d (position hints, KI-2353 fixed; raw /home/nd/oxide/lane-scratch/B4126/serial6): ole32:dragdrop 0, comctl32:button 1 (button.c:895 todo now succeeds), shlwapi:ordinal 0, comctl32:propsheet 2.
