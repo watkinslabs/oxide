@@ -196,9 +196,10 @@ core::arch::global_asm!(
     // of a halt — which under TCG pegs a host core for the life of the VM and
     // buried the real fault under a wedged-looking boot. With Group 1 delivery
     // off at the CPU interface nothing is signalled to the PE, so WFI genuinely
-    // sleeps. `wfe` ahead of `wfi` mirrors Linux `cpu_park_loop`.
-    "1:  msr  s3_0_c12_c12_7, xzr",  // ICC_IGRPEN1_EL1 = 0
-    "    isb",
+    // sleeps. `wfe` ahead of `wfi` mirrors Linux `cpu_park_loop`. The quiesce
+    // picks the system-register or memory-mapped CPU interface (`gic_park`);
+    // SP still addresses this exception's frame, so the call is safe.
+    "1:  bl   oxide_gic_park_quiesce",
     "2:  wfe",
     "    wfi",
     "    b 2b",

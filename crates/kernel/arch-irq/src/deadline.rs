@@ -32,18 +32,14 @@ pub fn install() {
     #[cfg(target_os = "oxide-kernel")]
     sched::timers::install_deadline_programmer(program);
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    start_arm_clockevent(crate::gic::gicr_base());
+    start_arm_clockevent();
 }
 
 /// Bring this CPU's registered virtual timer online before it can schedule.
 /// # C: O(deadline selection)
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-pub(crate) fn start_arm_clockevent(gicr: u64) {
-    use crate::gicdef::{GICR_ISENABLER0, GICR_SGI_OFFSET};
-    assert_ne!(gicr, 0, "missing clockevent redistributor");
-    let enabled = (gicr + GICR_SGI_OFFSET + GICR_ISENABLER0 as u64) as *const u32;
-    // SAFETY: CPU bring-up supplies this PE's mapped redistributor after private IRQ setup.
-    let enabled = unsafe { enabled.read_volatile() };
+pub(crate) fn start_arm_clockevent() {
+    let enabled = crate::gic::private_enables();
     assert!(start_clockevent(enabled, || program(sched::timers::next_interrupt_deadline())),
         "virtual timer PPI or first scheduler deadline unavailable");
 }

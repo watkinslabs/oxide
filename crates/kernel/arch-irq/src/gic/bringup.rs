@@ -8,7 +8,10 @@ use super::regs::{
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum GicStatus {
     AlreadyOn,
+    /// Redistributor model up.
     Enabled { typer: u32, gicd_iidr: u32, gicr_typer_lo: u32 },
+    /// Memory-mapped-CPU-interface model up.
+    EnabledV2 { typer: u32, gicd_iidr: u32, gicc_iidr: u32 },
 }
 
 /// Bring up GICv3: assert ARE_NS + EnableGrp1NS in GICD; wake the
@@ -92,17 +95,6 @@ pub unsafe fn enable(gicd_va: u64, gicr_va: u64) -> GicStatus {
     }
 }
 
-/// GICv3 redistributor stride on QEMU virt: 128 KiB per PE (RD frame at
-/// +0, SGI frame at +0x10000). CPU N's frame = base + N·stride.
-#[cfg(target_arch = "aarch64")]
-pub const GICR_STRIDE: u64 = 0x2_0000;
-
-/// CPU0's redistributor base VA (= the region base), stashed by `enable`.
-/// AP redistributor VA = `gicr_base() + cpu_idx * GICR_STRIDE`.
-/// # C: O(1)
-#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-pub fn gicr_base() -> u64 { GICR_VA.load(Ordering::Acquire) }
-
 /// SMP AP bring-up of the GICv3 CPU interface (`13§11`): wake THIS PE's
 /// redistributor at `ap_gicr_va`, then enable its system-register CPU
 /// interface (ICC_SRE/PMR/IGRPEN1). The distributor is global (already
@@ -148,6 +140,8 @@ pub unsafe fn ap_cpu_interface_enable(ap_gicr_va: u64) {
 /// # SAFETY: caller runs on the target PE with IRQs masked.
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub unsafe fn set_cpu_group1_enabled(enabled: bool) {
+    // SAFETY: per fn contract; the memory-mapped interface is banked per PE.
+    if super::chip::is_v2() { return unsafe { super::v2::set_cpu_enabled(enabled) }; }
     // SAFETY: ICC_IGRPEN1_EL1 is PE-local. ISB completes the group change
     // before this PE enters PSCI or publishes its restored capabilities.
     unsafe { core::arch::asm!("msr s3_0_c12_c12_7, {value}", "isb",

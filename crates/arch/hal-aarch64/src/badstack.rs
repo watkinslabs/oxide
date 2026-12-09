@@ -131,13 +131,12 @@ pub unsafe extern "C" fn oxide_handle_bad_stack(bad_sp: u64, esr: u64, elr: u64,
     // gated by PSTATE.DAIF (ARM ARM D1), so a pending periodic timer we will
     // never ack would make every WFI return immediately and turn the park into a
     // 100 %-CPU spin. Same reasoning as the fatal-fault park in `vbar/asm.rs`.
+    crate::gic_park::oxide_gic_park_quiesce();
     loop {
-        // SAFETY: ICC_IGRPEN1_EL1 = 0 disables this PE's group-1 interrupt
-        // delivery, then WFE/WFI park it. Legal at EL1; the CPU never resumes.
+        // SAFETY: WFE/WFI park this PE with its CPU interface quiesced above;
+        // legal at EL1 and the CPU never resumes.
         unsafe {
             core::arch::asm!(
-                "msr s3_0_c12_c12_7, xzr",
-                "isb",
                 "2: wfe",
                 "   wfi",
                 "   b 2b",
