@@ -686,8 +686,8 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let placeholder = if replace_placeholder { elf_load::nt_memory::placeholder::VIEW_PLACEHOLDER } else { vmm::VmaFlags::empty() };
                 let Some(source) = crate::nt_section_memory::view_source(&section, offset, page_protection.write_copy()) else { return STATUS_INVALID_PARAMETER; };
                 let (backing, sharing) = match source {
-                    crate::nt_section_memory::ViewSource::File(file) => match crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()) {
-                        Ok(backing) => (vmm::VmaBacking::File { backing, off: offset }, vmm::VmaFlags::PRIVATE),
+                    crate::nt_section_memory::ViewSource::File(file, sharing) => match crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()) {
+                        Ok(backing) => (vmm::VmaBacking::File { backing, off: offset }, sharing),
                         Err(e) => return crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e)), },
                     crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
                 };
