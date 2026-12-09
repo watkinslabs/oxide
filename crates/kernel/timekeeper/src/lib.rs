@@ -4,6 +4,7 @@
 //! - `state`: canonical synchronized clock providers and adjustment API.
 //! - `ntp`: NTP discipline state and the `adjtimex(2)` transaction.
 //! - `suspend`: the timekeeping core callbacks and sleep-time accounting.
+//! - `rtc`: RTC class owner — registered clocks, `rtc0`, hctosys.
 
 #![no_std]
 
@@ -13,6 +14,7 @@ pub use platform::raw_monotonic_ns;
 mod state;
 pub mod ntp;
 pub mod suspend;
+pub mod rtc;
 
 pub use state::monotonic_ns;
 pub use state::{account_suspend, boottime_ns, boot_unix_seconds, inject_offset,

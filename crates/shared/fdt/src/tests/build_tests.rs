@@ -253,3 +253,14 @@ fn the_blob_carries_a_terminated_memory_reservation_block() {
     assert_eq!(h.off_dt_struct as usize, rsv + crate::FDT_RSVMAP_ENTRY_LEN,
         "the struct block starts after the reservation block");
 }
+
+/// The kernel reads back exactly the handoff the stub wrote, and nothing from
+/// a tree that carries none.
+#[test]
+fn the_kernel_reads_back_the_handoff_the_stub_wrote() {
+    let mut buf = [0u8; 4096];
+    let n = stub_tree(&mut buf);
+    assert_eq!(crate::props::efi_firmware(&buf[..n]), Some(FW));
+    let n = no_handoff_tree(&mut buf);
+    assert_eq!(crate::props::efi_firmware(&buf[..n]), None);
+}

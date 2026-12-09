@@ -8,19 +8,15 @@
 // the counter and persistent clock and stops serving hardware readings;
 // resume prefers a nonstop counter for ordinary suspend, and uses persistent
 // time when the counter stopped or the machine cold-booted into hibernate
-// restore.
+// restore. The persistent clock is the RTC owner's `rtc0` (`rtc`).
 
 pub mod arith;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use sync::{Spinlock, TaskList};
+use crate::rtc::persistent_clock_ns;
 
 pub use arith::{account, cycle_delta, cycles_to_ns, persistent_delta_ns, resume_measure, select_sleep_ns,
     should_inject, sleep_ns, Clocksource, SleepAccount, SleepMeasure};
-
-/// Platform persistent-clock reader. Absolute Unix nanoseconds; `None` means
-/// no trustworthy reading is available.
-pub type PersistentClock = fn() -> Option<u64>;
 
 /// The counter the platform monotonic reading comes from. It already reads in
 /// nanoseconds at full width, so no scaling is applied; the descriptor still
@@ -35,27 +31,10 @@ static AT_SUSPEND: AtomicU64 = AtomicU64::new(0);
 /// Reading served while suspended, so a caller in the window sees a clock that
 /// has stopped rather than one that jumps.
 static FROZEN_NS: AtomicU64 = AtomicU64::new(0);
-/// One platform owner installed at boot (CMOS on x86, PL031 on ARM).
-static PERSISTENT_CLOCK: Spinlock<Option<PersistentClock>, TaskList> = Spinlock::new(None);
 static PERSISTENT_AT_SUSPEND: AtomicU64 = AtomicU64::new(0);
 static PERSISTENT_AT_SUSPEND_VALID: AtomicBool = AtomicBool::new(false);
 /// This transaction will resume in a new monotonic-counter epoch.
 static HIBERNATION_MEASUREMENT: AtomicBool = AtomicBool::new(false);
-
-/// Install the machine's sole persistent-clock reader. # C: O(1)
-/// # Ctx: boot CPU, before system-sleep entry
-pub fn set_persistent_clock(reader: PersistentClock) -> bool {
-    let mut slot = PERSISTENT_CLOCK.lock();
-    if slot.is_some() { return false; }
-    *slot = Some(reader);
-    true
-}
-
-/// Read the canonical persistent clock. # C: O(1)
-pub fn persistent_clock_ns() -> Option<u64> {
-    let reader = *PERSISTENT_CLOCK.lock();
-    reader.and_then(|read| read())
-}
 
 /// Mark the pending syscore resume as returning from a cold hibernate image.
 /// Called only after the architecture continuation reports its restored side;

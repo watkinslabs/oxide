@@ -12,23 +12,23 @@
 use power::suspend::stats::STATS;
 
 #[cfg(target_arch = "x86_64")]
-fn persistent_clock_ns() -> Option<u64> {
+fn cmos_read_time() -> Option<i64> {
     let seconds = hal_x86_64::read_rtc_unix_secs();
-    (seconds != 0).then(|| seconds.saturating_mul(1_000_000_000))
+    (seconds != 0).then(|| i64::try_from(seconds).ok()).flatten()
 }
 
-#[cfg(target_arch = "aarch64")]
-fn persistent_clock_ns() -> Option<u64> { firmware::fdt::rtc::unix_time_ns() }
-
-/// Discover the architecture persistent clock and install its one timekeeper
-/// reader before realtime is seeded. ARM must do this after FDT retention and
-/// MMU/PMM setup because PL031 is an owned device-MMIO mapping.
-/// # C: O(struct_block_size + mapped pages)
+/// Probe the platform RTCs and register them with the RTC owner
+/// (`timekeeper::rtc`) before realtime is seeded; `rtc0` then serves hctosys
+/// and system-sleep accounting. ARM probes after FDT retention, EFI runtime
+/// enablement and MMU/PMM setup: PL031 is an owned device-MMIO mapping and
+/// `rtc-efi` calls through the runtime page table.
+/// # C: O(struct_block_size + mapped pages + firmware)
 /// # Ctx: early boot CPU
 pub fn init_persistent_clock() {
+    #[cfg(target_arch = "x86_64")]
+    let _ = timekeeper::rtc::register(timekeeper::rtc::RtcDevice { name: "rtc_cmos", read_time: cmos_read_time });
     #[cfg(target_arch = "aarch64")]
-    if !firmware::fdt::rtc::init() { return; }
-    let _ = timekeeper::suspend::set_persistent_clock(persistent_clock_ns);
+    let _ = firmware::rtc::probe_all();
 }
 
 /// A device-model refusal, recorded and translated. Every phase that can fail

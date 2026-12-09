@@ -55,8 +55,8 @@ pub(crate) fn timezone_minuteswest() -> i32 {
     TZ_MINUTESWEST.load(Ordering::Acquire)
 }
 
-/// Initialise CLOCK_REALTIME from the hardware RTC at boot (Linux reads the
-/// persistent clock in `timekeeping_init`). Without this the wall clock is
+/// Initialise CLOCK_REALTIME from the hardware RTC at boot: hctosys from the
+/// RTC owner's `rtc0` (`timekeeper::rtc`). Without this the wall clock is
 /// 1970 until settimeofday, so PAM/shadow account checks see accounts as
 /// "password changed in the future" and reject the greeter session; TLS,
 /// systemd timers and file mtimes are all wrong too. Boot, once, after the
@@ -64,7 +64,7 @@ pub(crate) fn timezone_minuteswest() -> i32 {
 /// # C: O(1)
 pub fn init_wall_clock_from_rtc() {
     #[cfg(target_os = "oxide-kernel")]
-    if let Some(rtc_ns) = timekeeper::suspend::persistent_clock_ns() {
+    if let Some(rtc_ns) = timekeeper::rtc::hctosys_ns() {
         timekeeper::seed_realtime(rtc_ns);
     }
 }

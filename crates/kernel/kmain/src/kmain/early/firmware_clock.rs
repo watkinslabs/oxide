@@ -1,9 +1,10 @@
-//! Retained device-tree ownership and early persistent-clock installation.
+//! Retained device-tree ownership, EFI runtime enablement and RTC probe.
 
 use crate::BootInfo;
 
-/// Publish the retained FDT, then install CMOS/PL031 as the one persistent
-/// clock used for both boot wall time and system-sleep accounting.
+/// Publish the retained FDT, enable EFI runtime services from its `/chosen`
+/// handoff, then register the platform RTCs; `rtc0` serves boot wall time
+/// and system-sleep accounting.
 /// # SAFETY: caller runs after PMM, MMU/HHDM and page-table allocation are
 /// live; the DT physical extent is reserved for kernel life.
 /// # C: O(struct_block_size + mapped pages)
@@ -14,5 +15,7 @@ pub(super) unsafe fn init(info: &BootInfo) {
         // physical extent; firmware revalidates its header before publishing.
         unsafe { firmware::fdt::retain(va, info.dtb_pa, info.dtb_len, info.dtb_crc32); }
     }
+    // EFI runtime services before RTC probe: `rtc-efi` reads through them.
+    let _ = firmware::efi::runtime::init_from_fdt();
     crate::kmain::suspend_wiring::init_persistent_clock();
 }

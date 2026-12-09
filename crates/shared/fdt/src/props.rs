@@ -409,3 +409,27 @@ pub fn machine_model(bytes: &[u8]) -> Option<&[u8]> {
     if let Some(s) = find_prop(bytes, root, b"model").and_then(pick) { return Some(s); }
     find_prop(bytes, root, b"compatible").and_then(pick)
 }
+
+/// `/chosen` big-endian number of one or two cells, as its length says.
+fn chosen_number(bytes: &[u8], name: &[u8]) -> Option<u64> {
+    let data = find_prop(bytes, |n, depth| depth == 1 && n == crate::uapi::OF_CHOSEN_PATH, name)?;
+    match data.len() {
+        4 => Some(u64::from(read_be_u32(data, 0).ok()?)),
+        8 => Some((u64::from(read_be_u32(data, 0).ok()?) << 32) | u64::from(read_be_u32(data, 4).ok()?)),
+        _ => None,
+    }
+}
+
+/// The EFI firmware handoff in `/chosen` (system table, memory map), all five
+/// properties or `None`. # C: O(struct_block_size)
+pub fn efi_firmware(bytes: &[u8]) -> Option<crate::build::EfiFirmware> {
+    use crate::uapi::{OF_EFI_MMAP_DESC_SIZE, OF_EFI_MMAP_DESC_VER, OF_EFI_MMAP_SIZE, OF_EFI_MMAP_START, OF_EFI_SYSTAB};
+    let narrow = |name| chosen_number(bytes, name).and_then(|v| u32::try_from(v).ok());
+    Some(crate::build::EfiFirmware {
+        systab_pa: chosen_number(bytes, OF_EFI_SYSTAB)?,
+        mmap_pa: chosen_number(bytes, OF_EFI_MMAP_START)?,
+        mmap_size: narrow(OF_EFI_MMAP_SIZE)?,
+        desc_size: narrow(OF_EFI_MMAP_DESC_SIZE)?,
+        desc_ver: narrow(OF_EFI_MMAP_DESC_VER)?,
+    })
+}

@@ -13,11 +13,10 @@ static DESC_SIZE: AtomicU32 = AtomicU32::new(0);
 /// Descriptor layout version, as the firmware reported it.
 static DESC_VER: AtomicU32 = AtomicU32::new(0);
 
-/// Record one complete firmware map. Its ACPI-reclaim pool remains reserved across kexec.
-pub(super) unsafe fn retain(dst: *mut u8, size: u32, stride: u32, version: u32) {
-    // SAFETY: EFI returned this whole validated map in the boot CPU's private allocation.
-    let map = unsafe { core::slice::from_raw_parts_mut(dst, size as usize) };
-    crate::efi_memmap_edit::mark_no_virtual_mapping(map, stride as usize);
+/// Record one complete firmware map. Its ACPI-reclaim pool remains reserved
+/// across kexec. Runtime regions' virtual addresses are assigned by the stub
+/// (`efi_memmap_edit::assign_virtmap`) before this map is handed on.
+pub(super) fn retain(dst: *mut u8, size: u32, stride: u32, version: u32) {
     SB_EFI_MAP_SIZE.store(size, Ordering::Release);
     DESC_SIZE.store(stride, Ordering::Release);
     DESC_VER.store(version, Ordering::Release);

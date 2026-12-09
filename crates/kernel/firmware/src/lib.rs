@@ -6,6 +6,8 @@
 //   - set_add_cpu_hook(f)           — install the kernel-side
 //                                     cpu_topology callback fired
 //                                     for each MADT CPU entry
+//   - efi                           — EFI runtime services, `rtc-efi`
+//   - rtc::probe_all()              — platform RTC probe order (rtc0)
 //
 // The kernel installs `set_add_cpu_hook(cpu_topology::add_cpu)`
 // once at boot before invoking try_log_acpi. This decouples the
@@ -20,8 +22,10 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod driver_blob;
+pub mod efi;
 pub mod fdt;
 pub mod psci;
+pub mod rtc;
 pub mod memreserve;
 pub mod smbios;
 
