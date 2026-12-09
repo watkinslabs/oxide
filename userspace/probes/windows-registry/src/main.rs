@@ -58,12 +58,12 @@ fn main() -> ExitCode {
     run(socket, database, store, Role::Account { machine }, None, passed)
 }
 
-/// Loading the account hive is the logon: write its volatile environment
-/// before the first caller is served. A machine service that cannot be
-/// reached, or an account with no profile record, leaves the key unwritten
-/// and is reported. # C: O(1) requests
+/// Loading the account hive is the logon: write its volatile environment and
+/// its resolved shell folders before the first caller is served. A machine
+/// service that cannot be reached, or an account with no profile record,
+/// leaves both unwritten and is reported. # C: O(user shell folders) requests
 fn logon(store: &mut RegistryStore, machine: &Path) {
-    use windows_registry::logon::{machine_facts, volatile_values, Logon};
+    use windows_registry::logon::machine_facts;
     // SAFETY: getuid reads the calling process's credentials and cannot fail.
     let uid = unsafe { libc::getuid() };
     let Some(user) = account_name(uid) else { eprintln!("registryd: logon: uid {uid} has no account"); return; };
@@ -72,9 +72,7 @@ fn logon(store: &mut RegistryStore, machine: &Path) {
         Ok(None) => { eprintln!("registryd: logon: uid {uid} has no profile record"); return; }
         Err(error) => { eprintln!("registryd: logon: {}: {error}", machine.display()); return; }
     };
-    let (app_data, local_app_data) = store.logon_shell_folders();
-    let values = volatile_values(&Logon { user, profile, computer, app_data, local_app_data });
-    if let Err(error) = store.write_logon_environment(&values) { eprintln!("registryd: logon: volatile environment: {error:?}"); }
+    if let Err(error) = store.logon(user, profile, computer) { eprintln!("registryd: logon: {error}"); }
 }
 
 /// Account name of `uid` from the password database. # C: O(1)

@@ -7,7 +7,7 @@ use super::*;
 /// HKCU subtrees never copied into the Default user hive: the volatile logon
 /// environment the session's setup rewrites at every logon, and the expanded
 /// shell-folder cache, whose values name the setup account's own profile and
-/// which shell folder resolution rebuilds from `User Shell Folders`.
+/// which each account's logon rebuilds from `User Shell Folders`.
 pub const EXCLUDED: &[&str] = &[r"HKCU\Volatile Environment", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"];
 
 /// Variable naming the logged-on account's profile directory; a generalized

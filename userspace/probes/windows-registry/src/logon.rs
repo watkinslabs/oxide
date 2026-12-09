@@ -2,7 +2,9 @@
 //! at logon and writes its `Volatile Environment` key from the account's
 //! machine profile record, its user shell folders and the computer name,
 //! before it serves any caller. Each process's environment is then built from
-//! that key (`31e§5`); nothing else writes it.
+//! that key (`31e§5`); nothing else writes it. The same logon resolves every
+//! user shell folder into the account's `Shell Folders` cache, so a new
+//! account's profile is complete before its first program runs.
 use super::*;
 
 /// Account key the logon writes, volatile: it never reaches the hive file,
@@ -10,6 +12,9 @@ use super::*;
 pub const VOLATILE_ENVIRONMENT: &str = "Volatile Environment";
 /// Account key naming the shell folders, unexpanded.
 pub const USER_SHELL_FOLDERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
+/// Account key caching each user shell folder's resolved path, `REG_SZ`;
+/// shell folder resolution rewrites a value whenever it resolves that folder.
+pub const SHELL_FOLDERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
 /// Machine key holding one profile record per account SID.
 pub const PROFILE_LIST: &str = r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList";
 /// Machine key holding the running computer name.
@@ -68,10 +73,42 @@ fn drive_split(path: &str) -> Option<(&str, &str)> {
 /// expanded (case-insensitive), else the profile-relative default. # C: O(path)
 pub fn shell_folder(value: Option<&str>, profile: &str, default: &str) -> String {
     let Some(value) = value.filter(|value| !value.is_empty()) else { return format!(r"{profile}\{default}"); };
-    match value.get(..PROFILE_VARIABLE.len()) {
-        Some(head) if head.eq_ignore_ascii_case(PROFILE_VARIABLE) => format!("{profile}{}", &value[PROFILE_VARIABLE.len()..]),
-        _ => value.to_owned(),
-    }
+    expand_profile(value, profile).unwrap_or_else(|| value.to_owned())
+}
+
+/// `text` naming the profile through `PROFILE_VARIABLE` (case-insensitive),
+/// with the profile directory in its place; the rest is appended below it.
+/// Text not starting with the variable: `None`. # C: O(path)
+fn expand_profile(text: &str, profile: &str) -> Option<String> {
+    let head = text.get(..PROFILE_VARIABLE.len())?;
+    if !head.eq_ignore_ascii_case(PROFILE_VARIABLE) { return None; }
+    let rest = text[PROFILE_VARIABLE.len()..].trim_start_matches('\\');
+    Some(if rest.is_empty() { profile.to_owned() } else { format!(r"{profile}\{rest}") })
+}
+
+/// The path one `User Shell Folders` value resolves to, as shell folder
+/// resolution caches it in `Shell Folders`: `REG_SZ` text and `REG_EXPAND_SZ`
+/// text not starting with `%` verbatim; `REG_EXPAND_SZ` naming the profile
+/// variable expanded. Any other variable or value type: `None` (the logon
+/// has no process environment to expand it; resolution caches it on use).
+/// # C: O(path)
+pub fn resolved_shell_folder(value: &Value, profile: &str) -> Option<String> {
+    let text = value_text(value)?;
+    if value.kind == ValueType::ExpandString && text.starts_with('%') { return expand_profile(&text, profile); }
+    Some(text)
+}
+
+/// The `Shell Folders` values a logon writes: every user shell folder that
+/// resolves (`resolved_shell_folder`), under its own name. # C: O(folders × path)
+pub fn shell_folder_cache(folders: &[(Name, Value)], profile: &str) -> Vec<(Name, String)> {
+    folders.iter().filter_map(|(name, value)| Some((name.clone(), resolved_shell_folder(value, profile)?))).collect()
+}
+
+/// `AppData` and `Local AppData` as the account's user shell folders name
+/// them, unexpanded. # C: O(folders)
+pub fn logon_folders(folders: &[(Name, Value)]) -> (Option<String>, Option<String>) {
+    let text = |wanted: &str| folders.iter().find(|(name, _)| name.eq_ignore_ascii_case(wanted)).and_then(|(_, value)| value_text(value));
+    (text(APP_DATA.0), text(LOCAL_APP_DATA.0))
 }
 
 /// UTF-16 registry text up to its first NUL. # C: O(data)
@@ -87,15 +124,44 @@ fn string_value(text: &str) -> Value {
 }
 
 impl RegistryStore {
-    /// The account's `AppData` and `Local AppData` shell folders, unexpanded.
-    /// # C: O(depth log N)
-    pub fn logon_shell_folders(&mut self) -> (Option<String>, Option<String>) {
+    /// The logon's writes into the loaded account hive of `user`, whose
+    /// profile directory is `profile` (NT path): the `Shell Folders` cache of
+    /// every resolvable user shell folder, then the `Volatile Environment`.
+    /// Each write is attempted; failures are reported together.
+    /// # C: O(user shell folders × depth log N)
+    pub fn logon(&mut self, user: String, profile: String, computer: Option<String>) -> Result<(), String> {
+        let folders = self.user_shell_folders();
+        let cache = shell_folder_cache(&folders, &profile);
+        let (app_data, local_app_data) = logon_folders(&folders);
+        let mut failures = Vec::new();
+        if !cache.is_empty() { if let Err(error) = self.write_shell_folder_cache(&cache) { failures.push(format!("shell folders: {error:?}")); } }
+        let values = volatile_values(&Logon { user, profile, computer, app_data, local_app_data });
+        if let Err(error) = self.write_logon_environment(&values) { failures.push(format!("volatile environment: {error:?}")); }
+        if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
+    }
+
+    /// The account's user shell folders, unexpanded; none when the key is
+    /// absent. # C: O(depth log N + values)
+    pub fn user_shell_folders(&mut self) -> Vec<(Name, Value)> {
         let Response::Handle { handle, .. } = self.execute(Request::Open { root: Root::CurrentUser, subkey: USER_SHELL_FOLDERS.into(), access: ntsec::access::KEY_READ, options: 0 })
-            else { return (None, None) };
-        let mut read = |name: &str| match self.execute(Request::Query { key: handle, name: name.into() }) { Response::Value(value) => value_text(&value), _ => None };
-        let folders = (read(APP_DATA.0), read(LOCAL_APP_DATA.0));
+            else { return Vec::new() };
+        let folders = match self.execute(Request::EnumValues { key: handle }) { Response::Values(values) => values, _ => Vec::new() };
         self.execute(Request::Close { key: handle });
         folders
+    }
+
+    /// Write `entries` into the account's `Shell Folders` cache as `REG_SZ`,
+    /// creating the key; values not named stay. # C: O(entries × depth log N)
+    pub fn write_shell_folder_cache(&mut self, entries: &[(Name, String)]) -> Result<(), Error> {
+        use ntsec::access::{KEY_READ, KEY_WRITE};
+        let create = Request::Create { root: Root::CurrentUser, subkey: SHELL_FOLDERS.into(), options: 0, access: KEY_READ | KEY_WRITE, security: None, class: Name::new() };
+        let key = match self.execute(create) { Response::Created { handle, .. } => handle, Response::Failure(error) => return Err(error), _ => return Err(Error::InvalidPath) };
+        let mut result = Ok(());
+        for (name, text) in entries {
+            if let Response::Failure(error) = self.execute(Request::Set { key, name: name.clone(), value: string_value(text) }) { result = Err(error); break; }
+        }
+        self.execute(Request::Close { key });
+        result
     }
 
     /// Replace the account's `Volatile Environment` with `values`, as a
