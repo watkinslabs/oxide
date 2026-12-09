@@ -39,6 +39,7 @@ fn main() -> ExitCode {
         "gc"        => gc::cmd_gc(rest),
         "path"      => path::cmd_path(rest),
         "artifacts" => artifacts::cmd_artifacts(rest),
+        "windows-runtime" => rootfs_disks::cmd_windows_runtime(rest),
         "winetest-units"  => winetest::cmd_winetest_units(rest),
         "winetest-report" => winetest::cmd_winetest_report(rest),
         "-h" | "--help" => return usage(),
@@ -51,6 +52,6 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: xtask <kernel|image|grub|qemu-cpu|rootfs|artifacts|test|conformance|winetest-units|winetest-report|gc|path|spec-lint|doc-check|stats> [args]");
+    eprintln!("usage: xtask <kernel|image|grub|qemu-cpu|rootfs|artifacts|windows-runtime|test|conformance|winetest-units|winetest-report|gc|path|spec-lint|doc-check|stats> [args]");
     ExitCode::from(2)
 }

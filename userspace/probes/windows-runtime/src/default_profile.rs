@@ -43,10 +43,21 @@ pub fn publish(source: &Path, users: &Path) -> io::Result<Copied> {
     template_dir(&staging)?;
     copied.dirs += 1;
     if let Err(error) = publish_tree(source, &staging, Path::new(""), &mut copied) { let _ = fs::remove_dir_all(&staging); return Err(error); }
-    if fs::symlink_metadata(&target).is_ok() { fs::rename(&target, &retired)?; }
+    if fs::symlink_metadata(&target).is_ok() { retire(&target, &retired, |from, to| fs::rename(from, to))?; }
     fs::rename(&staging, &target)?;
     if fs::symlink_metadata(&retired).is_ok() { fs::remove_dir_all(&retired)?; }
     Ok(copied)
+}
+
+/// Move the previous template aside. A directory a union mount cannot move
+/// (one from a lower layer, `EXDEV`, as `rename(2)` documents) is removed in
+/// place instead: account sessions wait for setup, so none reads the gap.
+/// # C: O(template tree) on the fallback
+pub fn retire(target: &Path, retired: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    match rename(target, retired) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => fs::remove_dir_all(target),
+        other => other,
+    }
 }
 
 fn publish_tree(source: &Path, target: &Path, relative: &Path, copied: &mut Copied) -> io::Result<()> {

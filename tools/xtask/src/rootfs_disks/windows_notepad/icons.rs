@@ -84,6 +84,9 @@ impl Theme {
     /// A theme rooted at host directory `root` with application `sizes`. # C: O(1)
     pub(super) fn at(root: PathBuf, sizes: Vec<u32>) -> Self { Self { root, sizes, added: Vec::new() } }
 
+    /// Count theme-relative icons another writer already placed in the
+    /// image as added, so the cache rebuild covers them. # C: O(icons)
+    pub(super) fn adopt(&mut self, rels: &[String]) { for rel in rels { if !self.added.contains(rel) { self.added.push(rel.clone()); } } }
     /// Theme-relative paths of the icons added so far.
     pub(super) fn added(&self) -> &[String] { &self.added }
 
