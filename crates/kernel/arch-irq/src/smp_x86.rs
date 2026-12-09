@@ -445,6 +445,7 @@ pub unsafe fn bring_up_aps_x86(_info: &BootInfo) -> usize {
         let Some(id) = u32::try_from(id).ok() else { continue; };
         if id == bsp { continue; }
         if (flags & (::cpu::FLAG_ENABLED | ::cpu::FLAG_ONLINE_CAPABLE)) == 0 { continue; }
+        if !crate::lapic::apic_id_valid(id) { klog::write_raw(b"[SMP] AP APIC ID unaddressable in APIC mode\n"); continue; }
 
         // Per-AP kernel stack + per-CPU page (leaked; live for boot).
         let stack: Box<[u8]> = alloc::vec![0u8; AP_STACK_BYTES].into_boxed_slice();
@@ -453,7 +454,7 @@ pub unsafe fn bring_up_aps_x86(_info: &BootInfo) -> usize {
         let percpu_base = percpu as u64;
         // SAFETY: each AP owns its aligned, zeroed page for the kernel lifetime.
         unsafe { hal_x86_64::preempt_count::retain_page(i, percpu as *mut u8); }
-        hotplug::retain(i, id, stack_top & !0xf);
+        hotplug::retain(i, id, stack_top - AP_STACK_BYTES as u64, stack_top);
         // SAFETY: per-AP slots within the copied blob; we bring up one
         // AP at a time (wait for online below) so no writer races.
         unsafe {

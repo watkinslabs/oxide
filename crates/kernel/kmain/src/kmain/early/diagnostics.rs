@@ -100,3 +100,13 @@ pub(super) fn stack_name_for_fault(va: u64, out: &mut hal_x86_64::StackReport) -
         None => false,
     }
 }
+
+/// Unwinder stack bounds: the mapped kstack-window slot containing `va`.
+/// Lock-free (one tag load + arithmetic); an untagged slot may be unmapped
+/// and is never returned. # C: O(1)
+#[cfg(target_arch = "x86_64")]
+pub(super) fn stack_bounds_for_unwind(va: u64) -> Option<hal_x86_64::stack_info::StackInfo> {
+    let (kind, span) = ::sched::kstack::describe_fault(va)?;
+    ::sched::kstack::classify::is_mapped(kind)
+        .then_some(hal_x86_64::stack_info::StackInfo { lo: span.stack_lo, hi: span.stack_hi })
+}

@@ -62,6 +62,8 @@ pub use nt_callback::{nt_callback_enter, nt_callback_resume};
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub use cpu::{rdmsr, rdmsr_safe, wrmsr, wrmsr_safe};
 pub use cpu::{acpi_mwait, get_user_fs_base, get_user_gs_base, halt, mmio_barrier, safe_halt, set_user_fs_base, set_user_gs_base, writeback_invalidate_cache, X86CpuOps};
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub use cpu::weak_wrmsr_fence;
 pub use cpuid_fault::{cpuid_fault_kind, cpuid_fault_supported, cpuid_faulting_enabled, set_cpuid_faulting,
     misc_features_shadow, misc_features_with_fault, set_misc_features_shadow,
     CPUID_FAULT_AMD, CPUID_FAULT_INTEL, CPUID_FAULT_NONE};
@@ -70,6 +72,7 @@ pub use cpuid::{acpi_mwait_supported, initial_apic_id};
 pub use pkru::{arch_max_pkey, ospke_enabled, pkru_init_value, pkru_write_default, read_pkru, setup_pku, write_pkru};
 pub use debugreg::{validate_addr as validate_dr_addr, validate_dr7, DebugRegs, Dr6Status,
     Dr7Error, HBP_NUM};
+pub use fault::stack_info;
 pub use fault::{
     fault_key, fixup_eligible, VEC_GP, VEC_PF,
     install_fault_handler, install_stack_name_hook, StackReport, install_user_trap_hook,

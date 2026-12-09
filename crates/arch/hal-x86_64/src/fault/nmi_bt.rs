@@ -50,22 +50,17 @@ pub(super) fn nmi_backtrace(f: &PtRegs) {
 }
 
 /// Kernel frame-pointer chain under the interrupted frame: `[fp]` = caller fp,
-/// `[fp+8]` = return address. Bounded to the interrupted stack's 16 KiB above
-/// `rsp` so the walk never leaves the mapped kernel stack.
+/// `[fp+8]` = return address. Every frame is checked against the known stack
+/// it lies on before it is read (`stack_info::unwind`).
 /// # C: O(frames)
-fn emit_frames(mut fp: u64, rsp: u64) {
-    const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
+fn emit_frames(fp: u64, rsp: u64) {
+    use hal::CpuOps;
     const MAX_FRAMES: usize = 16;
-    const STACK_SPAN: u64 = 16 * 1024;
+    let cpu = crate::X86CpuOps::current_cpu() as usize;
     klog::write_primary_raw(b"\n[NMI-BT] trace=");
-    for _ in 0..MAX_FRAMES {
-        if fp < KERNEL_HALF || fp % 8 != 0 || fp < rsp || fp + 16 > rsp.saturating_add(STACK_SPAN) { break; }
-        // SAFETY: fp is 8-aligned and lies within 16 KiB above the interrupted
-        // kernel rsp, which is the live mapped stack of the interrupted context.
-        let (next, ret) = unsafe { (core::ptr::read_volatile(fp as *const u64), core::ptr::read_volatile((fp + 8) as *const u64)) };
-        klog::write_primary_hex_u64(ret); klog::write_primary_raw(b",");
-        if next <= fp { break; }
-        fp = next;
-    }
+    // SAFETY: `unwind` passes only addresses inside a known, mapped stack of
+    // this CPU or the task-stack window, 8-aligned, so the load cannot fault.
+    let read = |a: u64| unsafe { core::ptr::read_volatile(a as *const u64) };
+    super::stack_info::unwind(rsp, fp, MAX_FRAMES, |a| super::stack_info::stack_info(cpu, a), read,
+        |ret| { klog::write_primary_hex_u64(ret); klog::write_primary_raw(b","); });
 }
-

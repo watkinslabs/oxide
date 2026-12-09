@@ -88,3 +88,18 @@ fn flood_raises_the_limit_until_the_queue_drains() {
     while rcu_core(&Busy) {}
     assert_eq!(pending_callbacks(), 0);
 }
+
+#[test]
+fn invoking_callbacks_without_a_completed_period_wakes_no_waiter() {
+    // A synchronize_rcu waiter waits for its grace period only; a callback
+    // batch completing no period must not wake every waiter.
+    let _g = guard();
+    let log = StdArc::new(Mutex::new(Vec::new()));
+    queue_logged(3 * BLIMIT, &log);
+    assert!(first_invoking_pass(&Busy));
+    let epoch = wait_epoch();
+    assert!(rcu_core(&Busy));
+    assert!(!rcu_core(&Busy));
+    assert_eq!(log.lock().unwrap().len(), 3 * BLIMIT);
+    assert_eq!(wait_epoch(), epoch, "callback-only passes must not notify grace-period waiters");
+}

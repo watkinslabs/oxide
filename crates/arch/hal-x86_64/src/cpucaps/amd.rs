@@ -119,6 +119,8 @@ fn e400(c: &mut CpuCaps, model: u32, step: u32) {
 /// # C: O(table)
 pub fn init(c: &mut CpuCaps, p: &mut dyn Probe, rdrand_force: bool) {
     let hv = c.has(HYPERVISOR);
+    // x2APIC and TSC-deadline MSR writes are ordered after prior stores here.
+    c.unset(APIC_MSRS_FENCE);
     match c.id.family {
         AMD_FAM_K8 => {
             if c.id.model < K8_LAHF_LM_FIRST_MODEL && c.has(LAHF_LM) && !hv {

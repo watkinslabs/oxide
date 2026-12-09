@@ -411,6 +411,9 @@ fn init_pmm_and_arch(info: &BootInfo) {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: installed once, pre-SMP, with a fn that lives for the kernel's lifetime and takes no locks.
         unsafe { hal_x86_64::install_stack_name_hook(stack_name_for_fault); }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: installed once, pre-SMP; the fn is 'static, lock-free, and returns only mapped slots.
+        unsafe { hal_x86_64::stack_info::install_stack_bounds_hook(stack_bounds_for_unwind); }
         // Same report on the other arch: the entry asm's `__bad_stack` path
         // states the SP comparison, and this states what the scheduler owns —
         // the slot's kind, the preempt fields, the chain still on the stack.
@@ -473,4 +476,4 @@ use diagnostics::kalloc_current_ctx;
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel", any(feature = "debug-heappoison", feature = "debug-dealloc-diag")))]
 use diagnostics::kalloc_irq_info;
 #[cfg(target_os = "oxide-kernel")] use diagnostics::debug_boot_smokes;
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))] use diagnostics::stack_name_for_fault;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))] use diagnostics::{stack_bounds_for_unwind, stack_name_for_fault};

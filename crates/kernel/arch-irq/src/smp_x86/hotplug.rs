@@ -25,10 +25,12 @@ pub(super) fn wait_online(online: impl Fn() -> bool) -> bool {
 static STACKS: [AtomicU64; cpu::MAX_CPUS] = [const { AtomicU64::new(0) }; cpu::MAX_CPUS];
 static APIC_IDS: [AtomicU32; cpu::MAX_CPUS] = [const { AtomicU32::new(u32::MAX) }; cpu::MAX_CPUS];
 
-/// Retain the successful cold-start tuple for later CPU-up. # C: O(1)
-pub(super) fn retain(logical: usize, apic: u32, stack: u64) {
+/// Retain the cold-start tuple for later CPU-up and register the AP's boot
+/// (idle) stack `[lo, hi)` for the unwinder. # C: O(1)
+pub(super) fn retain(logical: usize, apic: u32, lo: u64, hi: u64) {
     if logical >= cpu::MAX_CPUS { return; }
-    STACKS[logical].store(stack, Ordering::Relaxed);
+    hal_x86_64::stack_info::register_fixed(logical, hal_x86_64::stack_info::FixedStack::Boot, lo, hi);
+    STACKS[logical].store(hi & !0xf, Ordering::Relaxed);
     APIC_IDS[logical].store(apic, Ordering::Release);
 }
 
