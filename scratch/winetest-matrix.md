@@ -748,3 +748,10 @@ Per unit, sweep1/sweep2 (failures: summary count; `*` = no summary line, failing
 | windowscodecs: bmpformat, converter, ddsformat, gifformat, icoformat, info, jpegformat, metadata, palette, pngformat, propertybag, stream, tiffformat, wmpformat | 0 | 0 | 0 | pass |
 
 verify3 (fixed and regression-guard units): shlwapi:ordinal 2 -> 0; propsheet 4 -> 2; msxml3 xmldoc/xmlparser/xmlview, comdlg32:itemdlg pass (KI-2347 did not recur); storage32 pass in 47 s; other 8 shlwapi, domdoc, finddlg, printdlg, combo, header, imagelist, listview, rebar, static, status, toolbar, tooltips, treeview, compobj unchanged. comctl32:button 13 -> 28 and ole32:dragdrop 0 -> 58 ran concurrently (button 15-39 s, dragdrop 39-43 s); dragdrop's lines are the KI-2059 cursor-contention signature, button gains WM_KILLFOCUS in focus sequences. Not attributed: no matched single-unit rerun (boot budget spent).
+
+Serial follow-up (WINETEST_PARALLEL=1, comctl32:button + ole32:dragdrop, floor 60 s; raw /home/nd/oxide/lane-scratch/B4126/{serial4,main5}):
+
+| unit | origin/main c4c548e68 | branch 8dc9d39fe | verdict |
+|---|---|---|---|
+| comctl32:button | 6 failed | 6 failed | equal: verify3's 28 was parallel focus contention (KI-2059) |
+| ole32:dragdrop | 0 failed | 64 failed | regression from 64d005c3d3: captioned style-0 window is WM-managed and placed without position hints (KI-2353); hints added, guest unverified |
