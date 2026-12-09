@@ -167,12 +167,26 @@ fn admit(binding: &Arc<Binding>, prepared: super::queue::Prepared, awaited: bool
         let result = binding.state.lock().queue.enqueue_prepared(prepared, awaited);
         if result.is_ok() { binding.wait.wake_all(); } result
     }, |charge| {
+        trace_full(awaited, charge);
         // SAFETY: Ctx above: no lock held; every room release and the
         // connection's teardown wake this list, and the condition is rechecked.
         let outcome = unsafe { sched::live::wait_event_killable(&binding.wait, || {
             let s = binding.state.lock(); s.queue.is_dead() || s.queue.has_room(charge) }) };
         if outcome == sched::WaitOutcome::Interrupted { super::queue::Park::Fatal } else { super::queue::Park::Woken }
     })
+}
+
+/// One line per admission that found the queue full, so back pressure is
+/// observable where it used to drop a frame. Bounded: a desktop that falls
+/// behind does so for a burst, and the first lines place it. # C: O(1)
+fn trace_full(awaited: bool, charge: usize) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    const BUDGET: u32 = 32;
+    static SPENT: AtomicU32 = AtomicU32::new(0);
+    if SPENT.fetch_add(1, Ordering::Relaxed) >= BUDGET { return; }
+    klog::write_raw(if awaited { b"[WINDOWS-DISPLAY-FULL] awaited=1 charge=" } else { b"[WINDOWS-DISPLAY-FULL] awaited=0 charge=" });
+    klog::write_hex_u64(charge as u64);
+    klog::write_raw(b"\n");
 }
 
 /// Only canonical window owners may supply HWND mutations. No window state is
