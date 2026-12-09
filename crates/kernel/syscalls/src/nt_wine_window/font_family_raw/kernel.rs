@@ -15,7 +15,7 @@ fn prefetch(needed: Prefetch) -> Option<u64> {
 }
 
 fn snapshot(dc: u64) -> Option<(ipc::win32_gdi::Font, ipc::win32_gdi::FontSpace)> {
-    crate::nt_gdi::font_snapshot_for_current(dc).ok()
+    crate::nt_gdi::font_snapshot_for_current(dc).map_err(|status| crate::nt_native_gdi::query_snapshot_refused(dc, status)).ok()
 }
 
 fn immediate(request: Request) -> u64 {

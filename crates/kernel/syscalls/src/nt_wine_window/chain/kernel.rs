@@ -67,7 +67,7 @@ fn binding(family: Family) -> Route {
             .then(|| crate::nt_window::redraw::for_current(a[0], a[1], a[2], a[3] as u32))) as Route,
         Family::NonclientRaw => (|o, a: &Args| crate::nt_nonclient_raw::kernel::route(o, a)) as Route,
         Family::FontQuery => (|o, a: &Args| crate::nt_wine_font_query_contract::route(o, a,
-            |dc| crate::nt_gdi::font_snapshot_for_current(dc).ok(),
+            |dc| crate::nt_gdi::font_snapshot_for_current(dc).map_err(|status| crate::nt_native_gdi::query_snapshot_refused(dc, status)).ok(),
             crate::nt_native_gdi::begin_query_in)) as Route,
         Family::FontFamily => (|o, a: &Args| crate::nt_wine_font_family_contract::kernel::route(o, a)) as Route,
         Family::PropertyRaw => (|o, a: &Args| property_raw::dispatch(o, [a[0], a[1], a[2]])) as Route,

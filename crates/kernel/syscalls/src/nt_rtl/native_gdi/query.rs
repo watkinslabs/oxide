@@ -18,13 +18,13 @@ pub(crate) fn begin_query_checked(request: abi::QueryRequest) -> Option<u64> {
 }
 
 fn begin_checked(request: abi::QueryRequest, space: FontSpace) -> Option<u64> {
-    if !request.valid() { return None; }
+    if !request.valid() { super::query_trace::refused(&request, b"valid"); return None; }
     let head = core::mem::size_of::<abi::QueryRequest>();
     let input = if request.input == 0 { 0 } else { request.count as usize * 2 };
     let mut bytes = Vec::new();
     if bytes.try_reserve_exact(head + input).is_err() { return None; }
     bytes.resize(head + input, 0);
-    if input != 0 && uaccess::copy_from_user(&mut bytes[head..], request.input).is_err() { return None; }
+    if input != 0 && uaccess::copy_from_user(&mut bytes[head..], request.input).is_err() { super::query_trace::refused(&request, b"input"); return None; }
     run_in(request, &mut bytes, head, space)
 }
 
@@ -44,7 +44,11 @@ fn run_in(mut request: abi::QueryRequest, bytes: &mut [u8], head: usize, space: 
         // SAFETY: QueryRequest is a fully initialized integer-only repr(C) record without padding.
         bytes[..head].copy_from_slice(unsafe { core::slice::from_raw_parts((&request as *const abi::QueryRequest).cast(), head) });
     });
-    Some(match output? { 0 => caller.failure(), at => finish(&caller, at, space).unwrap_or(caller.failure()) })
+    let Some(output) = output else { super::query_trace::refused(&caller, b"enter"); return None; };
+    Some(match output {
+        0 => { super::query_trace::refused(&caller, b"backend"); caller.failure() }
+        at => finish(&caller, at, space).unwrap_or_else(|| { super::query_trace::refused(&caller, b"finish"); caller.failure() }),
+    })
 }
 
 /// Validate the backend's answer for the caller's own request and copy it to
@@ -56,7 +60,10 @@ fn finish(req: &abi::QueryRequest, output: u64, space: FontSpace) -> Option<u64>
     if uaccess::copy_from_user(&mut out, output).is_err() { return None; }
     // SAFETY: full initialized byte copy covers the integer-only query result record.
     let out = unsafe { out.as_ptr().cast::<abi::QueryOutput>().read_unaligned() };
-    if !req.accepts(&out) { return None; }
+    if !req.accepts(&out) {
+        super::query_trace::refused(&req, b"accept"); super::query_trace::answer(out.result, out.length);
+        return None;
+    }
     let mut bytes = Vec::new();
     if bytes.try_reserve_exact(out.length as usize).is_err() { return None; }
     bytes.resize(out.length as usize, 0);
@@ -67,11 +74,11 @@ fn finish(req: &abi::QueryRequest, output: u64, space: FontSpace) -> Option<u64>
     let prefix = abi::aux_prefix(&req) as usize;
     let len = bytes.len();
     if out.length as usize >= prefix && prefix != 0
-        && uaccess::copy_to_user(req.aux, &bytes[..prefix]).is_err() { return None; }
+        && uaccess::copy_to_user(req.aux, &bytes[..prefix]).is_err() { super::query_trace::refused(&req, b"aux-copy"); return None; }
     let body = &mut bytes[prefix.min(len)..];
     if space != FontSpace::IDENTITY {
         abi::to_logical(&req, body, |width| space.width_to_logical(width), space.logical_x as f32);
     }
-    if !body.is_empty() && uaccess::copy_to_user(req.output, body).is_err() { return None; }
+    if !body.is_empty() && uaccess::copy_to_user(req.output, body).is_err() { super::query_trace::refused(&req, b"body-copy"); return None; }
     Some(out.result as u64)
 }

@@ -112,6 +112,36 @@ static void widths(HDC hdc, const char *face, int height, int width, int weight,
     DeleteObject(SelectObject(hdc, old));
 }
 
+/* GGO_METRICS with no buffer on a screen and a memory DC, with and without
+ * a logical width: the answer and the error. */
+static void glyph_metrics(void)
+{
+    static const int widths[] = { 0, 7 };
+    HDC dcs[2] = { GetDC(NULL), CreateCompatibleDC(0) };
+    unsigned d, w;
+
+    for (d = 0; d < 2; d++)
+        for (w = 0; w < ARRAYSIZE(widths); w++)
+        {
+            LOGFONTA lf = { 0 };
+            HFONT font, old;
+            GLYPHMETRICS gm = { 0 };
+            DWORD ret;
+
+            lf.lfHeight = 20; lf.lfWidth = widths[w];
+            lstrcpyA(lf.lfFaceName, "Tahoma");
+            font = CreateFontIndirectA(&lf);
+            old = SelectObject(dcs[d], font);
+            SetLastError(0xdeadbeef);
+            ret = GetGlyphOutlineA(dcs[d], 'x', GGO_METRICS, &gm, 0, NULL, &identity);
+            printf("ggo %s|%d ret=%ld err=%lu bb=%u,%u inc=%d\n", d ? "memory" : "screen", widths[w], (long)ret,
+                   GetLastError(), gm.gmBlackBoxX, gm.gmBlackBoxY, gm.gmCellIncX);
+            DeleteObject(SelectObject(dcs[d], old));
+        }
+    ReleaseDC(NULL, dcs[0]);
+    DeleteDC(dcs[1]);
+}
+
 int main(void)
 {
     HDC hdc = GetDC(NULL);
@@ -131,5 +161,6 @@ int main(void)
     widths(hdc, "Tahoma", 20, 30, FW_NORMAL, L"Stock System");
     ReleaseDC(NULL, hdc);
     transformed();
+    glyph_metrics();
     return 0;
 }
