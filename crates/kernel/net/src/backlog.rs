@@ -16,9 +16,10 @@
 // the binary. This was measured, not assumed — see the branch's ledger rows.
 //
 // Module manifest:
-// - limits: backlog length cap, NAPI weight, per-drain budget.
+// - limits: backlog length cap, NAPI weight, per-drain budget and time cap.
 // - queue:  per-CPU `SoftnetData` — input/process queues + softnet counters.
-// - napi:   device poll list (driver bottom halves) reached from one softirq.
+// - napi:   NAPI instance state: schedule from IRQ, complete, enable/disable.
+// - poll_list: per-CPU list of scheduled instances; the NAPI half of a pass.
 // - action: the NET_RX softirq handler and the process-context schedule call.
 // - bh:     the one kernel/hosted difference — how a raise reaches the drain.
 // - softnet: `/proc/net/softnet_stat` row rendering.
@@ -26,6 +27,7 @@
 pub mod limits;
 pub mod queue;
 pub mod napi;
+pub mod poll_list;
 pub mod action;
 mod bh;
 pub mod softnet;
@@ -35,7 +37,9 @@ pub mod softnet;
 mod tests;
 
 pub use action::{install, net_rx_action, net_rx_schedule, net_rx_schedule_ingress};
-pub use limits::{DEV_RX_WEIGHT, NETDEV_BUDGET, NETDEV_MAX_BACKLOG};
-pub use napi::{poll_all, register_poll, unregister_poll};
+pub use limits::{DEV_RX_WEIGHT, NAPI_POLL_WEIGHT, NETDEV_BUDGET, NETDEV_MAX_BACKLOG};
+pub use napi::{__napi_schedule, napi_complete, napi_complete_done, napi_disable, napi_enable,
+               napi_schedule, napi_schedule_prep, netif_napi_add, netif_napi_del, Napi, PollFn};
+pub use poll_list::{NapiPass, PollList};
 pub use queue::{BacklogItem, RxVerdict, SoftnetData, SoftnetRow};
 pub use softnet::render_softnet_stat;

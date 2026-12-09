@@ -39,12 +39,11 @@ impl Controller {
     /// Returns the mapped register-file byte extent for PCI MSI-X validation.
     /// # C: O(1)
     pub fn mmio_bytes(&self) -> u64 { self.map.bytes() }
-    /// Completes one deferred interrupt poll without losing a masked cause.
+    /// Reads (and clears) ICR while masked: true = a cause arrived during the poll.
     /// # C: O(1)
-    pub fn complete_poll(&self) -> bool {
-        if self.read(regs::ICR) != 0 { return true; }
-        self.write(regs::IMS, regs::IMS_DEFAULT); let _ = self.read(regs::IMS); false
-    }
+    pub fn pending_cause(&self) -> bool { self.read(regs::ICR) != 0 }
+    /// Re-enables the default causes after NAPI completion. # C: O(1)
+    pub fn unmask(&self) { self.write(regs::IMS, regs::IMS_DEFAULT); let _ = self.read(regs::IMS); }
 
     /// Returns the controller MAC address only when the receive address is valid.
     /// # C: O(1)

@@ -2,18 +2,19 @@ use core::sync::atomic::Ordering;
 
 use super::{
     DeviceKey,
-    SOFTIRQ_INSTALLED,
     VIRTIO_NET_HDR_LEN,
 };
 
 // Module manifest: assignment owns descriptor generations; metadata decodes
-// virtio headers; runtime owns per-device RX registration and lifecycle.
+// virtio headers; runtime owns per-device RX registration and lifecycle;
+// napi owns each device's NAPI instance and its poll.
 pub(super) mod assignment;
 mod metadata;
+pub(super) mod napi;
 mod runtime;
 use assignment::completion;
 pub(super) use runtime::{clear_softirq_ip_for_owner,
-    install_rx_runtime, remove_rx_runtime_for, rx_runtime_empty,
+    install_rx_runtime, remove_rx_runtime_for,
     set_rx_generation_for_owner, set_softirq_ip_for_owner};
 // Reached only from `modern.rs`'s `#[cfg(test)]` import and the tests module.
 #[cfg(test)]
@@ -26,71 +27,40 @@ const VIRTQ_AVAIL_ELEM_BYTES: usize = 2;
 const VIRTQ_USED_HEADER_BYTES: usize = 4;
 const VIRTQ_USED_ELEM_BYTES: usize = 8;
 
-/// Put this driver's RX poll routine on the shared NET_RX poll list. The entry
-/// belongs to the virtio-net device lifetime, not to boot or the transport
-/// layer. It is a poll-list entry rather than the softirq slot itself: one slot
-/// serves every RX source, and a driver that claimed the slot would displace
-/// the receive backlog and any other driver that probed before it.
-/// # C: O(1)
-pub fn install_rx_softirq_handler() {
-    if !SOFTIRQ_INSTALLED.swap(true, Ordering::AcqRel) {
-        #[cfg(target_os = "oxide-kernel")]
-        assert!(net::backlog::register_poll(rx_drain_softirq), "NET_RX poll list full");
-    }
-}
-
-/// Take this driver's RX poll routine off the list. Called after the device is
-/// reset during remove.
-/// # C: O(1)
-pub fn uninstall_rx_softirq_handler() {
-    if SOFTIRQ_INSTALLED.swap(false, Ordering::AcqRel) {
-        #[cfg(target_os = "oxide-kernel")]
-        net::backlog::unregister_poll(rx_drain_softirq);
-    }
-}
-
-pub(super) fn release_rx_shared_runtime_if_last(last_runtime: bool) {
-    if last_runtime {
-        uninstall_rx_softirq_handler();
-    }
-}
-
-/// Softirq slot handler. Drains pending RX into the net stack.
-/// Bails fast when no iface stashed (boot ordering) or RX queue empty
-/// (poll_into_stack returns 0 in either case).
-/// # C: O(rx_drain)
-#[cfg(target_os = "oxide-kernel")]
-pub fn rx_drain_softirq() {
-    for runtime in runtime::snapshot() {
-        let _ = poll_into_stack_for(runtime.device_key, runtime.iface, &runtime.owner,
-            runtime.generation, runtime.ip);
-    }
-}
-
-/// Raise the virtio-net RX softirq from device IRQ context. Actual ring walking
-/// belongs to `rx_drain_softirq`, which runs as the NetRx bottom half.
-/// # C: O(1)
-pub fn raise_rx() { softirq::raise(softirq::Slot::NetRx); }
+/// Queue interrupt (and registration/resume kick): schedule the devices'
+/// NAPI instances. Ring walking belongs to their polls on NET_RX.
+/// # Ctx: hard IRQ or process # C: O(napi::MAX_RX_NAPI)
+pub fn raise_rx() { napi::schedule_all(); }
 
 // -------- F59-13: poll RX into the kernel net stack -------------------
 //
-// `poll_into_stack_for(device_key, iface)` drains one device once and dispatches each
+// `poll_into_stack_for(device_key, iface, budget)` drains up to `budget` used
+// entries of one device and dispatches each
 // frame through `NetStack::deliver_ethernet_meta_in`, the canonical L2
 // observer/bridge/L3 path. The stack owns neighbour learning and ARP replies.
 // Intended call site is a periodic kthread or per-tick hook; v1 invokes it once at boot for a
 // diagnostic line, replacing the explicit ARP+ICMP probes once the
-// stack is fully wired (F59-14+). Returns frames consumed.
-/// # C: O(N used * frame_len)
+// stack is fully wired (F59-14+). Returns used entries consumed (NAPI work).
+/// # C: O(budget * frame_len)
 #[cfg(target_os = "oxide-kernel")]
 pub fn poll_into_stack_for(device_key: DeviceKey, iface: net::NetIfaceId,
                            owner: &alloc::sync::Arc<dyn net::NetDev>, generation: u64,
-                           _our_ip: [u8; 4]) -> usize {
+                           budget: usize) -> usize {
     let stack = net::sock::stack();
     let Some(lease) = stack.ifaces.acquire_ingress_for(iface, owner) else { return 0 };
     if lease.generation() != generation { return 0; }
-    rx_poll_for(device_key, owner, generation, |f: &[u8], metadata| {
+    rx_poll_for(device_key, owner, generation, budget, |f: &[u8], metadata| {
         let _ = stack.deliver_ethernet_meta_in(&lease, f, metadata);
-    })
+    }).consumed
+}
+
+/// What one [`rx_poll_for`] call did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RxPoll {
+    /// Frames handed to the callback.
+    pub delivered: usize,
+    /// Used-ring entries retired, delivered or dropped; at most the budget.
+    pub consumed: usize,
 }
 
 // -------- F59-02: RX poll on the modern transport ----------------------
@@ -104,14 +74,14 @@ pub fn poll_into_stack_for(device_key: DeviceKey, iface: net::NetIfaceId,
 // Cursors live in the per-device runtime record and are incremented only inside
 // rx_poll while holding the virtio-net device-table lock.
 
-/// Drain pending RX completions for the named transport and assignment
-/// generation, invoking `cb` for each current frame body (Ethernet header +
+/// Drain up to `budget` pending RX completions for the named transport and
+/// assignment generation, invoking `cb` for each current frame body (Ethernet header +
 /// payload, virtio_net_hdr stripped). Re-publishes the same descriptor tagged
 /// with the current generation and kicks the device once if any descriptor
 /// completed.
 ///
-/// Returns frames delivered. Returns 0 if the device isn't initialized
-/// or the device hasn't advanced its used.idx since the last call.
+/// Returns frames delivered and entries consumed; both 0 if the device isn't
+/// initialized or the device hasn't advanced its used.idx since the last call.
 ///
 /// # C: O(frames_in_flight)
 /// # Lk: takes the virtio-net device-table lock across ring read + avail publish, drops it
@@ -121,21 +91,23 @@ pub fn poll_into_stack_for(device_key: DeviceKey, iface: net::NetIfaceId,
 ///       so the device can safely overwrite RX buffers once republished.
 pub fn rx_poll_for<F: FnMut(&[u8], net::PacketRxMetadata)>(device_key: DeviceKey,
                                     owner: &alloc::sync::Arc<dyn net::NetDev>,
-                                    expected_generation: u64, mut cb: F) -> usize {
+                                    expected_generation: u64, budget: usize,
+                                    mut cb: F) -> RxPoll {
+    let none = RxPoll::default();
     let Some(runtime) = runtime::net_runtime_for(device_key, owner, expected_generation)
-        else { return 0 };
+        else { return none };
     let current_generation = runtime.rx_assignments.current();
-    if expected_generation != current_generation { return 0; }
+    if expected_generation != current_generation { return none; }
     let mut g = super::MODERN_DEVS.lock();
     let Some(s) = g.iter_mut().find(|state| state.device_key == device_key) else {
-        return 0;
+        return none;
     };
     if !s.rxq.is_runtime_valid() || s.rx_bufs.is_empty() {
-        return 0;
+        return none;
     }
 
     let hhdm = s.hhdm;
-    if hhdm == 0 { return 0; }
+    if hhdm == 0 { return none; }
 
     let used_va  = hhdm.wrapping_add(s.rxq.device_pa);
     let avail_va = hhdm.wrapping_add(s.rxq.driver_pa);
@@ -155,16 +127,18 @@ pub fn rx_poll_for<F: FnMut(&[u8], net::PacketRxMetadata)>(device_key: DeviceKey
     };
     core::sync::atomic::fence(Ordering::Acquire);
     let mut last = s.rx_last_used;
-    if dev_used_idx == last { return 0; }
+    if dev_used_idx == last { return none; }
 
     let mut delivered = 0usize;
+    let mut consumed = 0usize;
     let mut repost_ids: alloc::vec::Vec<u16> = alloc::vec::Vec::new();
     // Collect frame copies under the lock so we can safely drop the
     // lock before invoking cb (cb's TCP-stack path may re-take it via
     // tx_frame when emitting an ACK — UP spinlock self-deadlock).
     let mut frames: alloc::vec::Vec<(alloc::vec::Vec<u8>, net::PacketRxMetadata)> =
         alloc::vec::Vec::new();
-    while last != dev_used_idx {
+    while last != dev_used_idx && consumed < budget {
+        consumed += 1;
         let slot = (last as usize) % rxq_size;
         // used.ring[slot] = { u32 id; u32 len; } at +4 + slot*8.
         // SAFETY: device populated this slot before bumping used.idx;
@@ -299,5 +273,5 @@ pub fn rx_poll_for<F: FnMut(&[u8], net::PacketRxMetadata)>(device_key: DeviceKey
     // Everything this poll drained has been handed to the protocol, so the
     // receive batch is over: runs still open in it accept nothing further.
     net::udp_gro::end_rx_batch();
-    delivered
+    RxPoll { delivered, consumed }
 }

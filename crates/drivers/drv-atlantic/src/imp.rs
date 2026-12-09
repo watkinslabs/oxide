@@ -18,8 +18,8 @@ const ENDPOINT_SETUP: u8 = 1;
 const ENDPOINT_ACTIVE: u8 = 2;
 const ENDPOINT_HANDLING: u8 = 3;
 
-struct Endpoint { state: AtomicU8, mmio: AtomicU64, in_handler: AtomicU32, polling: AtomicBool }
-impl Endpoint { const fn new() -> Self { Self { state: AtomicU8::new(ENDPOINT_FREE), mmio: AtomicU64::new(0), in_handler: AtomicU32::new(0), polling: AtomicBool::new(false) } } }
+struct Endpoint { state: AtomicU8, mmio: AtomicU64, in_handler: AtomicU32, napi: net::backlog::Napi }
+impl Endpoint { const fn new() -> Self { Self { state: AtomicU8::new(ENDPOINT_FREE), mmio: AtomicU64::new(0), in_handler: AtomicU32::new(0), napi: net::backlog::Napi::new() } } }
 static ENDPOINTS: [Endpoint; MAX_DEVICES] = [const { Endpoint::new() }; MAX_DEVICES];
 
 struct AtlanticNetDev {
@@ -58,11 +58,12 @@ impl net::NetDev for AtlanticNetDev {
 fn endpoint_claim(mmio: u64) -> Option<usize> {
     for (index, endpoint) in ENDPOINTS.iter().enumerate() {
         if endpoint.state.compare_exchange(ENDPOINT_FREE, ENDPOINT_SETUP, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            endpoint.mmio.store(mmio, Ordering::Release); endpoint.in_handler.store(0, Ordering::Release); endpoint.polling.store(false, Ordering::Release); return Some(index);
+            endpoint.mmio.store(mmio, Ordering::Release); endpoint.in_handler.store(0, Ordering::Release); net::backlog::netif_napi_add(&endpoint.napi, poll_rx, index); net::backlog::napi_enable(&endpoint.napi); return Some(index);
         }
     } None
 }
-fn endpoint_release(index: usize) { let endpoint = &ENDPOINTS[index]; endpoint.mmio.store(0, Ordering::Release); endpoint.polling.store(false, Ordering::Release); endpoint.state.store(ENDPOINT_FREE, Ordering::Release); }
+/// Waits out any queued or running poll before the slot is reused.
+fn endpoint_release(index: usize) { let endpoint = &ENDPOINTS[index]; net::backlog::napi_disable(&endpoint.napi); net::backlog::netif_napi_del(&endpoint.napi); endpoint.mmio.store(0, Ordering::Release); endpoint.state.store(ENDPOINT_FREE, Ordering::Release); }
 fn hard_msi() { let _ = hard_irq(); }
 fn hard_irq() -> bool {
     let mut pending = false;
@@ -71,17 +72,17 @@ fn hard_irq() -> bool {
         endpoint.in_handler.fetch_add(1, Ordering::AcqRel); let mmio = endpoint.mmio.load(Ordering::Acquire);
         // SAFETY: an ACTIVE endpoint retains this mapped register file until its handler count reaches zero.
         let status = unsafe { core::ptr::read_volatile((mmio + regs::IRQ_STATUS) as *const u32) };
-        if status != 0 && endpoint.polling.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if status != 0 && net::backlog::napi_schedule_prep(&endpoint.napi) {
             // SAFETY: this handler exclusively masks and acknowledges its live hardware source before deferred polling.
             unsafe { core::ptr::write_volatile((mmio + regs::IRQ_MASK_CLEAR) as *mut u32, regs::IRQ_MASK_ALL); core::ptr::write_volatile((mmio + regs::IRQ_STATUS_CLEAR) as *mut u32, status); }
-            pending = true;
+            net::backlog::__napi_schedule(&endpoint.napi); pending = true;
         } else if status != 0 {
             // SAFETY: AQC113 interrupt status is write-one-to-clear and this endpoint still owns the source.
             unsafe { core::ptr::write_volatile((mmio + regs::IRQ_STATUS_CLEAR) as *mut u32, status); }
         }
         endpoint.in_handler.fetch_sub(1, Ordering::Release); endpoint.state.store(ENDPOINT_ACTIVE, Ordering::Release);
     }
-    if pending { net::backlog::net_rx_schedule_ingress(); } pending
+    pending
 }
 fn bind_pci_message(bdf: pci::Bdf, endpoint: usize, controller: &Controller) -> Option<pci_irq::Binding> {
     let binding = pci_irq::request(bdf, pci_irq::BarMapping { bar: 0, base_va: controller.mmio_base(), bytes: controller.mmio_bytes(), offset: 0 }, arch_irq::DeviceAction::Atlantic, hard_msi)?;
@@ -91,20 +92,27 @@ fn release_irq(binding: pci_irq::Binding, endpoint: usize) { while ENDPOINTS[end
 
 struct Record { bdf: pci::Bdf, command: u16, irq: pci_irq::Binding, dev: Arc<AtlanticNetDev> }
 static DEVICES: Spinlock<Vec<Record>, DriverLockClass> = Spinlock::new(Vec::new());
-static POLL_INSTALLED: AtomicBool = AtomicBool::new(false);
 static NEXT_NAME: AtomicU32 = AtomicU32::new(0);
 fn release_dev(dev: &AtlanticNetDev) { if let Some(controller) = dev.controller.lock_bh::<sched::bh::SchedBh>().take() { controller.release(); } }
-fn poll_rx() {
-    let devices: Vec<Arc<AtlanticNetDev>> = DEVICES.lock_bh::<sched::bh::SchedBh>().iter().map(|record| record.dev.clone()).collect(); let stack = net::sock::stack();
-    for dev in devices {
-        if dev.removed.load(Ordering::Acquire) { continue; } let raw = dev.iface.load(Ordering::Acquire); if raw == 0 { continue; }
-        let iface = net::NetIfaceId::from_raw(raw as u32); let generation = dev.generation.load(Ordering::Acquire);
-        let (frames, more) = match dev.controller.lock_bh::<sched::bh::SchedBh>().as_mut() { Some(controller) => controller.take_rx(net::backlog::DEV_RX_WEIGHT), None => continue };
-        for frame in frames { let mut pkt = net::Pkt::new_with_headroom(net::DEFAULT_HEADROOM, frame.len()); pkt.data_mut().copy_from_slice(&frame); let _ = stack.netif_rx_ethernet(iface, generation, pkt, net::PacketRxMetadata::default()); }
-        if more { net::backlog::net_rx_schedule_ingress(); }
-        else { let mut guard = dev.controller.lock_bh::<sched::bh::SchedBh>(); if let Some(controller) = guard.as_mut() { if controller.irq_status() != 0 { net::backlog::net_rx_schedule_ingress(); } else { ENDPOINTS[dev.endpoint].polling.store(false, Ordering::Release); controller.enable_irq(dev.irq_control); } } }
-    }
+/// NAPI poll for the controller on endpoint `napi.ctx()`; scheduled only by
+/// `hard_irq` with the causes masked. # Ctx: NET_RX bottom half # C: O(budget frames)
+fn poll_rx(napi: &'static net::backlog::Napi, budget: usize) -> usize {
+    let endpoint = napi.ctx();
+    let dev = DEVICES.lock_bh::<sched::bh::SchedBh>().iter().find(|record| record.dev.endpoint == endpoint).map(|record| record.dev.clone());
+    let Some(dev) = dev.filter(|dev| !dev.removed.load(Ordering::Acquire)) else { net::backlog::napi_complete(napi); return 0; };
+    let raw = dev.iface.load(Ordering::Acquire); if raw == 0 { net::backlog::napi_complete(napi); return 0; }
+    let iface = net::NetIfaceId::from_raw(raw as u32); let generation = dev.generation.load(Ordering::Acquire);
+    let Some((frames, more)) = dev.controller.lock_bh::<sched::bh::SchedBh>().as_mut().map(|controller| controller.take_rx(budget)) else { net::backlog::napi_complete(napi); return 0; };
+    let work = frames.len(); let stack = net::sock::stack();
+    for frame in frames { let mut pkt = net::Pkt::new_with_headroom(net::DEFAULT_HEADROOM, frame.len()); pkt.data_mut().copy_from_slice(&frame); let _ = stack.netif_rx_ethernet(iface, generation, pkt, net::PacketRxMetadata::default()); }
+    if more || work >= budget { return budget; }
+    let mut guard = dev.controller.lock_bh::<sched::bh::SchedBh>(); let Some(controller) = guard.as_mut() else { net::backlog::napi_complete(napi); return 0; };
+    // A cause latched while masked owes one more poll.
+    if controller.irq_status() != 0 { return budget; }
+    if net::backlog::napi_complete_done(napi, work) { controller.enable_irq(dev.irq_control); }
+    work
 }
+
 fn enable_bus_master(bdf: pci::Bdf) -> Option<u16> { #[cfg(target_arch = "x86_64")] { hal_x86_64::pci::EcamPci::from_published().map(|reader| pci::enable_mem_bus_master(&reader, bdf)) } #[cfg(target_arch = "aarch64")] { hal_aarch64::pci::EcamPci::from_published().map(|reader| pci::enable_mem_bus_master(&reader, bdf)) } }
 fn restore_bus_master(bdf: pci::Bdf, command: u16) { #[cfg(target_arch = "x86_64")] if let Some(reader) = hal_x86_64::pci::EcamPci::from_published() { let _ = pci::restore_mem_bus_master(&reader, bdf, command); } #[cfg(target_arch = "aarch64")] if let Some(reader) = hal_aarch64::pci::EcamPci::from_published() { let _ = pci::restore_mem_bus_master(&reader, bdf, command); } }
 fn supported(device: &drv::Device) -> bool { device.bus == "pci" && device.class == ETHERNET_CLASS && device.vendor_id == VENDOR_AQUANTIA && device.device_id == DEVICE_AQC113 }
@@ -113,7 +121,6 @@ fn remove_bdf(bdf: pci::Bdf) {
     record.dev.removed.store(true, Ordering::Release); let iface = record.dev.iface.swap(0, Ordering::AcqRel); if iface != 0 { let _ = net::sock::stack().unregister_iface_current(net::NetIfaceId::from_raw(iface as u32)); }
     if let Some(controller) = record.dev.controller.lock_bh::<sched::bh::SchedBh>().as_mut() { controller.stop(); }
     release_irq(record.irq, record.dev.endpoint); release_dev(&record.dev); restore_bus_master(record.bdf, record.command);
-    if DEVICES.lock_bh::<sched::bh::SchedBh>().is_empty() && POLL_INSTALLED.swap(false, Ordering::AcqRel) { net::backlog::unregister_poll(poll_rx); }
 }
 
 pub struct AtlanticDriver;
@@ -135,7 +142,6 @@ impl drv::Driver for AtlanticDriver {
         let Some(reg) = stack.prepare_parented_iface(owner, device.clone(), &namespace) else { release_irq(irq, endpoint); release_dev(&dev); restore_bus_master(bdf, command); return Err(drv::Error::ProbeFailed); };
         dev.iface.store(reg.id().raw() as u64, Ordering::Release); dev.generation.store(reg.generation(), Ordering::Release);
         if !stack.publish_iface(reg) { dev.iface.store(0, Ordering::Release); release_irq(irq, endpoint); release_dev(&dev); restore_bus_master(bdf, command); return Err(drv::Error::ProbeFailed); }
-        if !POLL_INSTALLED.swap(true, Ordering::AcqRel) && !net::backlog::register_poll(poll_rx) { POLL_INSTALLED.store(false, Ordering::Release); let _ = stack.unregister_iface_current(net::NetIfaceId::from_raw(dev.iface.swap(0, Ordering::AcqRel) as u32)); release_irq(irq, endpoint); release_dev(&dev); restore_bus_master(bdf, command); return Err(drv::Error::ProbeFailed); }
         DEVICES.lock_bh::<sched::bh::SchedBh>().push(Record { bdf, command, irq, dev }); Ok(())
     }
     fn remove(&self, device: &drv::Device) { if let Some(bdf) = pci::parse_bdf_addr(&device.addr) { remove_bdf(bdf); } }

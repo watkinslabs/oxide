@@ -38,3 +38,16 @@ pub(super) fn schedule() {
 
 #[cfg(not(target_os = "oxide-kernel"))]
 const HOSTED_MAX_PASSES: usize = 10;
+
+/// Kernel: mark NET_RX pending on this CPU; it runs at the IRQ tail or in
+/// ksoftirqd. Safe from hard IRQ. # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+pub(super) fn raise_net_rx() {
+    super::action::install();
+    softirq::raise(softirq::Slot::NetRx);
+}
+
+/// Hosted: no IRQ tail exists, so a scheduled instance waits for the next
+/// explicit pass (`net_rx_run`). # C: O(1)
+#[cfg(not(target_os = "oxide-kernel"))]
+pub(super) fn raise_net_rx() {}

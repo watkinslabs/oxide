@@ -87,7 +87,6 @@ use bh_lock::DriverBhLock;
 
 static MODERN_DEVS: DriverBhLock<alloc::vec::Vec<ModernNetState>> =
     DriverBhLock::new(alloc::vec::Vec::new());
-static SOFTIRQ_INSTALLED: AtomicBool = AtomicBool::new(false);
 static CONFIG_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "oxide-kernel")]
 static CONFIG_WORK_QUEUED: AtomicBool = AtomicBool::new(false);
@@ -124,15 +123,10 @@ use netdev::{ensure_net_runtime, net_runtime_for, remove_net_runtime, NET_RUNTIM
 mod rx;
 #[cfg(test)]
 use rx::set_softirq_ip_for_iface;
-pub use rx::{
-    install_rx_softirq_handler,
-    raise_rx,
-    rx_poll_for,
-    uninstall_rx_softirq_handler,
-};
+pub use rx::{raise_rx, rx_poll_for, RxPoll};
 #[cfg(target_os = "oxide-kernel")]
-pub use rx::{poll_into_stack_for, rx_drain_softirq};
-use rx::{install_rx_runtime, release_rx_shared_runtime_if_last, remove_rx_runtime_for};
+pub use rx::poll_into_stack_for;
+use rx::{install_rx_runtime, remove_rx_runtime_for};
 #[cfg(test)]
 use rx::{clear_rx_runtime, first_iface_ip_for, set_softirq_iface};
 
