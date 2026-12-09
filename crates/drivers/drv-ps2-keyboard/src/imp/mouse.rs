@@ -6,11 +6,10 @@ use hal_x86_64::X86IrqGate;
 
 use sync::{Spinlock, TaskList as DriverLockClass};
 
-use crate::ps2_mouse::{Assembler, Packet, PacketMode};
+use crate::ps2_mouse::{Assembler, Packet, PacketMode, AUX_PHYS, PSMOUSE_VENDOR};
 
 const PLATFORM_MOUSE_ID: u32 = 0x8042_0002;
 const BUS_I8042: u16 = 0x11;
-const MOUSE_NAME: &[u8] = b"PS/2 Generic Mouse";
 
 pub(super) struct Mouse {
     handle: input::DeviceHandle,
@@ -34,8 +33,8 @@ fn emit(packet: Packet, handle: &input::DeviceHandle) {
     let _ = handle.report(input::EV_KEY, input::BTN_MIDDLE, i32::from(packet.middle));
     if packet.wheel != 0 { let _ = handle.report(input::EV_REL, input::REL_WHEEL, i32::from(packet.wheel)); }
     if packet.hwheel != 0 { let _ = handle.report(input::EV_REL, REL_HWHEEL, i32::from(packet.hwheel)); }
-    let _ = handle.report(input::EV_KEY, BTN_SIDE, i32::from(packet.side));
-    let _ = handle.report(input::EV_KEY, BTN_EXTRA, i32::from(packet.extra));
+    if let Some(side) = packet.side { let _ = handle.report(input::EV_KEY, BTN_SIDE, i32::from(side)); }
+    if let Some(extra) = packet.extra { let _ = handle.report(input::EV_KEY, BTN_EXTRA, i32::from(extra)); }
     let _ = handle.report(input::EV_SYN, input::SYN_REPORT, 0);
 }
 
@@ -43,10 +42,16 @@ fn emit(packet: Packet, handle: &input::DeviceHandle) {
 /// # C: O(KEY_CNT + ABS_CNT)
 pub(super) fn install_device(mode: PacketMode) -> bool {
     let mut dev = input::VirtioInputDev::empty_platform_boxed(PLATFORM_MOUSE_ID);
+    let name = mode.name();
     dev.ids.bustype = BUS_I8042;
-    dev.name[..MOUSE_NAME.len()].copy_from_slice(MOUSE_NAME);
-    dev.name_len = MOUSE_NAME.len();
+    dev.ids.vendor = PSMOUSE_VENDOR;
+    dev.ids.product = mode.product();
+    dev.name[..name.len()].copy_from_slice(name);
+    dev.name_len = name.len();
     dev.name_present = true;
+    dev.phys[..AUX_PHYS.len()].copy_from_slice(AUX_PHYS);
+    dev.phys_len = AUX_PHYS.len();
+    dev.phys_present = true;
     set_bit(&mut dev.ev_bits, input::EV_KEY);
     set_bit(&mut dev.ev_bits, input::EV_REL);
     set_bit(&mut dev.key_bits.bits, input::BTN_LEFT);
