@@ -276,6 +276,17 @@ pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path, theme: &mut
     Ok(staged)
 }
 
+/// Drive directories applications and the in-tree test programs install
+/// into, the system folder excepted: their files are theirs. # C: O(manifest)
+pub(super) fn install_dirs(manifest: &str) -> Result<Vec<String>, String> {
+    let mut dirs: Vec<String> = parse(manifest)?.iter().map(|app| app.install.as_str())
+        .chain(super::programs::PROGRAMS.iter().map(|program| program.4))
+        .filter_map(drive_path).filter(|dir| dir != super::system32::SYSTEM32).collect();
+    dirs.sort();
+    dirs.dedup();
+    Ok(dirs)
+}
+
 /// The host application cache. # C: O(1)
 pub(super) fn cache() -> PathBuf { std::env::var_os(CACHE_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CACHE)) }
 

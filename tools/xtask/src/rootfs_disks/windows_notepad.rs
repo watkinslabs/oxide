@@ -8,7 +8,7 @@
 //! `icon_image`/`icon_resources` (program icons), `apps`/`app_config`/
 //! `programs` (dev-image applications and test programs), `desktop_db`
 //! (the dev image's desktop database), `catalog`/`payload` (provenance and
-//! payload gates), `export` (package artifact).
+//! payload gates), `setup_state` (a set-up image's machine state for the package), `export` (package artifact).
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,7 @@ mod payload;
 mod profile;
 mod programs;
 mod runtime;
+mod setup_state;
 mod system32;
 mod tree;
 pub(crate) use export::cmd_windows_runtime;

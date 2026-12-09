@@ -5,12 +5,12 @@
 //! `disable` never reruns it; an absent record always does.
 
 /// Record file name in the machine configuration directory.
-pub(super) const RECORD: &str = ".update-timestamp";
+pub(crate) const RECORD: &str = ".update-timestamp";
 const DISABLED: &str = "disable";
 
 /// Whether `record` (absent: `None`) holds the install of a `wine.inf` with
 /// mtime `inf_mtime`, so the installer leaves the machine as it is. # C: O(record)
-pub(super) fn current(record: Option<&str>, inf_mtime: u64) -> bool {
+pub(crate) fn current(record: Option<&str>, inf_mtime: u64) -> bool {
     let Some(text) = record else { return false };
     if text.starts_with(DISABLED) { return true; }
     let digits: String = text.trim_start().chars().take_while(char::is_ascii_digit).collect();

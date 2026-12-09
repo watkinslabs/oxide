@@ -19,8 +19,9 @@ pub(super) struct Tree { pub nodes: Vec<Node> }
 const GROUPS: [(u32, &str); 2] = [(0, "root"), (10, "wheel")];
 const DIR_TYPE: u32 = 0o040000;
 const FILE_TYPE: u32 = 0o100000;
-/// Configuration under `/etc` an administrator may edit; an upgrade keeps the edit.
-const CONFIG_ROOT: &str = "/etc/";
+/// Configuration an administrator may edit and machine state the services
+/// rewrite (`31x§2`); an upgrade keeps the local copy.
+const CONFIG_ROOTS: [&str; 2] = ["/etc/", "/var/lib/oxide/windows/"];
 
 impl Tree {
     /// # C: O(1)
@@ -29,6 +30,10 @@ impl Tree {
     pub(super) fn file(&mut self, path: &str, source: PathBuf, mode: u32) { self.nodes.push(Node { path: path.into(), kind: Kind::File(source), mode, gid: 0 }); }
     /// # C: O(1)
     pub(super) fn link(&mut self, path: &str, target: &str) { self.nodes.push(Node { path: path.into(), kind: Kind::Link(target.into()), mode: 0o777, gid: 0 }); }
+    /// Replace the node at `node.path`, in place, or append it. # C: O(nodes)
+    pub(super) fn put(&mut self, node: Node) {
+        match self.nodes.iter_mut().find(|have| have.path == node.path) { Some(have) => *have = node, None => self.nodes.push(node) }
+    }
     /// # C: O(nodes)
     pub(super) fn get(&self, path: &str) -> Option<&Node> { self.nodes.iter().find(|node| node.path == path) }
 
@@ -84,7 +89,7 @@ impl Tree {
             let attr = format!("%attr({:o},root,{group})", node.mode);
             match node.kind {
                 Kind::Dir => out.push_str(&format!("%dir {attr} \"{}\"\n", node.path)),
-                Kind::File(_) if node.path.starts_with(CONFIG_ROOT) => out.push_str(&format!("%config(noreplace) {attr} \"{}\"\n", node.path)),
+                Kind::File(_) if CONFIG_ROOTS.iter().any(|root| node.path.starts_with(root)) => out.push_str(&format!("%config(noreplace) {attr} \"{}\"\n", node.path)),
                 Kind::File(_) => out.push_str(&format!("{attr} \"{}\"\n", node.path)),
                 Kind::Link(_) => out.push_str(&format!("\"{}\"\n", node.path)),
             }
