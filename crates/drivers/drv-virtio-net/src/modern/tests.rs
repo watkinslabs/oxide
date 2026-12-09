@@ -4,6 +4,7 @@ mod tx_ring;
 mod uninstall;
 mod support;
 mod carrier;
+mod rx_budget;
     use super::*;
     use super::netdev::set_test_unregister_netdev;
     use support::{install_test_rx, set_test_rx};
@@ -66,7 +67,6 @@ use core::sync::atomic::Ordering;
         NET_RUNTIMES.lock().clear();
         clear_rx_runtime();
         state::clear_test_released_frames();
-        uninstall_rx_softirq_handler();
         set_test_unregister_netdev(true);
     }
 
@@ -220,7 +220,7 @@ use core::sync::atomic::Ordering;
         assert!(registered_iface_for(key(5)).is_none());
         assert!(net_runtime_for(key(5)).is_none());
         assert!(first_iface_ip_for(key(5)).is_none());
-        assert!(!SOFTIRQ_INSTALLED.load(Ordering::Acquire));
+        assert!(!rx::napi::attached(key(5)), "uninstall releases the device's NAPI instance");
         assert_eq!(state::test_released_frames(), 2);
         assert_eq!(state::test_resets(), 1);
     }
@@ -417,7 +417,7 @@ use core::sync::atomic::Ordering;
         clear_test_state();
         let _ = install_test_rx(key(0x0012_0304), net::NetIfaceId::from_raw(9));
         let _ = install_test_rx(key(0x0012_0305), net::NetIfaceId::from_raw(10));
-        assert!(SOFTIRQ_INSTALLED.load(Ordering::Acquire));
+        assert!(rx::napi::attached(key(0x0012_0304)) && rx::napi::attached(key(0x0012_0305)));
         assert_eq!(first_iface_ip_for(key(0x0012_0304)), Some(net::Ipv4Addr::new(0, 0, 0, 0)));
         assert_eq!(first_iface_ip_for(key(0x0012_0305)), Some(net::Ipv4Addr::new(0, 0, 0, 0)));
         assert!(set_softirq_ip_for_iface(net::NetIfaceId::from_raw(9), [10, 0, 0, 3]));
@@ -451,15 +451,14 @@ use core::sync::atomic::Ordering;
         let empty_after_first = remove_rx_runtime_for(key(1))
             .expect("expected first RX runtime removal");
         assert!(!empty_after_first);
-        release_rx_shared_runtime_if_last(empty_after_first);
-        assert!(SOFTIRQ_INSTALLED.load(Ordering::Acquire));
+        assert!(!rx::napi::attached(key(1)), "removal releases only the named instance");
+        assert!(rx::napi::attached(key(2)));
         assert!(first_iface_ip_for(key(2)).is_some());
 
         let empty_after_last = remove_rx_runtime_for(key(2))
             .expect("expected last RX runtime removal");
         assert!(empty_after_last);
-        release_rx_shared_runtime_if_last(empty_after_last);
-        assert!(!SOFTIRQ_INSTALLED.load(Ordering::Acquire));
+        assert!(rx::napi::none_attached());
         clear_test_state();
     }
 
@@ -467,11 +466,11 @@ use core::sync::atomic::Ordering;
     fn uninstall_without_primary_state_releases_last_rx_runtime() {
         let _guard = TEST_STATE_LOCK.lock();
         clear_test_state();
-        install_rx_softirq_handler();
+        assert!(rx::napi::attach(key(1)));
         let _ = set_test_rx(key(1), net::NetIfaceId::from_raw(77), [10, 0, 0, 1]);
 
         assert!(uninstall_modern(key(1)));
-        assert!(!SOFTIRQ_INSTALLED.load(Ordering::Acquire));
+        assert!(!rx::napi::attached(key(1)));
         assert!(first_iface_ip_for(key(1)).is_none());
         clear_test_state();
     }

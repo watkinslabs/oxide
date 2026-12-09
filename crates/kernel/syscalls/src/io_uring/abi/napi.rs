@@ -3,9 +3,9 @@
 //
 // Busy-polling means the waiter drives the device receive path itself for a
 // bounded window instead of parking and waiting for the interrupt: it trades
-// CPU for latency. What it drives is the device poll list `net::backlog::napi`
-// owns — the same routines the NET_RX bottom half runs — so registering here
-// changes WHEN those routines run, never who owns them.
+// CPU for latency. What it drives is a NET_RX pass over the scheduled NAPI
+// instances `net::backlog` owns — the same polls the bottom half runs — so
+// registering here changes WHEN those polls run, never who owns them.
 //
 // Two tracking modes, exactly as in the reference. `STATIC` polls the queue
 // identifiers the ring was explicitly told about; `DYNAMIC` polls the ones the

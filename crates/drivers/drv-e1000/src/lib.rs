@@ -1,7 +1,6 @@
 // Module manifest:
 // - `regs`: descriptor ABI, register offsets, and ring contracts.
 // - `imp`: PCI probe, DMA ownership, transmit, and NET_RX polling.
-// - `napi`: per-controller poll ownership between hard IRQ and NET_RX.
 // - `e1000e`: discrete 82571-family BM PCI driver binding.
 // - `e1000e_init`: NVM and BM-PHY admission for the 82571 controller family.
 // - `pch`: PCH flash, shared-resource, and HV-PHY transport contracts.
@@ -15,7 +14,6 @@
 extern crate alloc;
 
 mod regs;
-mod napi;
 mod profile;
 #[cfg(target_os = "oxide-kernel")]
 mod imp;

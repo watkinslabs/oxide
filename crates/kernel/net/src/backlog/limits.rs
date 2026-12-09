@@ -16,10 +16,12 @@ pub const DEV_RX_WEIGHT: usize = 64;
 /// one softirq run before the drain re-raises itself and returns.
 pub const NETDEV_BUDGET: usize = 300;
 
-/// Upper bound on device poll entries registered with [`super::napi`]. One per
-/// interrupt-driven RX driver; the loopback poll list is per-stack and is not
-/// counted here.
-pub const NAPI_POLL_SLOTS: usize = 8;
+/// `NAPI_POLL_WEIGHT` — budget one NAPI poll receives. An instance that uses
+/// all of it stays scheduled and is requeued behind the rest of the list.
+pub const NAPI_POLL_WEIGHT: usize = 64;
+
+/// `net.core.netdev_budget_usecs` — wall-clock cap on one NET_RX pass.
+pub const NETDEV_BUDGET_USECS: u64 = 2000;
 
 /// Columns in one `/proc/net/softnet_stat` row.
 pub const SOFTNET_COLUMNS: usize = 15;

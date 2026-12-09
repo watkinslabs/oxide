@@ -5,7 +5,7 @@
 // RCU callback, never the RX softirq.
 //
 // `sock::packet::deliver()` (the AF_PACKET fan-out) runs inline in the
-// NetRx softirq (`drv-virtio-net rx_drain_softirq`, `softirq::Slot::NetRx`)
+// NetRx softirq (a device NAPI poll under `softirq::Slot::NetRx`)
 // holding temporary `Arc<InetSocket>` clones obtained via `Weak::upgrade()`.
 // If the owning fd closes while a frame is in flight, that temporary
 // clone's drop can be the LAST `Arc<InetSocket>` reference, running

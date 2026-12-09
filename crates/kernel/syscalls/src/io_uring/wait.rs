@@ -121,9 +121,10 @@ pub fn cq_wait(inode: &Arc<IoUringInode>, min_complete: u32, ext: &ExtArg) -> i6
 /// Spin the receive path for the ring's registered busy-poll window, stopping
 /// as soon as the waiter's condition is met.
 ///
-/// What it drives is the device poll list the NET_RX bottom half runs, so a
-/// packet already in a device queue is delivered here instead of at the next
-/// interrupt. Reports whether the wait is already satisfied.
+/// What it drives is a NET_RX pass from process context: the NAPI instances
+/// their interrupts scheduled plus the backlog, so a received packet is
+/// delivered here instead of at the next softirq run. Reports whether the
+/// wait is already satisfied.
 /// # C: O(window / poll cost)
 fn busy_poll(inode: &Arc<IoUringInode>, deadline: u64, min: u32) -> bool {
     use crate::io_uring_abi::napi::{busy_poll_until, busy_poll_wanted};
@@ -132,7 +133,7 @@ fn busy_poll(inode: &Arc<IoUringInode>, deadline: u64, min: u32) -> bool {
     let now = monotonic_ns();
     let until = busy_poll_until(now, &st, deadline);
     while monotonic_ns() < until {
-        net::backlog::napi::poll_all();
+        net::backlog::net_rx_schedule();
         inode.flush_overflow();
         if should_wake(inode.cq_ready(), min) { return true; }
         // A spinning waiter must still yield to anything the poll routines

@@ -139,31 +139,20 @@ pub fn register_netdev(device_key: DeviceKey) -> Option<net::NetIfaceId> {
     let id = reg.id();
     set_registered_iface(device_key, id);
     let generation = dev.runtime.rx_assignments.current();
-    install_rx_runtime(device_key, id, owner, generation, dev.runtime.clone());
-    if !stack.publish_iface(reg) {
+    if !install_rx_runtime(device_key, id, owner, generation, dev.runtime.clone()) {
         let _ = remove_registered_iface(device_key);
-        if let Some(last) = remove_rx_runtime_for(device_key) {
-            release_rx_shared_runtime_if_last(last);
-        }
         return None;
     }
-    // Close the probe->register lost-wakeup window. During probe the RX ring is
-    // filled and MSI-X unmasked, but the NetRx softirq *handler* is only
-    // installed by `install_rx_runtime` above. A completion that landed in
-    // between raised the NetRx softirq with no handler and was dropped, and the
-    // device will not re-interrupt for the same used-ring advance — so the
-    // first RX frame (e.g. the DHCP OFFER) would sit undrained until an
-    // unrelated wakeup, intermittently starving DHCP. Mark it pending now that
-    // the handler is installed.
-    //
-    // Raised, not drained inline. The reference marks the receive half pending
-    // and lets the softirq run from the interrupt-exit path; it never calls the
-    // poll loop from device registration. Calling it here put the entire
-    // receive-and-forward chain — through the TCP listener path and out to a
-    // transmit — on the probe's own stack, and that chain ends at a scheduling
-    // point, so registration carried the whole subtree: 14320 B of a 16384 B
-    // stack on aarch64. Pending work costs one bit here and runs on the
-    // interrupt stack where it belongs.
+    if !stack.publish_iface(reg) {
+        let _ = remove_registered_iface(device_key);
+        let _ = remove_rx_runtime_for(device_key);
+        return None;
+    }
+    // Close the probe->register lost-wakeup window: a completion that landed
+    // before this device's NAPI instance existed scheduled nothing, and the
+    // device does not re-interrupt for the same used-ring advance. Schedule
+    // the instance once, as enabling NAPI on open does in the reference; the
+    // ring walk runs later on NET_RX, never on the probe's stack.
     super::rx::raise_rx();
     Some(id)
 }

@@ -143,6 +143,9 @@ impl NetStack {
         true
     }
 
+    /// Account a NAPI pass cut short by budget or time on this CPU. # C: O(1)
+    pub(crate) fn note_time_squeeze(&self) { self.softnet_this_cpu().lock().note_time_squeeze(); }
+
     /// Live `/proc/net/softnet_stat` rows, one per CPU slot. # C: O(N cpus)
     pub fn softnet_rows(&self) -> Vec<SoftnetRow> {
         self.softnet.iter().map(|sd| sd.lock().row()).collect()

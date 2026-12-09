@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use sync::{Spinlock, TaskList as DriverLockClass};
 
-use crate::napi::{Napi, Step};
+use net::backlog::Napi;
 use crate::regs;
 
 // Module manifest: `irq` owns the PCI MSI binding and teardown order.
@@ -104,9 +104,9 @@ impl Controller {
         self.write(regs::TDT, regs::ring_tail(self.tx_next));
         Ok(())
     }
-    fn take_rx(&mut self) -> (Vec<Vec<u8>>, bool) {
+    fn take_rx(&mut self, budget: usize) -> (Vec<Vec<u8>>, bool) {
         let mut frames = Vec::new();
-        while frames.len() < net::backlog::DEV_RX_WEIGHT {
+        while frames.len() < budget {
             let idx = self.rx_next;
             pmm::dma::invalidate_from_device(Self::va(self.rx_desc_pa) + (idx * core::mem::size_of::<regs::RxDesc>()) as u64,
                 core::mem::size_of::<regs::RxDesc>());
@@ -314,7 +314,6 @@ fn enable_interrupts(c: &Controller) {
 
 struct Record { bdf: pci::Bdf, command_orig: u16, endpoint: usize, irq: pci_irq::Binding, dev: Arc<E1000NetDev> }
 static DEVICES: Spinlock<Vec<Record>, DriverLockClass> = Spinlock::new(Vec::new());
-static POLL_INSTALLED: AtomicBool = AtomicBool::new(false);
 static NEXT_NAME: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(feature = "debug-boot")]
@@ -325,11 +324,13 @@ fn trace(_stage: &'static str) {}
 fn endpoint_claim(mmio: u64) -> Option<usize> {
     for (i, e) in ENDPOINTS.iter().enumerate() {
         if e.state.compare_exchange(ENDPOINT_FREE, ENDPOINT_SETUP, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            e.mmio.store(mmio, Ordering::Release); e.in_handler.store(0, Ordering::Release); e.napi.reset(); e.link_change.store(false, Ordering::Release); return Some(i);
+            e.mmio.store(mmio, Ordering::Release); e.in_handler.store(0, Ordering::Release); e.link_change.store(false, Ordering::Release);
+            net::backlog::netif_napi_add(&e.napi, poll_rx, i); net::backlog::napi_enable(&e.napi); return Some(i);
         }
     } None
 }
-fn endpoint_release(i: usize) { let e = &ENDPOINTS[i]; e.mmio.store(0, Ordering::Release); e.napi.reset(); e.link_change.store(false, Ordering::Release); e.state.store(ENDPOINT_FREE, Ordering::Release); }
+/// Waits out any queued or running poll before the slot is reused.
+fn endpoint_release(i: usize) { let e = &ENDPOINTS[i]; net::backlog::napi_disable(&e.napi); net::backlog::netif_napi_del(&e.napi); e.mmio.store(0, Ordering::Release); e.link_change.store(false, Ordering::Release); e.state.store(ENDPOINT_FREE, Ordering::Release); }
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn hard_irq() -> bool {
     let mut pending = false;
@@ -341,52 +342,53 @@ fn hard_irq() -> bool {
         // SAFETY: ACTIVE owns the live controller MMIO identity until this handler drains.
         let cause = unsafe { core::ptr::read_volatile((mmio + regs::ICR) as *const u32) };
         if cause & regs::IMS_LSC != 0 { e.link_change.store(true, Ordering::Release); }
-        if e.napi.schedule(cause) {
+        if cause != 0 && net::backlog::napi_schedule_prep(&e.napi) {
             // SAFETY: ACTIVE publishes the MMIO mapping; mask before deferred poll owns RX cleanup.
             unsafe { core::ptr::write_volatile((mmio + regs::IMC) as *mut u32, u32::MAX); }
+            net::backlog::__napi_schedule(&e.napi);
             pending = true;
         }
         e.in_handler.fetch_sub(1, Ordering::Release); e.state.store(ENDPOINT_ACTIVE, Ordering::Release);
     }
-    if pending { net::backlog::net_rx_schedule_ingress(); }
     pending
 }
 
-fn poll_rx() {
-    let devices: Vec<Arc<E1000NetDev>> = DEVICES.lock_bh::<sched::bh::SchedBh>().iter().map(|r| r.dev.clone()).collect();
-    let stack = net::sock::stack();
-    for dev in devices {
-        if dev.removed.load(Ordering::Acquire) { continue; }
-        let raw = dev.iface.load(Ordering::Acquire); if raw == 0 { continue; }
-        let iface = net::NetIfaceId::from_raw(raw as u32);
-        let generation = dev.generation.load(Ordering::Acquire);
-        let drain = || {
-            let (frames, more) = {
-                let mut ctrl = dev.ctrl.lock_bh::<sched::bh::SchedBh>();
-                let result = ctrl.take_rx();
-                if ENDPOINTS[dev.endpoint].link_change.swap(false, Ordering::AcqRel) {
-                    if ctrl.e1000e_nvm_phy { let _ = crate::e1000e_init::reconcile(&ctrl); }
-                    if ctrl.lpt { let _ = crate::pch::reconcile_lpt(&ctrl); }
-                    else if ctrl.pch { let _ = crate::pch::reconcile(&ctrl); }
-                }
-                result
-            };
-            for frame in frames {
-                let mut pkt = net::Pkt::new_with_headroom(net::DEFAULT_HEADROOM, frame.len());
-                pkt.data_mut().copy_from_slice(&frame);
-                let _ = stack.netif_rx_ethernet(iface, generation, pkt, net::PacketRxMetadata::default());
-            }
-            more
-        };
-        // A cause arriving after the ICR read stays latched while masked;
-        // `Rearm` has already cleared the scheduled bit, so IMS delivery
-        // schedules a fresh poll.
-        match ENDPOINTS[dev.endpoint].napi.poll(drain, || dev.ctrl.lock_bh::<sched::bh::SchedBh>().read(regs::ICR)) {
-            Step::Skip => {}
-            Step::Again => net::backlog::net_rx_schedule_ingress(),
-            Step::Rearm => enable_interrupts(&dev.ctrl.lock_bh::<sched::bh::SchedBh>()),
+/// NAPI poll for the controller on endpoint `napi.ctx()`. Runs only after
+/// `hard_irq` scheduled it with the device causes masked; unmasks only when
+/// the core hands the interrupt back.
+/// # Ctx: NET_RX bottom half # C: O(budget frames)
+fn poll_rx(napi: &'static Napi, budget: usize) -> usize {
+    let endpoint = napi.ctx();
+    let dev = DEVICES.lock_bh::<sched::bh::SchedBh>().iter().find(|r| r.dev.endpoint == endpoint).map(|r| r.dev.clone());
+    let Some(dev) = dev.filter(|d| !d.removed.load(Ordering::Acquire)) else { net::backlog::napi_complete(napi); return 0; };
+    let raw = dev.iface.load(Ordering::Acquire);
+    if raw == 0 { net::backlog::napi_complete(napi); return 0; }
+    let iface = net::NetIfaceId::from_raw(raw as u32);
+    let generation = dev.generation.load(Ordering::Acquire);
+    let (frames, more) = {
+        let mut ctrl = dev.ctrl.lock_bh::<sched::bh::SchedBh>();
+        let result = ctrl.take_rx(budget);
+        if ENDPOINTS[endpoint].link_change.swap(false, Ordering::AcqRel) {
+            if ctrl.e1000e_nvm_phy { let _ = crate::e1000e_init::reconcile(&ctrl); }
+            if ctrl.lpt { let _ = crate::pch::reconcile_lpt(&ctrl); }
+            else if ctrl.pch { let _ = crate::pch::reconcile(&ctrl); }
         }
+        result
+    };
+    let work = frames.len();
+    let stack = net::sock::stack();
+    for frame in frames {
+        let mut pkt = net::Pkt::new_with_headroom(net::DEFAULT_HEADROOM, frame.len());
+        pkt.data_mut().copy_from_slice(&frame);
+        let _ = stack.netif_rx_ethernet(iface, generation, pkt, net::PacketRxMetadata::default());
     }
+    if more || work >= budget { return budget; }
+    let ctrl = dev.ctrl.lock_bh::<sched::bh::SchedBh>();
+    // ICR clears on read; a cause latched while masked owes one more poll,
+    // which keeping the full budget requests.
+    if ctrl.read(regs::ICR) != 0 { return budget; }
+    if net::backlog::napi_complete_done(napi, work) { enable_interrupts(&ctrl); }
+    work
 }
 
 fn supported(dev: &drv::Device) -> bool {
@@ -419,9 +421,6 @@ fn remove_bdf(bdf: pci::Bdf) {
     release_irq(record.irq, record.endpoint);
     record.dev.ctrl.lock_bh::<sched::bh::SchedBh>().free();
     restore_bus_master(record.bdf, record.command_orig);
-    if DEVICES.lock_bh::<sched::bh::SchedBh>().is_empty() && POLL_INSTALLED.swap(false, Ordering::AcqRel) {
-        net::backlog::unregister_poll(poll_rx);
-    }
 }
 pub(crate) fn remove_device(dev: &drv::Device) {
     if let Some(bdf) = pci::parse_bdf_addr(&dev.addr) { remove_bdf(bdf); }
@@ -465,9 +464,6 @@ pub(crate) fn probe_common(parent: &Arc<drv::Device>, dma_mask: u64, profile: cr
         dev.iface.store(reg.id().raw() as u64, Ordering::Release); dev.generation.store(reg.generation(), Ordering::Release);
         if !stack.publish_iface(reg) {
             dev.iface.store(0, Ordering::Release); release_irq(irq, endpoint); dev.ctrl.lock_bh::<sched::bh::SchedBh>().free(); restore_bus_master(bdf, command_orig); return Err(drv::Error::ProbeFailed);
-        }
-        if !POLL_INSTALLED.swap(true, Ordering::AcqRel) && !net::backlog::register_poll(poll_rx) {
-            POLL_INSTALLED.store(false, Ordering::Release); let _ = stack.unregister_iface_current(net::NetIfaceId::from_raw(dev.iface.swap(0, Ordering::AcqRel) as u32)); release_irq(irq, endpoint); dev.ctrl.lock_bh::<sched::bh::SchedBh>().free(); restore_bus_master(bdf, command_orig); return Err(drv::Error::ProbeFailed);
         }
         DEVICES.lock_bh::<sched::bh::SchedBh>().push(Record { bdf, command_orig, endpoint, irq, dev: dev.clone() });
         // `register_netdev` leaves IFF_UP clear. The NetDev lifecycle hook
