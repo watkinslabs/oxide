@@ -10,6 +10,7 @@
 //   quiesce/teardown sequences.
 // * `irq` — IRQ1/IRQ12 I/O APIC programming and controller-byte routing.
 // * `mouse` — standard PS/2 packet assembly and canonical input publication.
+// * `vmmouse` — backdoor transport, vmmouse probe/enable and absolute device.
 // * `driver` — `drv::Driver` registration for the platform/i8042 device.
 
 mod regs;
@@ -18,6 +19,7 @@ mod ports;
 mod bringup;
 mod irq;
 mod mouse;
+mod vmmouse;
 mod keyboard;
 mod driver;
 

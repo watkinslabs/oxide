@@ -30,6 +30,7 @@ use crate::ps2_mouse::PacketMode;
 pub(super) unsafe fn bringup() -> bool {
     AUX_PRESENT.store(false, Ordering::Release);
     set_aux_mode(PacketMode::Bare);
+    AUX_MODEL.store(0, Ordering::Release);
     AUX_IRQ_ENABLED.store(false, Ordering::Release);
     // SAFETY: bounded CPL=0 port I/O to the i8042 in the documented order; single-CPU boot, no concurrent accessor.
     unsafe {
@@ -92,9 +93,9 @@ pub(super) unsafe fn bringup() -> bool {
     }
 }
 
-/// Verify AUX reset/BAT before publication, then select the highest standard
-/// packet extension explicitly accepted by the device while IRQ delivery is
-/// masked. # SAFETY: caller exclusively owns the disabled auxiliary port
+/// Verify AUX reset/BAT before publication, then probe protocol extensions
+/// in table order while IRQ delivery is masked: vmmouse first, then the
+/// highest standard packet extension the device explicitly accepts. # SAFETY: caller exclusively owns the disabled auxiliary port
 /// during controller bring-up. # C: O(spin)
 unsafe fn init_aux_mouse() -> Option<PacketMode> {
     // SAFETY: caller owns the pre-IRQ i8042 auxiliary port exclusively.
@@ -107,6 +108,11 @@ unsafe fn init_aux_mouse() -> Option<PacketMode> {
     match unsafe { read_blocking() } {
         Some(AUX_BARE_ID | AUX_WHEEL_ID | AUX_EXPLORER_ID) => {}
         _ => return None,
+    }
+    // SAFETY: the same pre-IRQ ownership covers the vmmouse reset/enable.
+    if let Some(model) = unsafe { super::vmmouse::init() } {
+        AUX_MODEL.store(model, Ordering::Release);
+        return Some(PacketMode::VmMouse);
     }
     for rate in AUX_WHEEL_RATE_SEQUENCE {
         // SAFETY: caller owns the pre-IRQ i8042 auxiliary port exclusively.
@@ -225,7 +231,10 @@ pub(super) unsafe fn bringdown() {
         let _ = set_controller_irq(false);
         let _ = set_controller_aux_irq(false);
         let _ = KbdPort::new().command(KBD_CMD_RESET_DIS, &[], &mut []);
-        if AUX_PRESENT.load(Ordering::Acquire) { let _ = aux_cmd(AUX_DISABLE_STREAM); }
+        if AUX_PRESENT.load(Ordering::Acquire) {
+            if aux_mode() == PacketMode::VmMouse { super::vmmouse::disable(); }
+            let _ = aux_cmd(AUX_DISABLE_STREAM);
+        }
         write_cmd(CMD_DISABLE_PORT1);
         write_cmd(CMD_DISABLE_PORT2);
         flush_output();
@@ -238,6 +247,7 @@ pub(super) unsafe fn bringdown() {
     super::keyboard::remove_device();
     AUX_PRESENT.store(false, Ordering::Release);
     set_aux_mode(PacketMode::Bare);
+    AUX_MODEL.store(0, Ordering::Release);
     PRESENT.store(false, Ordering::Release);
 }
 
@@ -253,7 +263,10 @@ pub(super) unsafe fn shutdown_hw() {
         let _ = set_controller_irq(false);
         let _ = set_controller_aux_irq(false);
         let _ = KbdPort::new().command(KBD_CMD_RESET_DIS, &[], &mut []);
-        if AUX_PRESENT.load(Ordering::Acquire) { let _ = aux_cmd(AUX_DISABLE_STREAM); }
+        if AUX_PRESENT.load(Ordering::Acquire) {
+            if aux_mode() == PacketMode::VmMouse { super::vmmouse::disable(); }
+            let _ = aux_cmd(AUX_DISABLE_STREAM);
+        }
         flush_output();
     }
     // Shutdown keeps the device bound, so the pin stays owned and published —

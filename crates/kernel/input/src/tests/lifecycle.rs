@@ -7,6 +7,7 @@ const REPEAT_DEVICE_KEY: u32 = 0x0050_0000;
 const FIRST_DEVICE_KEY: u32 = 0x0070_0000;
 const SECOND_DEVICE_KEY: u32 = 0x0070_0001;
 const CONCURRENT_DEVICE_KEY_BASE: u32 = 0x0090_0000;
+const KEY_STATE_DEVICE_KEY: u32 = 0x00a0_0000;
 const PLATFORM_POINTER_ID: u32 = 0x0000_8042;
 const UPDATED_REPEAT: crate::RepeatSettings = [400, 20];
 
@@ -121,4 +122,19 @@ fn concurrent_installs_allocate_unique_identity_pairs() {
     evdev.dedup();
     assert_eq!(evdev.len(), crate::MAX_INPUT_DEVICES, "eventN collision");
     crate::registry::clear_devices_for_tests();
+}
+
+#[test]
+fn key_down_reads_the_installation_key_state() {
+    let _serial = TEST_MUTEX.lock().unwrap_or_else(|err| err.into_inner());
+    crate::registry::clear_devices_for_tests();
+    let mut dev = test_dev(key(KEY_STATE_DEVICE_KEY));
+    advertise(&mut dev.ev_bits, crate::EV_KEY);
+    let handle = crate::registry::install_handle(dev).expect("install key-state model");
+    assert!(!handle.key_down(TEST_KEY_CODE));
+    assert!(handle.report(crate::EV_KEY, TEST_KEY_CODE, 1));
+    assert!(handle.key_down(TEST_KEY_CODE));
+    assert!(handle.report(crate::EV_KEY, TEST_KEY_CODE, 0));
+    assert!(!handle.key_down(TEST_KEY_CODE));
+    assert!(handle.remove().is_some());
 }
