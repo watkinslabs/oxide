@@ -61,7 +61,8 @@ fn finish(req: &abi::QueryRequest, output: u64, space: FontSpace) -> Option<u64>
     // SAFETY: full initialized byte copy covers the integer-only query result record.
     let out = unsafe { out.as_ptr().cast::<abi::QueryOutput>().read_unaligned() };
     if !req.accepts(&out) {
-        super::query_trace::refused(&req, b"accept"); super::query_trace::answer(out.result, out.length);
+        super::query_trace::refused(&req, b"accept");
+        if super::query_trace::tracing(req.kind) { super::query_trace::answer(out.result, out.length); }
         return None;
     }
     let mut bytes = Vec::new();
