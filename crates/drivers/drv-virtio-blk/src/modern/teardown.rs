@@ -123,6 +123,9 @@ impl BlkState {
             for request in deferred {
                 (request.completion)(request.request, Err(BlockError::Eio));
             }
+            // Retired buffers belong to completed or never-posted requests;
+            // no descriptor names them, reset confirmed or not.
+            self.release_pool(q);
         }
     }
 

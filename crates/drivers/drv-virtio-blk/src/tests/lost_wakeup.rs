@@ -241,6 +241,7 @@ fn softirq_shared_queue_state_is_bottom_half_safe() {
         ("drain.rs", include_str!("../modern/drain.rs")),
         ("teardown.rs", include_str!("../modern/teardown.rs")),
         ("wait.rs", include_str!("../modern/wait.rs")),
+        ("bounce.rs", include_str!("../modern/bounce.rs")),
     ];
     for (name, source) in sources {
         assert!(!source.contains(".inflight."),

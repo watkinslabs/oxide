@@ -65,6 +65,7 @@ impl BlkQueue {
             inflight: Spinlock::new(RingShadow {
                 avail_idx: seed, used_seen: seed, busy: false,
                 free_heads: request_heads(res.size), pending: Vec::new(), deferred: Vec::new(),
+                bounces: block::RequestPool::new(),
             }),
             polled,
         }

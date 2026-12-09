@@ -72,35 +72,26 @@ impl BlkState {
         if self.poisoned.load(core::sync::atomic::Ordering::Acquire) || hhdm() == 0 || !q.res.is_runtime_valid() {
             return Err((request, completion, BlockError::Eio));
         }
-        let Some(bounce_pa) = pmm::setup::alloc_contig(pmm::Order(BOUNCE_ORDER)) else {
-            return Err((request, completion, BlockError::Enomem));
+        let bounce = match self.acquire_bounce(q) {
+            Ok(bounce) => bounce,
+            Err(error) => return Err((request, completion, error)),
         };
-        let Some(bounce_dma) = iommu::map_dma(self.bdf, bounce_pa, BOUNCE_BYTES) else {
-            // SAFETY: mapping failed before a descriptor could name this run.
-            unsafe { pmm::setup::free_contig(bounce_pa, pmm::Order(BOUNCE_ORDER)); }
-            return Err((request, completion, BlockError::Enomem));
-        };
+        let Bounce { pa: bounce_pa, dma: bounce_dma } = bounce;
         let h = hhdm();
         let mut ring = q.lock();
         if self.poisoned.load(core::sync::atomic::Ordering::Acquire) {
             drop(ring);
-            if !iommu::unmap_dma(self.bdf, bounce_dma, BOUNCE_BYTES) {
-                return Err((request, completion, BlockError::Eio));
-            }
-            // SAFETY: this allocation has not been published to the device.
-            unsafe { pmm::setup::free_contig(bounce_pa, pmm::Order(BOUNCE_ORDER)); }
+            // Not posted; a frozen queue's pool is being released, so this
+            // buffer goes straight back to the PMM rather than into it.
+            self.release_bounce(bounce);
             return Err((request, completion, BlockError::Eio));
         }
         if ring.busy || ring.free_heads.is_empty() || (!deferred_head && !ring.deferred.is_empty()) {
             #[cfg(feature = "debug-blk-verify")]
             super::state::latency::note_deferred();
             drop(ring);
-            if !iommu::unmap_dma(self.bdf, bounce_dma, BOUNCE_BYTES) {
-                return Err((request, completion, BlockError::Eio));
-            }
-            // SAFETY: this allocation has not been published to a device or
-            // another CPU; returning it immediately satisfies PMM ownership.
-            unsafe { pmm::setup::free_contig(bounce_pa, pmm::Order(BOUNCE_ORDER)); }
+            // Not posted: no descriptor names it, so the queue can reuse it.
+            self.retire_bounce(q, bounce);
             let mut ring = q.lock();
             if self.poisoned.load(core::sync::atomic::Ordering::Acquire) {
                 return Err((request, completion, BlockError::Eio));
@@ -135,11 +126,8 @@ impl BlkState {
         }
         let Some(head) = ring.free_heads.pop() else {
             drop(ring);
-            if !iommu::unmap_dma(self.bdf, bounce_dma, BOUNCE_BYTES) {
-                return Err((request, completion, BlockError::Eio));
-            }
-            // SAFETY: no descriptor was published, so this remains private.
-            unsafe { pmm::setup::free_contig(bounce_pa, pmm::Order(BOUNCE_ORDER)); }
+            // No descriptor was published, so this remains private.
+            self.retire_bounce(q, bounce);
             return Err((request, completion, BlockError::Eio));
         };
         let bounce = h.wrapping_add(bounce_pa) as *mut u8;
@@ -148,7 +136,8 @@ impl BlkState {
         // Not yet published to any descriptor, so no other CPU and not the
         // device can reach this block while these stores run.
         // SAFETY: `bounce` is the HHDM view of the `alloc_contig(BOUNCE_ORDER)`
-        // block allocated for THIS request above, spanning
+        // block acquired for THIS request above (fresh or retired by a request
+        // whose descriptor the device already returned), spanning
         // DATA_OFF+BOUNCE_DATA_BYTES, and `owned_request_plan` capped `data_len`
         // at BOUNCE_DATA_BYTES, so every offset written is inside it.
         unsafe {

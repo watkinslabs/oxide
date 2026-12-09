@@ -189,40 +189,6 @@ pub(super) const STALL_REPORT_NS: u64 = 1_000_000_000;
 #[cfg(not(target_os = "oxide-kernel"))]
 pub(super) const IO_FALLBACK_SPINS: u64 = 50_000_000;
 
-/// Error-only request completion trace. Kept behind `debug-boot` so normal
-/// block I/O remains silent while a device-reported failure remains diagnosable.
-#[cfg(feature = "debug-boot")]
-pub(super) fn log_status_error(type_: u32, sector: u64, data_len: u32, status: u8) {
-    klog::write_raw(b"[VBLK-STATUS] type=");
-    klog::write_hex_u64(type_ as u64);
-    klog::write_raw(b" sector=");
-    klog::write_hex_u64(sector);
-    klog::write_raw(b" bytes=");
-    klog::write_hex_u64(data_len as u64);
-    klog::write_raw(b" status=");
-    klog::write_hex_u64(status as u64);
-    klog::write_raw(b"\n");
-}
-
-/// Error-only synchronous submission trace. `stage` tells whether the
-/// transport was already invalid or the posted request itself failed.
-#[cfg(feature = "debug-boot")]
-pub(super) fn log_submit_failure(
-    stage: &[u8], type_: u32, sector: u64, data_len: u32, error: BlockError,
-) {
-    klog::write_raw(b"[VBLK-FAIL] stage=");
-    klog::write_raw(stage);
-    klog::write_raw(b" type=");
-    klog::write_hex_u64(type_ as u64);
-    klog::write_raw(b" sector=");
-    klog::write_hex_u64(sector);
-    klog::write_raw(b" bytes=");
-    klog::write_hex_u64(data_len as u64);
-    klog::write_raw(b" error=");
-    klog::write_dec_u64(error as i32 as u64);
-    klog::write_raw(b"\n");
-}
-
 /// Feature bits we ask the device for. `VIRTIO_BLK_F_FLUSH` is what makes
 /// `VIRTIO_BLK_T_FLUSH` a legal request at all (Virtio 1.2 §5.2.6) and is in
 /// the reference's requested feature set for exactly that reason.
@@ -255,65 +221,6 @@ pub const fn transport_profile() -> virtio::VirtioTransportProfile {
     #[cfg(not(target_os = "oxide-kernel"))]
     let completion_irq = None;
     virtio::VirtioTransportProfile::q0_device_cfg_poll_q1(wanted_features(), completion_irq)
-}
-
-/// `virtio_blk_req` is a type/reserved/sector tuple (Virtio 1.2 §5.2.6).
-pub(super) const VIRTIO_BLK_REQUEST_HEADER_BYTES: usize = 16;
-/// The device-written in-header that follows the request header. One status
-/// byte for every request type but zone append, which prefixes the sector its
-/// data landed at; the status is the last byte either way.
-pub(super) const VIRTIO_BLK_MAX_IN_HEADER_BYTES: usize =
-    virtio::blk::zoned::ZONE_APPEND_IN_HEADER_BYTES;
-pub(super) const HDR_OFF: usize = 0;
-pub(super) const STATUS_OFF: usize = HDR_OFF + VIRTIO_BLK_REQUEST_HEADER_BYTES;
-/// Start payload on its own PMM page so header/status metadata can never
-/// overlap a device data transfer.
-pub(super) const DATA_OFF: usize = hal::PAGE_SIZE_BYTES as usize;
-pub(super) const BOUNCE_BYTES: usize = DATA_OFF + blk::BOUNCE_DATA_BYTES;
-
-/// Publish one request's CPU-written bounce allocation to the device before a
-/// descriptor names it.  The x86 DMA contract is coherent; ARM still needs
-/// the explicit clean that Linux's dma_map_single() performs for a
-/// non-coherent device.
-#[inline]
-pub(super) fn clean_bounce_for_device(h: u64, bounce_pa: u64) {
-    virtio::dma::clean_to_device(h.wrapping_add(bounce_pa), BOUNCE_BYTES);
-}
-
-/// Publish the descriptor and driver areas after writing a chain and its
-/// avail entry.  The device owns these frames once avail.idx is visible.
-#[inline]
-pub(super) fn clean_queue_submission(h: u64, q: &BlkQueue) {
-    virtio::dma::clean_to_device(
-        h.wrapping_add(q.res.desc_pa), hal::PAGE_SIZE_BYTES as usize,
-    );
-    virtio::dma::clean_to_device(
-        h.wrapping_add(q.res.driver_pa), hal::PAGE_SIZE_BYTES as usize,
-    );
-}
-
-/// Smallest PMM buddy order that contains `bytes`, derived instead of tied to
-/// a specific 4 KiB-page machine or a handwritten allocation size.
-const fn allocation_order_for_bytes(bytes: usize) -> u8 {
-    let pages = (bytes + hal::PAGE_SIZE_BYTES as usize - 1) / hal::PAGE_SIZE_BYTES as usize;
-    let mut order = 0u8;
-    let mut covered = 1usize;
-    while covered < pages {
-        covered <<= 1;
-        order += 1;
-    }
-    order
-}
-
-pub(super) const BOUNCE_ORDER: u8 = allocation_order_for_bytes(BOUNCE_BYTES);
-/// A read/write chain consumes header, payload, and status descriptors.
-pub(super) const MAX_REQUEST_DESCRIPTORS: u16 = 3;
-
-/// Descriptor heads that can be independently owned by outstanding requests.
-/// Each head reserves a contiguous maximum-size chain in the split ring.
-pub(super) fn request_heads(queue_size: u16) -> Vec<u16> {
-    let count = queue_size / MAX_REQUEST_DESCRIPTORS;
-    (0..count).map(|slot| slot * MAX_REQUEST_DESCRIPTORS).collect()
 }
 
 pub(super) static NEXT_DISK_INDEX: AtomicU32 = AtomicU32::new(0);
@@ -459,6 +366,8 @@ pub(super) struct RingShadow {
     pub(super) free_heads: Vec<u16>,
     pub(super) pending: Vec<PendingRequest>,
     pub(super) deferred: Vec<DeferredRequest>,
+    /// Retired request DMA buffers (`bounce.rs`).
+    pub(super) bounces: block::RequestPool<Bounce>,
 }
 
 /// One device-owned request. The DMA allocation remains live until the used

@@ -11,6 +11,7 @@ use virtio::VirtioChildDeviceKey;
 
 mod chain;
 mod chunking;
+mod bounce_pool;
 mod config;
 mod helpers;
 mod iopoll;

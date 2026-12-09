@@ -193,11 +193,10 @@ impl BlkState {
                 Ok(()) => Ok(()),
                 Err(st) => Err(block_error_for_status(st)),
             };
-            if iommu::unmap_dma(self.bdf, pending.bounce_dma, BOUNCE_BYTES) {
-                // SAFETY: the device returned this descriptor head in used.ring,
-                // and its mapping is retired before returning PMM ownership.
-                unsafe { pmm::setup::free_contig(pending.bounce_pa, pmm::Order(BOUNCE_ORDER)); }
-            }
+            // The device returned this head in used.ring, so it is done with
+            // the buffer: retire it to the queue for the next request. Never
+            // the page allocator from here (`bounce.rs`).
+            self.retire_bounce(q, Bounce { pa: pending.bounce_pa, dma: pending.bounce_dma });
             // Counted at DELIVERY, not at ring-entry consumption: a used entry
             // whose head matches no pending request poisons the device above
             // and delivers nothing, and reporting it as a completion would tell
