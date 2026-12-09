@@ -10,9 +10,11 @@
 //! publish updates catalog-owned regions; runtime provides bounded environment views;
 //! startup publishes creator-supplied STARTUPINFO fields and strings;
 //! system_facts writes the OS version, critical-section timeout and heap defaults every PEB starts with;
-//! api_set maps the catalog's API-set namespace as the process `PEB.ApiSetMap`.
+//! api_set maps the catalog's API-set namespace as the process `PEB.ApiSetMap`;
+//! reservation places self-addressed kernel-built content without freeing its range.
 mod layout;
 mod api_set;
+mod reservation;
 pub mod processor_features;
 mod user_shared_data;
 mod user_shared_time;

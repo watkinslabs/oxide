@@ -1,7 +1,7 @@
 use alloc::{string::String, vec, vec::Vec};
 use hal::UserVirtAddr;
 use pe::Error;
-use vmm::{AddressSpace, MmapPlacement, VmaBacking, VmaFlags, VmaProt};
+use vmm::{AddressSpace, VmaBacking, VmaFlags, VmaProt};
 
 use super::layout::*;
 use super::thread_teb::{init_activation_list, init_thread_scratch, put_client_ids};
@@ -240,8 +240,7 @@ fn build_with_loader_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInpu
     let _ = encode_x64_process_parameter_string(input.command_line, 2, command_capacity)?;
     let _ = encode_x64_process_parameter_string(&current_directory, 2, CURRENT_DIR_STORAGE)?;
     let api_set_map = super::api_set::map(as_, input.api_set.as_ref())?;
-    let Ok(reservation) = as_.mmap(None, block_bytes, VmaProt::READ | VmaProt::WRITE,
-        VmaFlags::PRIVATE, VmaBacking::Anonymous, false) else {
+    let Ok(reservation) = super::reservation::reserve(as_, block_bytes, VmaProt::READ | VmaProt::WRITE) else {
         super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); return Err(Error::Einval);
     };
     let base = reservation.as_u64();
@@ -370,12 +369,8 @@ fn build_with_loader_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInpu
     // The published current-frame pointer addresses the final page of the
     // thread arena, disjoint from inline TEB, module TLS and debug storage.
     let fail = || { let _ = crate::nt_unmap::unmap_range(as_, reservation, block_bytes); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
-    if crate::nt_unmap::unmap_range(as_, reservation, block_bytes).is_err() { return Err(fail()); }
-    let data = as_.stash_bytes(block.into_boxed_slice());
-    if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), block_bytes,
-        VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,
-        VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }).is_err() {
-        return Err(fail());
+    if super::reservation::fill(as_, reservation, VmaProt::READ | VmaProt::WRITE, block).is_err() {
+        super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); return Err(Error::Einval);
     }
     if map_user_shared_data(as_).is_err() { return Err(fail()); }
     Ok(NtProcessEnvironment { base: reservation, peb: addr(base, PEB_OFF)?, teb: addr(base, TEB_OFF)?, process_parameters: addr(base, PARAM_OFF)?, loader_data: addr(base, LDR_OFF)?, environment: addr(base, ENV_OFF)?, tls: addr(base, TLS_OFF)?, api_set_map, bytes: block_bytes })
@@ -388,7 +383,7 @@ fn map_user_shared_data(as_: &AddressSpace) -> Result<(), Error> {
     // The system-wide frame, never a private copy: the timer tick writes it.
     let pa = super::user_shared_frame::pa();
     if pa == 0 { return Err(Error::Einval); }
-    as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(base), USER_SHARED_DATA_BYTES,
+    as_.mmap_with_may_at(vmm::MmapPlacement::FixedNoReplace(base), USER_SHARED_DATA_BYTES,
         VmaProt::READ, VmaProt::READ, VmaFlags::PRIVATE,
         VmaBacking::KernelFrame { pa }).map_err(|_| Error::Einval)?;
     Ok(())
