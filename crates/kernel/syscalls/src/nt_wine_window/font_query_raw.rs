@@ -1,5 +1,5 @@
 //! Native selected-font query decoding and canonical snapshot/callback boundary; 31ge§5.
-use ipc::win32_gdi::Font;
+use ipc::win32_gdi::{Font, FontSpace};
 use syscall::nt_native_gdi as abi;
 
 pub(crate) const GET_CHAR_ABC_WIDTHS: u64 = 0x11e6;
@@ -64,15 +64,25 @@ pub(crate) fn decode(ordinal: u64, args: &[u64]) -> Option<Result<abi::QueryRequ
 
 /// Consume an owned canonical font snapshot, never hold a GDI lock through native entry.
 /// # C: O(1) plus canonical snapshot and callback entry
-pub(crate) fn route(ordinal: u64, args: &[u64], snapshot: impl FnOnce(u64) -> Option<Font>,
-    enter: impl FnOnce(abi::QueryRequest) -> u64) -> Option<u64> {
+pub(crate) fn route(ordinal: u64, args: &[u64], snapshot: impl FnOnce(u64) -> Option<(Font, FontSpace)>,
+    enter: impl FnOnce(abi::QueryRequest, FontSpace) -> u64) -> Option<u64> {
     let mut request = match decode(ordinal, args)? { Ok(request) => request, Err(result) => return Some(result) };
     let failure = request.failure();
-    let Some(font) = snapshot(request.dc) else { return Some(failure); };
-    request.height = font.height; request.width = font.width; request.weight = font.weight; request.italic = u32::from(font.italic);
+    let Some((font, space)) = snapshot(request.dc) else { return Some(failure); };
+    if !place_font(&mut request, &font, space) { return Some(failure); }
+    Some(enter(request, space))
+}
+
+/// Give a query the selected font at its device size (`31ge§12`): the
+/// logical height and width scaled by the context's font space. A kind
+/// whose answer cannot return to logical units is refused on a scaled
+/// context. `false` when the request is then invalid. # C: O(1)
+pub(crate) fn place_font(request: &mut abi::QueryRequest, font: &Font, space: FontSpace) -> bool {
+    if space != FontSpace::IDENTITY && !abi::scales_to_logical(request.kind) { return false; }
+    let (Some(height), Some(width)) = (space.to_device(font.height), space.to_device(font.width.saturating_abs())) else { return false; };
+    request.height = height; request.width = width; request.weight = font.weight; request.italic = u32::from(font.italic);
     request.face = font.face;
-    if !request.valid() { return Some(failure); }
-    Some(enter(request))
+    request.valid()
 }
 
 #[cfg(test)]

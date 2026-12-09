@@ -125,7 +125,7 @@ fn the_face_cell_table_reproduces_the_extent_of_a_run_measured_whole() {
     // The table's cell height and ascent are the face's own tmHeight and
     // tmAscent: the ascent is where the rasterizer puts the baseline, so a
     // prefix rule placed from it lands under the glyphs.
-    let face = font.text_metrics_w(req.weight, req.italic).unwrap();
+    let face = font.text_metrics_w().unwrap();
     assert_eq!(word(&table, 0) as i32, i32::from_le_bytes(face[0..4].try_into().unwrap()));
     assert_eq!(word(&table, 4) as i32, i32::from_le_bytes(face[4..8].try_into().unwrap()));
     // The whole metric prefix is the face's own TEXTMETRICW prefix: descent,
@@ -176,12 +176,12 @@ fn the_face_cell_request_carries_no_caller_buffer() {
 fn outline_metrics_answer_a_version_one_os2_record_with_zero_cap_and_x_heights() {
     let mut bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
     let font = windows_gdi::RasterFont::from_bytes(&bytes, 13.0).unwrap();
-    let whole = super::outline::metrics(&font, &bytes, 400, 0).unwrap();
+    let whole = super::outline::metrics(&font, &bytes, 0).unwrap();
     assert_ne!((word(&whole, 112), word(&whole, 116)), (0, 0), "the full record reports both heights");
     // Cut the OS/2 directory entry to the 86-byte version 1 length.
     let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
     let entry = (0..count).map(|i| 12 + i * 16).find(|at| &bytes[*at..*at + 4] == b"OS/2").unwrap();
     bytes[entry + 12..entry + 16].copy_from_slice(&86u32.to_be_bytes());
-    let otm = super::outline::metrics(&font, &bytes, 400, 0).expect("a version 1 OS/2 record answers");
+    let otm = super::outline::metrics(&font, &bytes, 0).expect("a version 1 OS/2 record answers");
     assert_eq!((word(&otm, 112), word(&otm, 116)), (0, 0));
 }

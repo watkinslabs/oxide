@@ -85,7 +85,7 @@ pub(crate) use object_query::{create_font_record_for_current, get_object_w_for_c
 pub(crate) use brush::{create_solid_brush_for_current, select_brush_for_current, pat_blt_for_current, set_dc_brush_color_for_current};
 #[path = "nt_gdi/text.rs"]
 mod text;
-pub(crate) use text::{text_snapshot_for_current, text_metrics_for_current,
+pub(crate) use text::{text_snapshot_for_current, font_snapshot_for_current, text_metrics_for_current,
     set_text_attribute_for_current, set_text_position_for_current, move_viewport_org_for_current, blend_surface_for_current};
 
 const STATUS_SUCCESS: u64 = 0;

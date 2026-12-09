@@ -19,7 +19,6 @@ impl Outline {
         let metrics = self.font.metrics_indexed(glyph, self.size);
         let a = (metrics.xmin as f32 * self.width_scale).round() as i32;
         let b = (metrics.width as f32 * self.width_scale).ceil() as i32;
-        let advance = (metrics.advance_width * self.width_scale).round() as i32;
-        Ok([a, b, advance - a - b])
+        Ok([a, b, self.advance(glyph) - a - b])
     }
 }

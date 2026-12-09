@@ -5,7 +5,7 @@ pub(super) struct Measurement { pub output: abi::MeasureOutput, pub cumulative: 
 
 pub(super) fn measure(font: &RasterFont, request: &abi::MeasureRequest, text: &[u16]) -> Result<Measurement, ()> {
     if !request.valid() || text.len() != request.count as usize { return Err(()); }
-    let metrics = font.text_metrics_w(request.weight, request.italic).map_err(|_| ())?;
+    let metrics = font.text_metrics_w().map_err(|_| ())?;
     let glyph_form = request.kind == abi::MEASURE_EXTENT && request.flags != 0;
     let mut measured = if glyph_form { font.measure_glyphs(text, request.max_extent) }
         else { font.measure_utf16(text, request.max_extent) }.map_err(|_| ())?;

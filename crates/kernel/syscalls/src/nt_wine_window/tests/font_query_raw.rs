@@ -1,6 +1,6 @@
 use super as raw;
 use std::vec;
-use ipc::win32_gdi::{Font, GdiManager};
+use ipc::win32_gdi::{Font, FontSpace, GdiManager};
 use syscall::nt_native_gdi as abi;
 
 fn decode(ordinal: u64, args: &[u64]) -> abi::QueryRequest { raw::decode(ordinal, args).unwrap().unwrap() }
@@ -16,7 +16,7 @@ fn exact_ordinals_signatures_and_short_calls_stay_claimed() {
     for ordinal in [0x1205, 0x1227, 0x11c9, 0x4e54_0000_0000_1225] {
         assert_eq!(raw::argument_count(ordinal), None);
         assert!(raw::decode(ordinal, &[]).is_none());
-        assert_eq!(raw::route(ordinal, &[], |_| panic!("unclaimed snapshot"), |_| panic!("unclaimed callback")), None);
+        assert_eq!(raw::route(ordinal, &[], |_| panic!("unclaimed snapshot"), |_, _| panic!("unclaimed callback")), None);
     }
 }
 
@@ -63,7 +63,7 @@ fn null_queries_ignore_capacity_but_not_identity_or_font_selection() {
         (raw::GET_OUTLINE_METRICS, vec![1, u64::MAX, 0, u64::MAX])] {
         let req = decode(ordinal, &args);
         assert_eq!(req.capacity, 0); assert_eq!(req.output, 0);
-        assert_eq!(raw::route(ordinal, &args, |_| Some(snapshot()), |req| { assert!(req.valid()); 232 }), Some(232));
+        assert_eq!(raw::route(ordinal, &args, |_| Some((snapshot(), FontSpace::IDENTITY)), |req, _| { assert!(req.valid()); 232 }), Some(232));
     }
     let req = decode(raw::GET_TEXT_CHARSET, &[1, 0, u64::MAX]);
     assert_eq!(req.flags, u32::MAX);
@@ -75,21 +75,21 @@ fn canonical_selected_font_and_pending_deletion_cross_the_actual_route() {
     let dc = owner.create_dc(80, 40).unwrap();
     let args = [dc as u64, 0, 0];
     let returned = raw::route(raw::GET_TEXT_CHARSET, &args,
-        |handle| Some(owner.text_state(handle as u32).ok()?.font),
-        |req| { assert_eq!((req.height, req.width, req.weight, req.italic), (16, 7, 700, 0)); 0 });
+        |handle| Some((owner.text_state(handle as u32).ok()?.font, FontSpace::IDENTITY)),
+        |req, _| { assert_eq!((req.height, req.width, req.weight, req.italic), (16, 7, 700, 0)); 0 });
     assert_eq!(returned, Some(0));
     let handle = owner.create_font(snapshot()).unwrap();
     let old = owner.select_font(dc, handle).unwrap();
     owner.delete_font(handle).unwrap();
     let returned = raw::route(raw::GET_OUTLINE_METRICS, &[dc as u64, 0, 0, 0],
-        |handle| Some(owner.text_state(handle as u32).ok()?.font),
-        |req| { assert_eq!((req.height, req.width, req.weight, req.italic), (-19, 7, 700, 1)); 4096 });
+        |handle| Some((owner.text_state(handle as u32).ok()?.font, FontSpace::IDENTITY)),
+        |req, _| { assert_eq!((req.height, req.width, req.weight, req.italic), (-19, 7, 700, 1)); 4096 });
     assert_eq!(returned, Some(4096));
     owner.select_font(dc, old).unwrap();
     assert!(owner.font_record(handle).is_err());
     owner.delete_object(dc).unwrap();
     assert_eq!(raw::route(raw::GET_TEXT_CHARSET, &args,
-        |handle| Some(owner.text_state(handle as u32).ok()?.font), |_| panic!("deleted DC callback")), Some(1));
+        |handle| Some((owner.text_state(handle as u32).ok()?.font, FontSpace::IDENTITY)), |_, _| panic!("deleted DC callback")), Some(1));
 }
 
 #[test]
@@ -103,17 +103,17 @@ fn invalid_bounds_never_snapshot_or_enter_and_owner_failure_keeps_api_domain() {
         (raw::GET_CHAR_ABC_WIDTHS, vec![1, 65535, 2, 0, 2, 2], 0),
         (raw::GET_OUTLINE_METRICS, vec![1, 232, u64::MAX, 0], 0),
     ] {
-        assert_eq!(raw::route(ordinal, &args, |_| panic!("invalid snapshot"), |_| panic!("invalid callback")), Some(failure));
+        assert_eq!(raw::route(ordinal, &args, |_| panic!("invalid snapshot"), |_, _| panic!("invalid callback")), Some(failure));
     }
     for (ordinal, args, failure) in [(raw::GET_TEXT_CHARSET, vec![1, 0, 0], 1),
         (raw::GET_FONT_DATA, vec![1, 0, 0, 0, 0], u32::MAX as u64),
         (raw::GET_GLYPH_INDICES, vec![1, 0, 0, 0, 0], u32::MAX as u64),
         (raw::GET_CHAR_ABC_WIDTHS, vec![1, 1, 0, 0, 1, 2], 0),
         (raw::GET_OUTLINE_METRICS, vec![1, 0, 0, 0], 0)] {
-        assert_eq!(raw::route(ordinal, &args, |_| None, |_| panic!("missing font callback")), Some(failure));
-        assert_eq!(raw::route(ordinal, &args, |_| Some(Font { width: i32::MIN, ..snapshot() }), |_| panic!("invalid font callback")), Some(failure));
+        assert_eq!(raw::route(ordinal, &args, |_| None, |_, _| panic!("missing font callback")), Some(failure));
+        assert_eq!(raw::route(ordinal, &args, |_| Some((Font { width: i32::MIN, ..snapshot() }, FontSpace::IDENTITY)), |_, _| panic!("invalid font callback")), Some(failure));
         for result in [0, 1, 232, u32::MAX as u64, 0x1234_5678_9abc_def0] {
-            assert_eq!(raw::route(ordinal, &args, |_| Some(snapshot()), |_| result), Some(result));
+            assert_eq!(raw::route(ordinal, &args, |_| Some((snapshot(), FontSpace::IDENTITY)), |_, _| result), Some(result));
         }
     }
 }
@@ -125,8 +125,32 @@ fn the_selected_logical_face_reaches_the_backend_request() {
     let face = abi::LogicalFace::named("System", 1, 0x22);
     let named = Font { face, ..snapshot() };
     let mut seen = None;
-    raw::route(raw::GET_TEXT_CHARSET, &[9, 0, 0], |_| Some(named), |request| { seen = Some(request); 0 });
+    raw::route(raw::GET_TEXT_CHARSET, &[9, 0, 0], |_| Some((named, FontSpace::IDENTITY)), |request, _| { seen = Some(request); 0 });
     let request = seen.expect("the charset query enters the backend");
     assert_eq!(request.face, face);
     assert_eq!((request.height, request.weight), (-19, 700));
+}
+
+/// A query on a scaled context realizes the font at its device size and
+/// enters with the context's font space, so the answer comes back in
+/// logical units; a mirrored context's space is the identity. A kind whose
+/// answer has no logical form is refused on a scaled context.
+#[test]
+fn a_scaled_context_realizes_at_device_size() {
+    let half = FontSpace { device: 0.5, logical_x: 2.0 };
+    let tahoma = Font::sized(20, 0, 400, false);
+    let mut seen = None;
+    let abc = [9, u64::from(b'i'), u64::from(b'i'), 0, 0, 0x2000];
+    assert_eq!(raw::route(raw::GET_CHAR_ABC_WIDTHS, &abc, |_| Some((tahoma, half)),
+        |request, space| { seen = Some((request.height, request.width, space)); 1 }), Some(1));
+    assert_eq!(seen, Some((10, 0, half)));
+    let negative = Font::sized(-21, -7, 400, false);
+    let mut request = decode(raw::GET_CHAR_ABC_WIDTHS, &abc);
+    assert!(raw::place_font(&mut request, &negative, half));
+    assert_eq!((request.height, request.width), (-10, 3));
+    // GetOutlineTextMetrics has no logical rescale here: refused, not answered in device units.
+    assert_eq!(raw::route(raw::GET_OUTLINE_METRICS, &[9, 0, 0, 0], |_| Some((tahoma, half)),
+        |_, _| panic!("device-unit outline metrics")), Some(0));
+    assert_eq!(raw::route(raw::GET_OUTLINE_METRICS, &[9, 0, 0, 0], |_| Some((tahoma, FontSpace::IDENTITY)),
+        |request, _| { assert_eq!(request.height, 20); 232 }), Some(232));
 }

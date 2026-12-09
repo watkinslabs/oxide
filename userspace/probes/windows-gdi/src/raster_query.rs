@@ -31,14 +31,22 @@ impl Outline {
     /// Horizontal scale applied to advances by a logical average width. # C: O(1)
     pub fn width_scale(&self) -> f32 { self.width_scale }
 
-    /// Rasterize one glyph at the realized size. # C: O(pixels)
+    /// Rasterize one glyph at the realized size, scaled horizontally by the
+    /// logical width exactly as drawing and the glyph's ABC widths scale it.
+    /// # C: O(pixels)
     pub fn glyph_raster(&self, glyph: u16) -> Result<GlyphRaster, RasterError> {
         if glyph >= self.font.glyph_count() { return Err(RasterError::InvalidFont); }
-        let (metrics, coverage) = self.font.rasterize_indexed(glyph, self.size);
-        if coverage.len() != metrics.width * metrics.height { return Err(RasterError::InvalidFont); }
-        let advance = (metrics.advance_width * self.width_scale).round();
-        if !advance.is_finite() || advance.abs() >= i32::MAX as f32 { return Err(RasterError::TooLarge); }
-        Ok(GlyphRaster { left: metrics.xmin, bottom: metrics.ymin, width: metrics.width,
-            height: metrics.height, advance: advance as i32, coverage })
+        let (metrics, source) = self.font.rasterize_indexed(glyph, self.size);
+        if source.len() != metrics.width * metrics.height { return Err(RasterError::InvalidFont); }
+        let width = (metrics.width as f32 * self.width_scale).ceil() as usize;
+        let mut coverage = vec![0u8; width * metrics.height];
+        if metrics.width != 0 {
+            for row in 0..metrics.height { for col in 0..width {
+                let column = (((col as f32 + 0.5) / self.width_scale) as usize).min(metrics.width - 1);
+                coverage[row * width + col] = source[row * metrics.width + column];
+            } }
+        }
+        Ok(GlyphRaster { left: (metrics.xmin as f32 * self.width_scale).round() as i32, bottom: metrics.ymin, width,
+            height: metrics.height, advance: self.advance(glyph), coverage })
     }
 }

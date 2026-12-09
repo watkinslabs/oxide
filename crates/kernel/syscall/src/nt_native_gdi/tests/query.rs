@@ -28,3 +28,27 @@ fn a_payload_of_only_the_header_carries_no_input() {
     assert_eq!(request.placed(0x7000, HEAD, HEAD).input, 0);
     assert_eq!(QueryRequest { input: 0x5000, ..request }.placed(0x7000, HEAD, HEAD).input, 0);
 }
+
+fn glyph_metrics_request(output: u64, capacity: u32) -> QueryRequest {
+    QueryRequest { kind: QUERY_GLYPH_OUTLINE, dc: 9, count: MAT2_WORDS, input: 0x6000, aux: 0x8000,
+        aux_bytes: GLYPH_METRICS_BYTES, output, capacity, ..metric_request(0) }
+}
+
+/// GetGlyphOutline(GGO_METRICS) with no buffer: the answer is the
+/// GLYPHMETRICS record bound for the secondary destination and an empty
+/// body. The record is not main-buffer data, so a request with no main
+/// buffer still admits it; refusing it fails every glyph-metrics query.
+#[test]
+fn glyph_metrics_without_a_buffer_admit_the_metrics_record() {
+    let request = glyph_metrics_request(0, 0);
+    assert!(request.valid());
+    let answer = QueryOutput { result: 1, length: GLYPH_METRICS_BYTES, data: 0x9000, reserved: 0 };
+    assert!(request.accepts(&answer));
+    // Body bytes still need a main buffer.
+    assert!(!request.accepts(&QueryOutput { length: GLYPH_METRICS_BYTES + 4, ..answer }));
+    // A result naming the needed size with no buffer is admitted the same way.
+    assert!(request.accepts(&QueryOutput { result: 64, ..answer }));
+    // With a buffer, the body follows the record.
+    let buffered = glyph_metrics_request(0xa000, 64);
+    assert!(buffered.accepts(&QueryOutput { result: 64, length: GLYPH_METRICS_BYTES + 64, data: 0x9000, reserved: 0 }));
+}

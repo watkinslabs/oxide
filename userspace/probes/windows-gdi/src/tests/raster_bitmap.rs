@@ -17,7 +17,7 @@ fn word(bytes: &[u8], at: usize) -> i32 { i32::from_le_bytes(bytes[at..at + 4].t
 
 #[test]
 fn a_bitmap_face_reports_its_header_metrics_and_no_outline_pitch_bits() {
-    let tm = realize(system(), 1, false).text_metrics_w(400, 0).unwrap();
+    let tm = realize(system(), 1, false).text_metrics_w().unwrap();
     assert_eq!((word(&tm, 0), word(&tm, 4), word(&tm, 8), word(&tm, 12)), (16, 13, 3, 3));
     assert_eq!((word(&tm, 20), word(&tm, 24), word(&tm, 28)), (7, 15, 700), "average, maximum, the record's weight");
     assert_eq!(tm[55], 0x21, "variable pitch (the inverted bit), Swiss, neither vector nor TrueType");
@@ -39,7 +39,7 @@ fn a_run_measures_the_sum_of_its_cell_widths_and_draws_one_cell_high() {
 
 #[test]
 fn integer_scale_and_synthesized_bold_scale_rows_and_widen_every_cell() {
-    let tm = realize(system(), 2, true).text_metrics_w(700, 0).unwrap();
+    let tm = realize(system(), 2, true).text_metrics_w().unwrap();
     assert_eq!((word(&tm, 0), word(&tm, 4), word(&tm, 12)), (32, 26, 6));
     assert_eq!((word(&tm, 20), word(&tm, 24), word(&tm, 32)), (16, 32, 1), "(7 + 1) * 2, (15 + 1) * 2, overhang one pixel at any scale");
     let font = realize(system(), 2, true);
