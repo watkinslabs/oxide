@@ -197,6 +197,6 @@ fn record_identity(task: &sched::Task, mm: &Arc<vmm::AddressSpace>, info: &Subpr
     }
     let argv: Vec<&[u8]> = info.argv.iter().map(|v| v.as_slice()).collect();
     let envp: Vec<&[u8]> = info.envp.iter().map(|v| v.as_slice()).collect();
-    task.set_cmdline(Some(sched::argv_to_cmdline(&argv)));
-    task.set_environ(Some(sched::argv_to_cmdline(&envp)));
+    task.set_cmdline(sched::argv_to_cmdline(&argv));
+    task.set_environ(sched::argv_to_cmdline(&envp));
 }

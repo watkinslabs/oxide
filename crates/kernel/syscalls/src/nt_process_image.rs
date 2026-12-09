@@ -25,7 +25,9 @@ fn open(path: &str) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), u64> {
     if vp.inode().file_type() == vfs::FileType::Directory { return Err(crate::nt_file_status::STATUS_FILE_IS_A_DIRECTORY); }
     // A name that opens but cannot back an image section fails as the section
     // creation over it would.
-    let blob = crate::pathresolve::read_exec_inode(vp.inode())
-        .ok_or(crate::nt_section_image::STATUS_INVALID_FILE_FOR_SECTION)?;
+    let blob = crate::pathresolve::read_exec_inode(vp.inode()).map_err(|e| match e {
+        syscall::errno::Errno::Enomem => crate::nt_dispatch::STATUS_NO_MEMORY,
+        _ => crate::nt_section_image::STATUS_INVALID_FILE_FOR_SECTION,
+    })?;
     Ok((blob, vp))
 }

@@ -23,6 +23,7 @@
 // in one exec agrees about where the others are (`31§6`).
 
 #![no_std]
+#![feature(clone_from_ref)]
 
 // dead_code is meaningful for this crate ONLY on the kernel target. A large
 // part of it sits behind `cfg(target_os = "oxide-kernel")`, so a host build
@@ -299,7 +300,7 @@ pub fn load_image_reporting(
     };
     let exec = place_image(blob, as_, placement, exec_image.file.as_ref(), exec_image.dev, mappings)?;
     let mut elf_runtime_modules = alloc::vec::Vec::new();
-    if let Some(module) = runtime_eh_frame(blob, &exec_parsed, exec.load_base) {
+    if let Some(module) = runtime_eh_frame(blob, &exec_parsed, exec.load_base)? {
         elf_runtime_modules.push(module);
     }
 
@@ -349,7 +350,7 @@ pub fn load_image_reporting(
         interp_base  = interp.load_base;
         interp_entry = interp.entry.as_u64();
         let interp_parsed = parse(&interp_blob, ARCH_MACHINE)?;
-        if let Some(module) = runtime_eh_frame(&interp_blob, &interp_parsed, interp.load_base) {
+        if let Some(module) = runtime_eh_frame(&interp_blob, &interp_parsed, interp.load_base)? {
             elf_runtime_modules.push(module);
         }
     }
@@ -377,16 +378,19 @@ pub fn load_image_reporting(
     })
 }
 
+/// The image's published `.eh_frame`, if any. Its copy is sized by the file,
+/// so the reservation is fallible: `Enomem` fails the exec. # C: O(eh_frame)
 fn runtime_eh_frame(blob: &[u8], parsed: &elf::ParsedElf<'_>, load_base: u64)
-    -> Option<elf_modules::ElfRuntimeModule>
+    -> Result<Option<elf_modules::ElfRuntimeModule>, LoadError>
 {
-    let published = elf::publish_eh_frame(blob, &parsed.loads, load_base).ok()??;
-    Some(elf_modules::ElfRuntimeModule {
-        base: published.image_start,
-        size: published.image_end.checked_sub(published.image_start)?,
-        eh_frame_address: published.address,
-        eh_frame: published.bytes.to_vec(),
-    })
+    let Some(published) = elf::publish_eh_frame(blob, &parsed.loads, load_base).ok().flatten() else { return Ok(None) };
+    let Some(size) = published.image_end.checked_sub(published.image_start) else { return Ok(None) };
+    let mut eh_frame = alloc::vec::Vec::new();
+    eh_frame.try_reserve_exact(published.bytes.len()).map_err(|_| LoadError::Enomem)?;
+    eh_frame.extend_from_slice(published.bytes);
+    Ok(Some(elf_modules::ElfRuntimeModule {
+        base: published.image_start, size, eh_frame_address: published.address, eh_frame,
+    }))
 }
 
 #[cfg(feature = "debug-execload")]

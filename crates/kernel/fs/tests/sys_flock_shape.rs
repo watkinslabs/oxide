@@ -135,7 +135,7 @@ fn fork_inherits_the_same_lock_owner() {
     let parent = Arc::new(FdTable::new());
     let file = open_description(&ino, OpenFlags::O_RDWR);
     let fd = parent.alloc(Arc::clone(&file)).unwrap();
-    let child = Arc::new(parent.fork_clone());
+    let child = Arc::new(parent.fork_clone().unwrap());
 
     assert_eq!(flock(&file, LOCK_EX), 0);
     let inherited = child.get(fd).unwrap();

@@ -52,7 +52,7 @@ fn duplicate_across_source_reuse(cloexec: bool) {
 
     // fork_clone snapshots file slots and descriptor flags under one lock.
     // Immediate exec therefore observes the published File/CLOEXEC pair.
-    let exec_table = fdt.fork_clone();
+    let exec_table = fdt.fork_clone().unwrap();
     exec_table.close_on_exec();
     assert!(vfs::FileRef::ptr_eq(&exec_table.get(source).unwrap(), &replacement));
     if cloexec {

@@ -297,9 +297,9 @@ impl AddressSpace {
     /// the parent dropped first.
     /// # C: O(N) — converts `Box<[u8]>` to `Arc<[u8]>` (one alloc).
     pub fn stash_bytes(&self, b: Box<[u8]>) -> alloc::sync::Arc<[u8]> {
-        // `Box<[u8]>` → `Arc<[u8]>` is a noop conversion under the
-        // hood (Arc grows the box's header to add a strong+weak
-        // count); no byte copy.
+        // `Arc::from(Box<[u8]>)` allocates a new block with the refcount
+        // header, copies the bytes and frees the box; that allocation is
+        // infallible, so a segment-sized buffer is built as `Arc` directly.
         alloc::sync::Arc::from(b)
     }
 

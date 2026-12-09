@@ -121,7 +121,7 @@ fn duplicate_and_forked_descriptors_release_only_after_final_close() {
         let parent = vfs::FdTable::new();
         let fd = parent.alloc(file(sock.clone(), vfs::OpenFlags::O_RDWR)).unwrap();
         let dup = parent.dup(fd).unwrap();
-        let child = parent.fork_clone();
+        let child = parent.fork_clone().unwrap();
 
         parent.close(fd).unwrap();
         parent.close(dup).unwrap();

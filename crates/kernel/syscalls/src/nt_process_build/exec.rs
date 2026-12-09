@@ -71,7 +71,11 @@ pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crat
     let Some(command_line) = crate::nt_process_start::command_line::build(&argv) else { return -(syscall::errno::Errno::E2big.as_i32() as i64); };
     // The main image is an image section like any other: a placeholder or
     // runtime-marked file lays out the runtime module (`31p§3`).
-    let (blob, pages) = match crate::nt_image_section::select_image_bytes(bprm.file.blob.clone(), &file, unix_path.as_bytes(), Some(&runtime.unixlib), true) {
+    // The image-sized copy is fallible: before the commit point ENOMEM still reaches the caller.
+    let mut image = Vec::new();
+    if image.try_reserve_exact(bprm.file.blob.len()).is_err() { return -(syscall::errno::Errno::Enomem.as_i32() as i64); }
+    image.extend_from_slice(&bprm.file.blob);
+    let (blob, pages) = match crate::nt_image_section::select_image_bytes(image, &file, unix_path.as_bytes(), Some(&runtime.unixlib), true) {
         Ok(selected) => selected, Err(_) => return enoexec,
     };
     let start = Start { image_path: &image_path, unix_path: &unix_path, blob: &blob, pages, file, vp, command_line: &command_line, environment: &environment };
@@ -143,6 +147,7 @@ fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Resul
             return Err(syscall::restart::restart_nointr());
         }
     };
+    let ponr = crate::execve_common::point_of_no_return(cur);
     let (prepared, startup) = continuation.take();
     let PreparedPeProcess { mm: as_, stack, stack_top, process, initial_entry, initial_stack, initial_argument } = *prepared;
     let incoming = alloc::sync::Arc::clone(&as_);
@@ -166,7 +171,7 @@ fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Resul
         (*ctx).fs_base = 0;
         (*ctx).gs_base = startup.gs_base.as_u64();
     }
-    crate::s059_execve::fd_table::unshare_fd_table_and_close_on_exec(cur);
+    if let Err(rc) = crate::s059_execve::fd_table::unshare_fd_table_and_close_on_exec(cur) { return Err(ponr.fail(rc)); }
     sched::initialize_current_process(cur);
     cur.set_nt_peb(process.environment.peb.as_u64());
     cur.set_nt_teb(process.environment.teb.as_u64());
@@ -178,7 +183,7 @@ fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Resul
     drop(exec_update);
     drop(old_mm);
     ::fs::inotify::fire_open_exec(vp.inode());
-    if let Err(error) = crate::exec_time::promote_time_namespace_at_exec(cur) { return Err(-(error.as_i32() as i64)); }
+    if let Err(error) = crate::exec_time::promote_time_namespace_at_exec(cur) { return Err(ponr.fail(-(error.as_i32() as i64))); }
     crate::execve_common::reset_caught_signals(cur);
     crate::execve_common::reset_per_execve_state(cur);
     runtime.install(&cur.thread_group);

@@ -177,17 +177,14 @@ pub fn force_sig_pkey_fault(sig: Signum, addr: u64, pkey: i32) {
     force_sig_info_to_task(&cur, info, ForceMode::Current);
 }
 
-/// Linux `force_fatal_sig(sig)` — `HANDLER_EXIT`: the default action runs even
-/// if a handler is installed, and the action is marked `SA_IMMUTABLE` so it
-/// cannot be turned back into a survivable one. `HANDLER_SIG_DFL` (which is
-/// what this used to pass) resets the disposition but leaves it changeable, so
-/// a task could re-install a handler and outlive a signal that was meant to be
-/// terminal.
+/// Linux `force_fatal_sig(sig)`: an `SI_KERNEL` record with zero sender,
+/// forced `HANDLER_SIG_DFL` — unblocked, disposition reset to the default
+/// action, ptrace still reported. Exec's point of no return is the caller.
 /// # C: O(1)
-pub fn force_fatal_sig(sig: Signum, code: i32, addr: u64) {
+pub fn force_fatal_sig(sig: Signum) {
     let Some(cur) = current_arc() else { return };
-    let info = sigsend::fault_info(sig.as_u8() as u32, code, addr, 0);
-    force_sig_info_to_task(&cur, info, ForceMode::Exit);
+    let info = sigsend::build_info(sig.as_u8() as u32, sigsend::SigSource::Kernel);
+    force_sig_info_to_task(&cur, info, ForceMode::SigDfl);
 }
 
 /// Linux `send_sig_info(sig, SEND_SIG_PRIV, t)` for a kernel-generated,

@@ -28,7 +28,7 @@ fn child_shares_same_arc_and_bumps_f_count() {
     let count_before = pf.f_count(); // parent slot + this local handle
     drop(pf);
 
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
 
     let a = parent.get(fd).unwrap();
     let b = child.get(fd).unwrap();
@@ -45,7 +45,7 @@ fn child_shares_same_arc_and_bumps_f_count() {
 fn shared_cursor_visible_through_both() {
     let parent = FdTable::new();
     let fd = parent.alloc(mk_file()).unwrap();
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
 
     parent.get(fd).unwrap().set_pos(4096);
     assert_eq!(child.get(fd).unwrap().pos(), 4096,
@@ -58,7 +58,7 @@ fn shared_cursor_visible_through_both() {
 fn close_one_keeps_description_alive() {
     let parent = FdTable::new();
     let fd = parent.alloc(mk_file()).unwrap();
-    let child = parent.fork_clone();
+    let child = parent.fork_clone().unwrap();
 
     let held = child.get(fd).unwrap();
     parent.close(fd).unwrap();
