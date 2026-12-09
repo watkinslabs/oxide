@@ -26,14 +26,7 @@ pub(super) const CMD_SELF_TEST: u8 = 0xAA; // → 0x55 on pass
 pub(super) const SELF_TEST_PASS: u8 = 0x55;
 pub(super) const CMD_TEST_PORT1: u8 = 0xAB; // → 0x00 on pass
 
-// Keyboard (device) commands (written to 0x60).
-pub(super) const KBD_RESET: u8 = 0xFF; // → 0xFA ACK then 0xAA BAT-pass
-pub(super) const KBD_SET_SCANCODE: u8 = 0xF0; // followed by set number
-pub(super) const KBD_SCANCODE_SET_1: u8 = 0x01;
-pub(super) const KBD_ENABLE_SCAN: u8 = 0xF4;
-pub(super) const KBD_DISABLE_SCAN: u8 = 0xF5;
-pub(super) const KBD_ACK: u8 = 0xFA;
-pub(super) const KBD_BAT_OK: u8 = 0xAA;
+// Keyboard device commands/replies: `crate::atkbd` owns them.
 
 // Auxiliary-device commands and replies.
 pub(super) const AUX_RESET: u8 = 0xFF;
@@ -52,7 +45,7 @@ pub(super) const AUX_EXPLORER_RATE_SEQUENCE: [u8; 3] = [200, 200, 80];
 // Config byte bits (controller "command byte").
 pub(super) const CFG_PORT1_IRQ: u8 = 1 << 0; // first-port interrupt (IRQ1) enable
 pub(super) const CFG_PORT2_IRQ: u8 = 1 << 1; // auxiliary-port interrupt (IRQ12) enable
-pub(super) const CFG_PORT1_TRANSLATE: u8 = 1 << 6; // scancode-set-1 translation
+pub(super) const CFG_PORT1_TRANSLATE: u8 = 1 << 6; // XLATE: controller set-2 → set-1 translation
 
 /// Spin budget for "input buffer clear" before a controller/device write.
 pub(super) const WAIT_WRITABLE_SPINS: u32 = 100_000;
