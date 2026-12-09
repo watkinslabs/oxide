@@ -1,4 +1,5 @@
-//! Module manifest: queue owns bounded transactions; stream owns framing;
+//! Module manifest: queue owns bounded transactions and the one admission
+//! path that waits for room; stream owns framing;
 //! binding owns process/socket lifetime; worker owns asynchronous socket I/O;
 //! membership owns the connections per desktop: which one serves a process and
 //! when a desktop's last detach retires it.
@@ -25,3 +26,6 @@ mod membership_tests;
 #[cfg(test)]
 #[path = "tests/capability.rs"]
 mod capability_tests;
+#[cfg(test)]
+#[path = "tests/admission.rs"]
+mod admission_tests;
