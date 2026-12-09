@@ -12,7 +12,7 @@ fn creation_initializes_control_identity_and_disabled_flags() {
     assert_eq!(manager.window_fnid(window), Some(make_fnid(PROC_SCROLLBAR)));
     let state = manager.scroll_control_state(window).unwrap();
     assert_eq!((state.min, state.max, state.page, state.pos, state.flags), (0, 0, 0, 0, ESB_DISABLE_BOTH));
-    assert_eq!(manager.owned_scroll_state(window, SB_HORZ).unwrap(), ScrollState::new());
+    assert_eq!(manager.owned_scroll_state(window, SB_HORZ).unwrap(), ScrollState::standard());
     manager.destroy(window).unwrap();
     assert_eq!(manager.scroll_control_state(window), Err(ScrollError::InvalidWindow));
 }
@@ -43,7 +43,7 @@ fn control_info_clamps_without_sending_another_control_message() {
         ScrollInfo { mask: SIF_POS | SIF_RETURNPREV, pos: 5, ..info }, false).unwrap();
     assert_eq!(previous.result, 91);
     assert_eq!(manager.scroll_control_state(window).unwrap().pos, 5);
-    assert_eq!(manager.owned_scroll_state(window, SB_HORZ).unwrap(), ScrollState::new());
+    assert_eq!(manager.owned_scroll_state(window, SB_HORZ).unwrap(), ScrollState::standard());
 }
 
 #[test]

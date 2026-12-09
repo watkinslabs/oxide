@@ -136,8 +136,8 @@ pub(crate) fn nc_paint(hwnd: u64) {
 #[allow(clippy::too_many_arguments)]
 fn draw(hwnd: u64, window: WindowId, bar: i32, hit: ScrollHit, arrows: bool, interior: bool, info: track::TrackingInfo, moving: bool) {
     if bar == SB_CTL { let _ = super::control_refresh::tracked(hwnd, arrows, interior, Some(Tracked { hit, info, moving }), 0); return; }
-    let Some((state, vertical, captured)) = owner::with_state(|manager| {
-        let state = manager.owned_scroll_state(window, bar).ok()?;
+    let Some((state, vertical, captured)) = owner::with_state_mut(|manager| {
+        let state = manager.draw_scroll_state(window, bar).ok()?;
         Some((state, bar == ipc::win32_window::SB_VERT, manager.capture_window() == Some(window)))
     }).flatten() else { return; };
     let pressed = match track::pressed_part(hit, info, vertical, captured) {

@@ -16,13 +16,19 @@ pub const SIF_TRACKPOS: u32 = 0x0010;
 pub const SIF_ALL: u32 = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
 pub const SIF_RETURNPREV: u32 = 0x1000;
 pub const SCROLLINFO_BYTES: usize = 28;
+/// Maximum of a standard bar's range before any SetScrollInfo.
+pub const STANDARD_DEFAULT_MAX: i32 = 100;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ScrollInfo { pub cb_size: u32, pub mask: u32, pub min: i32, pub max: i32, pub page: u32, pub pos: i32, pub track_pos: i32 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ScrollState {
-    pub min: i32, pub max: i32, pub page: i32, pub pos: i32, pub visible: bool,
+    pub min: i32, pub max: i32, pub page: i32, pub pos: i32,
+    /// A standard bar: the owning HWND's WS_HSCROLL/WS_VSCROLL bit, filled
+    /// from the style on read (`OwnedWindow::scroll_state`). A transition's
+    /// own result inside `apply_for_bar` only.
+    pub visible: bool,
     /// `ESB_*` arrow-disable flags this bar carries.
     pub flags: u32,
     /// A standard bar the default nonclient paint last drew inside the clip;
@@ -52,6 +58,10 @@ impl Default for ScrollState { fn default() -> Self { Self::new() } }
 
 impl ScrollState {
     pub const fn new() -> Self { Self { min: 0, max: 0, page: 0, pos: 0, visible: false, flags: ESB_ENABLE_BOTH, painted: false } }
+
+    /// A window's standard bar when its scroll state is first allocated: the
+    /// documented default range is 0..`STANDARD_DEFAULT_MAX`.
+    pub const fn standard() -> Self { Self { max: STANDARD_DEFAULT_MAX, ..Self::new() } }
 
     pub fn apply(&mut self, info: ScrollInfo) -> Result<i32, ScrollError> {
         Ok(self.apply_for_bar(SB_VERT, info, false)?.result)
