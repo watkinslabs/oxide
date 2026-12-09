@@ -127,3 +127,21 @@ fn a_bitmap_face_answers_metrics_and_bitmaps_but_no_polygons() {
 }
 
 
+
+/// A logical width realizes the same glyph metrics query as the natural
+/// width: GGO_METRICS answers for every width, its box and origin the
+/// glyph's ABC widths, and the kernel admits the answer with no buffer.
+#[test]
+fn glyph_metrics_answer_under_a_logical_width() {
+    native::prepare_fonts().unwrap();
+    for width in [1, 7, 20, -7] {
+        let request = abi::QueryRequest { first: 'a' as u32, flags: GGO_METRICS, count: abi::MAT2_WORDS, input: 1,
+            aux: 0x30000, capacity: 0, output: 0, width, ..request(abi::QUERY_GLYPH_OUTLINE) };
+        let (result, metrics) = run(&request, &IDENTITY).expect("width {width}");
+        let request = abi::QueryRequest { aux_bytes: abi::aux_prefix(&request), ..request };
+        assert!(request.accepts(&abi::QueryOutput { result, length: metrics.len() as u32, data: 0x40000, reserved: 0 }), "width {width}");
+        let font = native::selected_font_with_width(16, width, 400, 0).unwrap();
+        let abc = font.glyph_abc(font.glyph_for('a' as u32)).unwrap();
+        assert_eq!((dword(&metrics, 8) as i32, dword(&metrics, 0) as i32), (abc[0], abc[1].max(1)), "width {width}");
+    }
+}

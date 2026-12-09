@@ -15,8 +15,9 @@ fn measurement_uses_the_render_font_not_one_pixel_logical_width() {
         let request = abi::MeasureRequest { weight, italic, ..request(text.len()) };
         let font = super::native::selected_font(request.height, weight, italic).unwrap();
         let result = super::measure::measure(&font, &request, &text).unwrap();
-        let tile = font.rasterize(&text, 0, 0xffffff).unwrap();
-        assert_eq!(result.output.width, tile.width as i32);
+        // The extent is the sum of the characters' own advances (A+B+C).
+        let advances: i32 = text.iter().map(|unit| font.glyph_abc(font.glyph_for(u32::from(*unit))).unwrap().iter().sum::<i32>()).sum();
+        assert_eq!(result.output.width, advances);
         assert!(result.output.width > text.len() as i32 * 5);
         assert_eq!(result.cumulative.len(), text.len());
         assert_eq!(result.cumulative.last().copied(), Some(result.output.width));
@@ -25,7 +26,8 @@ fn measurement_uses_the_render_font_not_one_pixel_logical_width() {
         assert_eq!(word(0), word(4) + word(8));
         assert_eq!(word(0), result.output.height);
         assert!(word(4) > 0 && word(8) > 0 && word(20) > 1 && word(24) >= word(20));
-        assert_eq!(word(28), weight); assert_eq!(metrics[52], italic as u8);
+        // Each style has its own face: weight and slant are the face's.
+        assert_eq!(word(28), weight); assert_eq!(metrics[52], if italic != 0 { 0xff } else { 0 });
         assert_eq!((word(36), word(40)), (96, 96));
         assert!(u16::from_le_bytes(metrics[46..48].try_into().unwrap()) > 127);
         assert_eq!(metrics.len(), 60);
@@ -71,7 +73,9 @@ fn measurement_empty_text_and_malformed_requests_fail_before_outputs() {
     let malformed = [0xd800u16, 65];
     let result = super::measure::measure(&font, &request(2), &malformed).unwrap();
     assert_eq!(result.cumulative.len(), 2);
-    assert_eq!(result.output.width, font.rasterize(&malformed, 0, 0xffffff).unwrap().width as i32);
+    let replacement = font.glyph_abc(font.glyph_for(0xfffd)).unwrap().iter().sum::<i32>();
+    let letter = font.glyph_abc(font.glyph_for(65)).unwrap().iter().sum::<i32>();
+    assert_eq!(result.cumulative, [replacement, replacement + letter]);
 }
 
 #[test]
@@ -105,7 +109,7 @@ fn logical_cell_em_and_default_heights_select_distinct_real_font_sizes() {
     assert!(cell_size.width < em_size.width);
     assert!(cell_size.height < em_size.height);
     // A zero height realizes the default cell height: the same face at the same size.
-    assert_eq!(default.text_metrics_w(400, 0).unwrap(), cell.text_metrics_w(400, 0).unwrap());
+    assert_eq!(default.text_metrics_w().unwrap(), cell.text_metrics_w().unwrap());
     for height in [0, 16, -16] {
         assert!(abi::MeasureRequest { height, ..request(text.len()) }.valid());
     }
@@ -234,7 +238,7 @@ fn a_large_em_height_realizes_with_its_em_as_the_leading_free_height() {
     super::native::prepare_fonts().unwrap();
     for em in [635, 2117] {
         let font = super::native::selected_font(-em, 400, 0).unwrap();
-        let metrics = font.text_metrics_w(400, 0).unwrap();
+        let metrics = font.text_metrics_w().unwrap();
         let word = |at: usize| i32::from_le_bytes([metrics[at], metrics[at + 1], metrics[at + 2], metrics[at + 3]]);
         // TEXTMETRICW tmHeight at 0, tmInternalLeading at 12.
         assert!((word(0) - word(12) - em).abs() <= 1, "em {em}: height {} leading {}", word(0), word(12));

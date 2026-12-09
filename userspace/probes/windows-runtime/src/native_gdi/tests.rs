@@ -274,7 +274,7 @@ fn a_run_is_placed_from_the_reference_point_its_alignment_names() {
     let bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
     let font = RasterFont::from_bytes(&bytes, 16.0).unwrap();
     let text: Vec<u16> = "Typed".encode_utf16().collect();
-    let metrics = font.text_metrics_w(400, 0).unwrap();
+    let metrics = font.text_metrics_w().unwrap();
     let ascent = i32::from_le_bytes(metrics[4..8].try_into().unwrap());
     let descent = i32::from_le_bytes(metrics[8..12].try_into().unwrap());
     let width = font.measure_utf16(&text, i32::MAX).unwrap().width;

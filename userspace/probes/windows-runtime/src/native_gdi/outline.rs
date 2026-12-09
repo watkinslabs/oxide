@@ -1,10 +1,14 @@
 //! Serialize native 64-bit outline metrics; strings contain relative byte offsets.
 use super::native::font_height::{table, word};
 use super::registry::face_name;
+use super::select::{SIMULATED_BOLD, SIMULATED_ITALIC};
 use windows_gdi::RasterFont;
 const FIXED: usize = 232;
 const OS2_X_HEIGHT: usize = 86;
 const OS2_CAP_HEIGHT: usize = 88;
+/// `fsSelection` italic and bold bits.
+const FS_ITALIC: u16 = 0x0001;
+const FS_BOLD: u16 = 0x0020;
 fn put(bytes: &mut [u8], offset: usize, value: i32) { bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes()); }
 fn name(bytes: &[u8], id: u16) -> Option<Vec<u8>> {
     let units = face_name(bytes, id)?;
@@ -13,16 +17,21 @@ fn name(bytes: &[u8], id: u16) -> Option<Vec<u8>> {
     out.extend_from_slice(&[0, 0]);
     Some(out)
 }
-pub(super) fn metrics(font: &RasterFont, bytes: &[u8], weight: i32, italic: u32) -> Option<Vec<u8>> {
+/// `simulations`: the realization's synthesized styles (`SIMULATED_*`).
+pub(super) fn metrics(font: &RasterFont, bytes: &[u8], simulations: u16) -> Option<Vec<u8>> {
     let head = table(bytes, b"head")?;
     let os2 = table(bytes, b"OS/2")?;
     let hhea = table(bytes, b"hhea")?;
     let post = table(bytes, b"post")?;
     let mut out = vec![0; FIXED];
-    let tm = font.text_metrics_w(weight, italic).ok()?;
+    let tm = font.text_metrics_w().ok()?;
     out[4..64].copy_from_slice(&tm);
     out[65..75].copy_from_slice(os2.get(32..42)?);
-    put(&mut out, 76, word(os2, 62)? as i32);
+    // fsSelection, with the bits of the styles this realization synthesizes.
+    let mut selection = word(os2, 62)?;
+    if simulations & SIMULATED_ITALIC != 0 { selection |= FS_ITALIC; }
+    if simulations & SIMULATED_BOLD != 0 { selection |= FS_BOLD; }
+    put(&mut out, 76, i32::from(selection));
     put(&mut out, 80, (word(os2, 8)? & 0x30e) as i32);
     put(&mut out, 84, word(hhea, 18)? as i16 as i32);
     put(&mut out, 88, word(hhea, 20)? as i16 as i32);

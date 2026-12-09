@@ -13,6 +13,9 @@ pub use query::*;
 #[path = "nt_native_gdi/face.rs"]
 mod face;
 pub use face::*;
+#[path = "nt_native_gdi/logical.rs"]
+mod logical;
+pub use logical::*;
 pub const INFO_CLASS: u64 = 1007;
 /// Version 2 appends the logical face to every font-bearing request.
 pub const VERSION: u32 = 2;

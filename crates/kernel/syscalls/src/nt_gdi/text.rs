@@ -11,6 +11,21 @@ pub(crate) fn text_metrics_for_current(dc: u64) -> Result<ipc::win32_gdi::TextMe
     crate::nt_native_gdi::realize_face(font).map(|cells| cells.text_metrics()).ok_or(STATUS_INVALID_PARAMETER)
 }
 
+/// The font a device context selects and the device space it realizes in,
+/// read from the context's current client-visible fields: the transform is
+/// derived from them, not refused. A context whose transform the glyphs
+/// would have to follow has no font space. # C: O(processes + DCs + fonts)
+pub(crate) fn font_snapshot_for_current(dc: u64) -> Result<(ipc::win32_gdi::Font, ipc::win32_gdi::FontSpace), u64> {
+    let handle = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
+    if !sched::live::current().ok_or(STATUS_INVALID_HANDLE)?.is_nt_personality() { return Err(STATUS_INVALID_HANDLE); }
+    super::dc_state::with_dc_page(handle, |state| {
+        let mut attr = state.dc_attr(handle)?;
+        attr.update_xforms();
+        let space = attr.font_space().ok_or(GdiError::InvalidDimensions)?;
+        Ok((state.selected_font(handle)?, space))
+    }).map_err(|error| match error { GdiError::NoSuchObject => STATUS_INVALID_HANDLE, _ => STATUS_INVALID_PARAMETER })
+}
+
 fn with_dc<R>(dc: u64, action: impl FnOnce(&mut GdiManager, u32) -> Result<R, GdiError>) -> Result<R, u64> {
     let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
     let cur = sched::live::current().ok_or(STATUS_INVALID_HANDLE)?;

@@ -26,7 +26,7 @@ impl Sink for NativeSink {
 pub(super) fn justified_advances(font: &RasterFont, flags: u32, weight: i32, italic: u32,
     extra: i32, remainder: i32, text: &[u16]) -> Result<Option<Vec<i32>>, ()> {
     if (extra == 0 && remainder == 0) || text.is_empty() { return Ok(None); }
-    let metrics = font.text_metrics_w(weight, italic).map_err(|_| ())?;
+    let metrics = font.text_metrics_w().map_err(|_| ())?;
     let glyph_form = flags & abi::GLYPH_INDEX != 0;
     let measured = if glyph_form { font.measure_glyphs(text, i32::MAX) } else { font.measure_utf16(text, i32::MAX) }.map_err(|_| ())?;
     let mut positions = measured.cumulative;
@@ -55,7 +55,7 @@ pub(super) fn draw(font: &RasterFont, request: &abi::TextRequest, text: &[u16], 
     let width = run_width(font, request, text, advances)?;
     // A run of no text places nothing, so only a run with glyphs needs its cell.
     let (left, top) = if text.is_empty() { (request.x, request.y) } else {
-        let metrics = font.text_metrics_w(request.weight, request.italic).map_err(|_| ())?;
+        let metrics = font.text_metrics_w().map_err(|_| ())?;
         let word = |at: usize| i32::from_le_bytes([metrics[at], metrics[at + 1], metrics[at + 2], metrics[at + 3]]);
         abi::aligned_origin(request.x, request.y, request.alignment, width, word(TM_ASCENT), word(TM_DESCENT)).ok_or(())?
     };

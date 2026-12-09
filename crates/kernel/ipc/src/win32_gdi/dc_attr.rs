@@ -5,6 +5,7 @@
 //! - `world`: world transform modification and coordinate-space queries.
 //! - `bounds`: accumulated drawing bounds and their enable state.
 //! - `page`: the client-visible fields the DC_ATTR record owns.
+//! - `font_space`: the device space a selected font realizes in.
 
 use super::{Rect, Xform};
 
@@ -16,6 +17,9 @@ mod world;
 mod bounds;
 #[path = "dc_attr/page.rs"]
 mod page;
+#[path = "dc_attr/font_space.rs"]
+mod font_space;
+pub use font_space::FontSpace;
 pub use page::{PageAttr, R2_COPYPEN, R2_LAST};
 pub use bounds::{add_bounds_rect, empty_bounds, rect_is_empty};
 pub use world::{MWT_IDENTITY, MWT_LEFTMULTIPLY, MWT_RIGHTMULTIPLY, MWT_SET,

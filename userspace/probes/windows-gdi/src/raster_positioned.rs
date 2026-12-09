@@ -18,9 +18,8 @@ impl Outline {
             }).collect()
         };
         if items.iter().any(|(g, _)| *g >= self.font.glyph_count()) { return Err(RasterError::InvalidFont); }
-        let line = self.font.horizontal_line_metrics(self.size).ok_or(RasterError::InvalidFont)?;
-        let ascent = line.ascent.ceil() as i64;
-        let mut bounds = [0i64, 0, 1, ascent + (-line.descent).ceil() as i64];
+        let ascent = i64::from(self.ascent()?);
+        let mut bounds = [0i64, 0, 1, i64::from(self.cell_height()?)];
         let (mut pen_x, mut pen_y, mut unit) = (0f64, 0i64, 0usize);
         let mut glyphs = Vec::with_capacity(items.len());
         for (index, units) in items {
@@ -35,7 +34,7 @@ impl Outline {
             if let Some(a) = advances {
                 pen_x += super::advance_for_utf16_span(a, unit, units, stride, 0).ok_or(RasterError::InvalidSize)? as f64;
                 if paired { pen_y += super::advance_for_utf16_span(a, unit, units, stride, 1).ok_or(RasterError::InvalidSize)?; }
-            } else { pen_x += (m.advance_width * self.width_scale) as f64; }
+            } else { pen_x += f64::from(self.advance(index)); }
             unit += units;
             bounds[0] = bounds[0].min(pen_x.floor() as i64); bounds[2] = bounds[2].max(pen_x.ceil() as i64);
             glyphs.push((x, y, width, m, index));

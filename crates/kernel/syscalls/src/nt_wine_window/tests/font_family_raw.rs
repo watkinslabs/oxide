@@ -1,6 +1,6 @@
 use super as raw;
 use std::vec;
-use ipc::win32_gdi::{Font, GdiManager};
+use ipc::win32_gdi::{Font, FontSpace, GdiManager};
 use syscall::nt_native_gdi as abi;
 
 fn font() -> Font { Font::sized(-19, 7, 700, true) }
@@ -14,8 +14,8 @@ fn query(ordinal: u64, args: &[u64], fetched: Option<u64>) -> abi::QueryRequest 
 
 fn routed(ordinal: u64, args: &[u64], fetched: Option<u64>) -> Option<abi::QueryRequest> {
     let mut seen = None;
-    let result = raw::route(ordinal, args, |_| fetched, |_| Some(font()),
-        |request| { seen = Some(request); 7 }, |_| panic!("immediate on a query ordinal"));
+    let result = raw::route(ordinal, args, |_| fetched, |_| Some((font(), FontSpace::IDENTITY)),
+        |request, _| { seen = Some(request); 7 }, |_| panic!("immediate on a query ordinal"));
     assert_eq!(result, Some(seen.map(|_| 7).unwrap_or(abi::failure(query(ordinal, args, fetched).kind))));
     seen
 }
@@ -41,8 +41,8 @@ fn short_calls_stay_claimed_in_each_ordinal_failure_domain() {
         let count = raw::argument_count(ordinal).unwrap();
         for len in 0..count {
             assert_eq!(raw::decode(ordinal, &vec![1; len], Some(24)).unwrap().unwrap_err(), failure);
-            assert_eq!(raw::route(ordinal, &vec![1; len], |_| Some(24), |_| Some(font()),
-                |_| panic!("short callback"), |_| panic!("short immediate")), Some(failure));
+            assert_eq!(raw::route(ordinal, &vec![1; len], |_| Some(24), |_| Some((font(), FontSpace::IDENTITY)),
+                |_, _| panic!("short callback"), |_| panic!("short immediate")), Some(failure));
         }
     }
 }
@@ -82,8 +82,8 @@ fn enum_fonts_reads_the_caller_byte_count_and_caps_the_face_name() {
     assert_eq!((partial.capacity, abi::capacity_limit(&partial)), (903, Some(452)));
     assert_eq!(query(raw::ENUM_FONTS, &[1, 0, 0, 0, 0x2000, 1, 0x3000, 0], Some(0)).input, 0);
     assert!(!query(raw::ENUM_FONTS, &[1, 0, 0, 33, 0x2000, 1, 0x3000, 0], Some(0)).valid());
-    assert_eq!(raw::route(raw::ENUM_FONTS, &[1, 0, 0, 0, 0, 1, 0x3000, 0], |_| None, |_| Some(font()),
-        |_| panic!("unread count"), |_| panic!("immediate")), Some(0));
+    assert_eq!(raw::route(raw::ENUM_FONTS, &[1, 0, 0, 0, 0, 1, 0x3000, 0], |_| None, |_| Some((font(), FontSpace::IDENTITY)),
+        |_, _| panic!("unread count"), |_| panic!("immediate")), Some(0));
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn deviceless_ordinals_never_snapshot_a_device_context() {
         assert!(request.valid(), "{ordinal:#x}");
         let mut seen = None;
         assert_eq!(raw::route(ordinal, &args, |_| fetched, |_| panic!("device snapshot on {ordinal:#x}"),
-            |request| { seen = Some(request); 3 }, |_| panic!("immediate")), Some(3));
+            |request, _| { seen = Some(request); 3 }, |_| panic!("immediate")), Some(3));
         assert_eq!(seen.unwrap().kind, request.kind);
     }
 }
@@ -137,8 +137,8 @@ fn refused_shapes_return_the_ordinals_own_failure_and_never_reach_the_backend() 
         (raw::GET_REALIZATION_INFO, vec![1, 0x2000], Some(20), 0),
         (raw::GET_CHAR_WIDTH_INFO, vec![1, 0], None, 0),
     ] {
-        assert_eq!(raw::route(ordinal, &args, |_| fetched, |_| Some(font()),
-            |_| panic!("refused shape reached the backend: {ordinal:#x}"), |_| panic!("immediate")), Some(failure));
+        assert_eq!(raw::route(ordinal, &args, |_| fetched, |_| Some((font(), FontSpace::IDENTITY)),
+            |_, _| panic!("refused shape reached the backend: {ordinal:#x}"), |_| panic!("immediate")), Some(failure));
     }
 }
 
@@ -146,8 +146,8 @@ fn refused_shapes_return_the_ordinals_own_failure_and_never_reach_the_backend() 
 fn realization_admits_only_the_two_published_record_sizes() {
     for size in [16u64, 24] { assert!(query(raw::GET_REALIZATION_INFO, &[1, 0x2000], Some(size)).valid()); }
     for size in [0u64, 8, 20, 28] {
-        assert_eq!(raw::route(raw::GET_REALIZATION_INFO, &[1, 0x2000], |_| Some(size), |_| Some(font()),
-            |_| panic!("bad realization size reached the backend"), |_| panic!("immediate")), Some(0));
+        assert_eq!(raw::route(raw::GET_REALIZATION_INFO, &[1, 0x2000], |_| Some(size), |_| Some((font(), FontSpace::IDENTITY)),
+            |_, _| panic!("bad realization size reached the backend"), |_| panic!("immediate")), Some(0));
     }
 }
 
@@ -158,11 +158,11 @@ fn selected_font_metrics_reach_every_device_bound_query() {
     let mut owner = GdiManager::new();
     let dc = owner.create_dc(80, 40).unwrap();
     let seen = raw::route(raw::GET_FONT_UNICODE_RANGES, &[dc as u64, 0x2000],
-        |_| None, |handle| Some(owner.text_state(handle as u32).ok()?.font),
-        |request| { assert_eq!((request.height, request.weight), (16, 700)); 40 }, |_| panic!("immediate"));
+        |_| None, |handle| Some((owner.text_state(handle as u32).ok()?.font, FontSpace::IDENTITY)),
+        |request, _| { assert_eq!((request.height, request.weight), (16, 700)); 40 }, |_| panic!("immediate"));
     assert_eq!(seen, Some(40));
     assert_eq!(raw::route(raw::GET_FONT_UNICODE_RANGES, &[0xdead_beef, 0x2000], |_| None,
-        |handle| Some(owner.text_state(handle as u32).ok()?.font), |_| panic!("dead DC callback"), |_| panic!("immediate")), Some(0));
+        |handle| Some((owner.text_state(handle as u32).ok()?.font, FontSpace::IDENTITY)), |_, _| panic!("dead DC callback"), |_| panic!("immediate")), Some(0));
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn immediate_ordinals_bypass_the_backend_entirely() {
         (raw::SET_TEXT_JUSTIFICATION, vec![1, 12, 3])] {
         let mut seen = None;
         assert_eq!(raw::route(ordinal, &args, |_| None, |_| panic!("snapshot"),
-            |_| panic!("backend"), |request| { seen = Some(matches!(request, raw::Request::Query(_))); 5 }), Some(5));
+            |_, _| panic!("backend"), |request| { seen = Some(matches!(request, raw::Request::Query(_))); 5 }), Some(5));
         assert_eq!(seen, Some(false), "{ordinal:#x}");
     }
     assert!(matches!(raw::decode(raw::FONT_IS_LINKED, &[1], None).unwrap().unwrap(), raw::Request::FontIsLinked));
@@ -203,3 +203,17 @@ fn justification_splits_the_magnitude_and_a_zero_amount_cancels_the_break_count(
     // that no longer fits that type has no split to store.
     assert_eq!(raw::justification(i32::MIN, 1, 1, 1), None);
 }
+
+/// GetGlyphOutline(hdc, 'x', GGO_METRICS, &gm, 0, NULL, &mat, FALSE): the
+/// metrics-only call every glyph-metrics loop makes enters the backend.
+#[test]
+fn glyph_metrics_with_no_buffer_enter_the_backend() {
+    let args = [9u64, u64::from(b'x'), 0, 0x7000, 0, 0, 0x6000, 0];
+    let tahoma = Font::sized(20, 0, 0, false);
+    let mut seen = None;
+    assert_eq!(raw::route(raw::GET_GLYPH_OUTLINE, &args, |_| panic!("no prefetch"), |_| Some((tahoma, FontSpace::IDENTITY)),
+        |request, _| { seen = Some(request); 1 }, |_| panic!("immediate")), Some(1));
+    let request = seen.expect("GGO_METRICS reaches the backend");
+    assert_eq!((request.first, request.aux, request.output, request.capacity), (u32::from(b'x'), 0x7000, 0, 0));
+}
+

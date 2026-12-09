@@ -53,7 +53,7 @@ pub(super) fn normalize(input: &[u16], size: u32) -> Option<Vec<u8>> {
     }
     for (offset, height_field, external) in [(24, 20, false), (124, 120, false), (224, 220, true)] {
         let realized = realize_profile_face(&bytes, offset)?;
-        let tm = realized.font.text_metrics_w(integer(&bytes, offset + 16)?, u32::from(bytes[offset + 20] != 0)).ok()?;
+        let tm = realized.font.text_metrics_w().ok()?;
         let height = 2i32.checked_add(integer(&tm, 0)?)?.checked_add(if external { integer(&tm, 16)? } else { 0 })?;
         let height = integer(&bytes, height_field)?.max(height);
         put(&mut bytes, height_field, height);
