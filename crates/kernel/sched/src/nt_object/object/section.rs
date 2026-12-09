@@ -87,7 +87,7 @@ impl NtSection {
     pub fn from_image(image: Arc<pe::ImageSection>, file: vfs::FileRef, pages: Arc<dyn vmm::FileBacking>, flags: u32,
         file_share: Option<Arc<NtFileShare>>, pages_share: Option<Arc<NtFileShare>>) -> Arc<Self> {
         let size = image.size();
-        let protection = image_protection(&image);
+        let protection = IMAGE_VIEW_PROTECTION;
         let image_map = Some(super::super::image_map::NtImageMap::for_image(pages.object_id()));
         Arc::new(Self { memory: None, size, protection, file: Some(file), flags, image: Some(image), image_pages: Some(pages), image_map, file_share, pages_share })
     }
@@ -123,12 +123,9 @@ impl NtSection {
     /// An image section's mapping record. # C: O(1)
     pub fn image_map(&self) -> Option<Arc<super::super::image_map::NtImageMap>> { self.image_map.clone() }
 }
-/// Widest view protection an image section admits: every span's own
-/// protection, plus write so a view can be relocated in place.
-/// # C: O(N_spans)
-fn image_protection(image: &pe::ImageSection) -> vmm::VmaProt {
-    let widest = image.max_prot();
-    let mut prot = vmm::VmaProt::READ | vmm::VmaProt::WRITE;
-    if widest.exec { prot |= vmm::VmaProt::EXEC; }
-    prot
-}
+/// Widest view protection an image section admits: execute, read and write
+/// (write-copy) whatever its spans ask. A view request selects only the handle
+/// access it needs; every page of the view takes its own span's protection
+/// (`map_view`), so a data-only image (forwarder module, no code) still maps
+/// under the execute-read request a loader makes for every module.
+const IMAGE_VIEW_PROTECTION: vmm::VmaProt = vmm::VmaProt::READ.union(vmm::VmaProt::WRITE).union(vmm::VmaProt::EXEC);

@@ -101,6 +101,28 @@ fn a_substituted_image_view_holds_the_claim_on_the_file_it_maps() {
     assert!(super::NtFileShare::claim(&runtime, FILE_WRITE_DATA, SHARE_READ).is_some(), "the last view released it");
 }
 
+/// A data-only image (one read-only section, no code: a forwarder module)
+/// admits the execute-read view every loader requests for a module; the
+/// span's own protection, not the request, governs its pages.
+#[test]
+fn a_data_only_image_section_admits_an_execute_read_view() {
+    const READ_ONLY_DATA: u32 = 0x4000_0040;
+    let mut bytes = tiny_pe();
+    bytes[0x188 + 36..0x188 + 40].copy_from_slice(&READ_ONLY_DATA.to_le_bytes());
+    let image = alloc::sync::Arc::new(pe::image_section(&bytes, 0x600).unwrap());
+    assert!(!image.max_prot().exec, "the fixture has no executable span");
+    struct Pages;
+    impl vmm::FileBacking for Pages {
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, vmm::FileBackingError> { Ok(0) }
+        fn size_hint(&self) -> u64 { 0x600 }
+    }
+    let inode = vfs::make_static_file_inode(b"data-only");
+    let file = vfs::File::new(inode.clone(), vfs::Dentry::new_root(inode), vfs::OpenFlags::O_RDONLY);
+    let section = super::NtSection::from_image(image, file, alloc::sync::Arc::new(Pages), 0x0100_0000, None, None);
+    let execute_read = vmm::VmaProt::READ | vmm::VmaProt::EXEC;
+    assert!(execute_read.difference(section.protection()).is_empty(), "PAGE_EXECUTE_READ is within the image section's maximum");
+}
+
 /// One-section PE32+ image: headers, `.text` at RVA 0x1000.
 fn tiny_pe() -> alloc::vec::Vec<u8> {
     let mut b = alloc::vec![0u8; 0x600]; b[..2].copy_from_slice(b"MZ"); b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes()); b[0x80..0x84].copy_from_slice(b"PE\0\0");
