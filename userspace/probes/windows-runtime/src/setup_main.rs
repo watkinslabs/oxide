@@ -74,11 +74,12 @@ fn setup() -> Result<(), String> {
     eprintln!("windows-setup: installer outcome={outcome:?}");
     // A failed setup leaves the last Default user hive in place.
     if !setup_completed(&outcome) { return Err(format!("installer did not complete: {outcome:?}")); }
-    // The system folder's descriptor grants Administrators modify on every
-    // folder of it; an account holding that group writes it as an
-    // administrator writes `C:\windows` (`31x§2`).
-    let granted = windows_runtime::machine_tree::grant(Path::new(winlayout::SYSTEM_ROOT), windows_registry::ntsec::subject::ADMINISTRATORS_GID)
-        .map_err(|error| format!("{}: {error}", winlayout::SYSTEM_ROOT))?;
+    // The system folder's and the install folders' descriptors grant
+    // Administrators modify on every folder of them; an account holding that
+    // group writes them as an administrator writes `C:\windows` and
+    // `C:\Program Files` (`31x§2`).
+    let granted = windows_runtime::machine_tree::grant_machine(Path::new(MACHINE_BASE), windows_registry::ntsec::subject::ADMINISTRATORS_GID)
+        .map_err(|error| format!("machine tree: {error}"))?;
     eprintln!("windows-setup: machine tree administrators grant dirs={}", granted.dirs);
     // Every request the installer made has been answered; commit them before
     // reading the database back.
@@ -105,6 +106,9 @@ fn setup() -> Result<(), String> {
         Err(_) => Err("setup account registry thread panicked".into()),
     }
 }
+
+/// Directory the machine trees' absolute paths are below.
+const MACHINE_BASE: &str = "/";
 
 /// Create `path` with `mode` when absent; an existing directory gets `mode`
 /// too, since root is its only writer. # C: O(1) syscalls

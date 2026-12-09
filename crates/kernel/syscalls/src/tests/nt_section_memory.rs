@@ -9,7 +9,7 @@ fn pages_of(source: ViewSource) -> (Arc<[u64]>, usize, vmm::VmaFlags) {
     match source {
         ViewSource::Mapped(vmm::VmaBacking::KernelPages { pages, off }, sharing) => (pages, off, sharing),
         ViewSource::Mapped(other, _) => panic!("not the section's pages: {other:?}"),
-        ViewSource::File(_) => panic!("not a file section"),
+        ViewSource::File(..) => panic!("not a file section"),
     }
 }
 
@@ -80,4 +80,26 @@ fn a_dib_resolves_the_run_only_through_a_writable_section_handle() {
     // An object that is not a section supplies no bits.
     let event = table.insert(table.new_event(true, false), SECTION_MAP_WRITE).unwrap();
     assert!(dib_run(&table, u64::from(event.raw())).is_none());
+}
+
+fn section_file() -> vfs::FileRef {
+    let inode = net::sock::make_inet_socket_inode(Arc::new(net::sock::InetSocket::new_udp()));
+    let dentry = vfs::Dentry::new(None, "section-file".into(), inode.clone());
+    vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR)
+}
+
+/// A view of a section over a file maps the file shared, so a write through
+/// the view reaches the file a later read and every other view see (the
+/// resource updater writes a module through a read-write view, then copies
+/// the file); a write-copy view of it is private.
+#[test]
+fn a_file_sections_view_maps_its_file_shared_and_a_write_copy_view_private() {
+    let table = NtHandleTable::new();
+    let file = section_file();
+    let section = table.new_file_section(file.clone(), PAGE).section().unwrap();
+    let sharing = |write_copy| match view_source(&section, 0, write_copy).unwrap() {
+        ViewSource::File(mapped, sharing) => { assert!(vfs::FileRef::ptr_eq(&mapped, &file)); sharing }
+        ViewSource::Mapped(..) => panic!("a file section maps its file"),
+    };
+    assert_eq!((sharing(false), sharing(true)), (vmm::VmaFlags::SHARED, vmm::VmaFlags::PRIVATE));
 }
