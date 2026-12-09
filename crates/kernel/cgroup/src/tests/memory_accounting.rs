@@ -168,7 +168,7 @@ fn swap_charge_is_hierarchical_and_stays_with_owning_memcg() {
 fn swap_charge_rejects_unknown_memcg_owner() {
     const UNKNOWN_MEMCG: u64 = u64::MAX;
     let ix: &'static crate::memcg::MemcgIndex = alloc::boxed::Box::leak(alloc::boxed::Box::default());
-    let mut t = Tree::with_memcg_index(ix);
+    let mut t = Tree::with_indexes(ix, alloc::boxed::Box::leak(alloc::boxed::Box::default()));
     t.mount_root();
     assert!(!crate::memcg::charge_swap_in(ix, UNKNOWN_MEMCG, PAGE_BYTES));
     assert_eq!(s(&t.read_file(ROOT, "memory.swap.current").unwrap()), "0\n");

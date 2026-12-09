@@ -9,6 +9,7 @@
 // - `hugetlb`: hugetlb charge/uncharge, limits, dying CSS lifetime and files.
 // - `files`: cgroup control-file read/write handling.
 // - `fork`: clone destination validation, lifetime pins, and pids reservation.
+// - `task_index`: RCU tid -> cgid membership; the tree is its only writer.
 
 mod accounting;
 #[cfg(test)]
@@ -27,6 +28,9 @@ mod hugetlb;
 mod hugetlb_types;
 #[cfg(test)]
 mod hugetlb_tests;
+mod task_index;
+#[cfg(test)]
+mod task_index_tests;
 mod types;
 
 pub use controllers::{
@@ -42,4 +46,5 @@ pub use bpf_types::{
     BpfDeviceError, BpfDeviceMode, BpfDeviceQuery, CgroupBpfAttachType, CgroupBpfRuntime,
     MAX_BPF_ATTACH_PROGS,
 };
+pub use task_index::TaskIndex;
 pub use types::{CpuGroup, KResult, MemoryCharge, MemoryEvent, MemoryEvents, MemoryKind, MemoryPressure, MemoryPressureResult, MemoryStats, Node, ROOT, Tree};

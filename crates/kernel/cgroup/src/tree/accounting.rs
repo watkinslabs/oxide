@@ -9,16 +9,17 @@ impl Tree {
     /// # C: O(log n)
     pub fn add_proc(&mut self, cgid: u64, pid: u64) -> super::types::KResult<()> {
         if !self.nodes.contains_key(&cgid) { return Err(vfs::VfsError::Enodev); }
-        let previous = self.proc_cg.insert(pid, cgid);
+        let previous = self.proc_cgroup(pid);
+        self.tasks.set(pid, cgid);
         let old = previous.unwrap_or(ROOT);
         if previous.is_some_and(|prior| prior == cgid) { return Ok(()); }
         if previous.is_some() {
             if let Some(n) = self.nodes.get_mut(&old) { n.procs.remove(&pid); }
         }
         let mut moved_threads = 0u64;
-        for (leader, thread_cgid) in self.thread_cg.values_mut() {
-            if *leader == pid && *thread_cgid != cgid {
-                *thread_cgid = cgid;
+        for (&tid, &leader) in self.thread_leader.iter() {
+            if leader == pid && self.tasks.get(tid) != Some(cgid) {
+                self.tasks.set(tid, cgid);
                 moved_threads += 1;
             }
         }
@@ -33,12 +34,19 @@ impl Tree {
         Ok(())
     }
 
+    /// Cgroup of `pid` when it is a tracked process leader. # C: O(log n)
+    fn proc_cgroup(&self, pid: u64) -> Option<u64> {
+        if self.thread_leader.contains_key(&pid) { return None; }
+        self.tasks.get(pid)
+    }
+
     /// Drop a process on exit. Resident and swapped pages retain their
     /// allocating memcg until their respective page/slot release paths.
     /// # C: O(log n)
     pub fn remove_proc(&mut self, pid: u64) {
         self.exited_procs.remove(&pid);
-        if let Some(old) = self.proc_cg.remove(&pid) {
+        if let Some(old) = self.proc_cgroup(pid) {
+            self.tasks.remove(pid);
             if let Some(n) = self.nodes.get_mut(&old) { n.procs.remove(&pid); }
         }
     }
@@ -47,24 +55,21 @@ impl Tree {
     /// counts every task). Idempotent per tid.
     /// # C: O(log n)
     pub fn add_thread(&mut self, parent_pid: u64, tid: u64) {
-        if self.thread_cg.contains_key(&tid) { return; }
-        let (leader, cg) = if let Some(cg) = self.proc_cg.get(&parent_pid) {
-            (parent_pid, *cg)
-        } else if let Some((leader, cg)) = self.thread_cg.get(&parent_pid) {
-            (*leader, *cg)
-        } else {
-            (parent_pid, ROOT)
-        };
-        self.thread_cg.insert(tid, (leader, cg));
+        if self.thread_leader.contains_key(&tid) { return; }
+        let leader = self.thread_leader.get(&parent_pid).copied().unwrap_or(parent_pid);
+        let cg = self.tasks.get(parent_pid).unwrap_or(ROOT);
+        self.thread_leader.insert(tid, leader);
+        self.tasks.set(tid, cg);
         if let Some(n) = self.nodes.get_mut(&cg) { n.threads += 1; }
         self.update_pids_peak(cg);
     }
 
     /// Charge a prepared thread to its pinned destination. # C: O(log n)
     pub(super) fn add_thread_into(&mut self, cgid: u64, parent_pid: u64, tid: u64) {
-        if self.thread_cg.contains_key(&tid) { return; }
-        let leader = self.thread_cg.get(&parent_pid).map_or(parent_pid, |(leader, _)| *leader);
-        self.thread_cg.insert(tid, (leader, cgid));
+        if self.thread_leader.contains_key(&tid) { return; }
+        let leader = self.thread_leader.get(&parent_pid).copied().unwrap_or(parent_pid);
+        self.thread_leader.insert(tid, leader);
+        self.tasks.set(tid, cgid);
         self.nodes.get_mut(&cgid).unwrap().threads += 1;
         self.update_pids_peak(cgid);
     }
@@ -72,7 +77,9 @@ impl Tree {
     /// Uncharge a thread on exit.
     /// # C: O(log n)
     pub fn remove_thread(&mut self, tid: u64) {
-        if let Some((_leader, cg)) = self.thread_cg.remove(&tid) {
+        if self.thread_leader.remove(&tid).is_some() {
+            let cg = self.tasks.get(tid).unwrap_or(ROOT);
+            self.tasks.remove(tid);
             if let Some(n) = self.nodes.get_mut(&cg) { n.threads = n.threads.saturating_sub(1); }
         }
     }
@@ -83,7 +90,7 @@ impl Tree {
     pub fn exit_task(&mut self, tid: u64, tgid: u64) -> Option<u64> {
         let cgid = self.cgroup_of(tid);
         if tid == tgid {
-            if self.thread_cg.values().any(|(leader, _)| *leader == tgid) {
+            if self.thread_leader.values().any(|leader| *leader == tgid) {
                 self.exited_procs.insert(tgid);
                 None
             } else {
@@ -92,7 +99,7 @@ impl Tree {
             }
         } else {
             self.remove_thread(tid);
-            let has_threads = self.thread_cg.values().any(|(leader, _)| *leader == tgid);
+            let has_threads = self.thread_leader.values().any(|leader| *leader == tgid);
             if !has_threads && self.exited_procs.remove(&tgid) {
                 self.remove_proc(tgid);
                 Some(cgid)
@@ -103,17 +110,11 @@ impl Tree {
     }
 
     /// The cgroup id a process leader or thread belongs to (root if untracked).
-    /// # C: O(log n)
-    pub fn cgroup_of(&self, pid: u64) -> u64 {
-        self.proc_cg.get(&pid).copied()
-            .or_else(|| self.thread_cg.get(&pid).map(|(_, cgid)| *cgid))
-            .unwrap_or(ROOT)
-    }
+    /// # C: O(chain)
+    pub fn cgroup_of(&self, pid: u64) -> u64 { self.tasks.get(pid).unwrap_or(ROOT) }
 
-    /// Whether canonical membership contains this process or thread. # C: O(log n)
-    pub fn contains_task(&self, tid: u64) -> bool {
-        self.proc_cg.contains_key(&tid) || self.thread_cg.contains_key(&tid)
-    }
+    /// Whether canonical membership contains this process or thread. # C: O(chain)
+    pub fn contains_task(&self, tid: u64) -> bool { self.tasks.get(tid).is_some() }
 
     /// Move one thread only. This hierarchy currently contains domain
     /// cgroups, so Linux permits the write only when source and destination
@@ -139,8 +140,8 @@ impl Tree {
             tids.extend(node.procs.iter()
                 .filter(|pid| !self.exited_procs.contains(pid)).copied());
         }
-        tids.extend(self.thread_cg.iter()
-            .filter_map(|(tid, (_, owner))| (*owner == cgid).then_some(*tid)));
+        tids.extend(self.thread_leader.keys()
+            .filter(|tid| self.tasks.get(**tid) == Some(cgid)).copied());
         tids.sort_unstable();
         Ok(tids)
     }
@@ -296,8 +297,8 @@ impl Tree {
         if let Some(n) = self.nodes.get(&id) {
             out.extend(n.procs.iter()
                 .filter(|pid| !self.exited_procs.contains(pid)).copied());
-            out.extend(self.thread_cg.iter()
-                .filter_map(|(tid, (_, owner))| (*owner == id).then_some(*tid)));
+            out.extend(self.thread_leader.keys()
+                .filter(|tid| self.tasks.get(**tid) == Some(id)).copied());
             for &c in n.children.values() { self.collect_tids(c, out); }
         }
     }
