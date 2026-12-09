@@ -28,6 +28,9 @@ fixture="${OXIDE_WINE_NOTEPAD_FIXTURE:-}"
 # that can never fire makes leaving the overview a step that always reports
 # success. Run its unit test here so the gate exercises it.
 python3 "$root/tools/perf/test_gnome_overview.py" >/dev/null
+# The runtime builder publishes only a tree the runtime gate passes; a stale
+# or stock catalog packaged instead broke every DXVK game (KI-2300).
+wine_gate=$(python3 "$root/tools/perf/test_wine_runtime_cache.py" 2>&1) || { echo "$wine_gate" >&2; echo "windows-notepad-harness: FAIL (Wine runtime builder gate)" >&2; exit 1; }
 
 require_text() {
     local label="$1" file="$2" needle="$3"

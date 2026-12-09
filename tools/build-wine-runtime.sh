@@ -104,47 +104,25 @@ make -C "$BUILD" -j"$JOBS" install DESTDIR="$DESTDIR" >/dev/null
 
 # The install prefix is Wine's own; the guest tree is ours. Take exactly the
 # three catalogs the runtime configuration names, so nothing else the install
-# produced (loader, tools, man pages) can reach the image.
+# produced (loader, tools, man pages) can reach the image. The tree is staged
+# and published only once the runtime gate passes: a failing build never
+# replaces the output a package is made from.
 PREFIX="$DESTDIR/usr/local"
-rm -rf "$OUT"
-mkdir -p "$OUT/x86_64-windows" "$OUT/x86_64-unix" "$OUT/nls" "$OUT/fonts" "$OUT/winmd"
-cp -a "$PREFIX/lib/wine/x86_64-windows/." "$OUT/x86_64-windows/"
-cp -a "$PREFIX/lib/wine/x86_64-unix/." "$OUT/x86_64-unix/"
-cp -a "$PREFIX/share/wine/nls/." "$OUT/nls/"
-cp -a "$PREFIX/share/wine/fonts/." "$OUT/fonts/"
-cp -a "$PREFIX/share/wine/winmd/." "$OUT/winmd/"
+STAGE="$OUT.stage"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/x86_64-windows" "$STAGE/x86_64-unix" "$STAGE/nls" "$STAGE/fonts" "$STAGE/winmd"
+cp -a "$PREFIX/lib/wine/x86_64-windows/." "$STAGE/x86_64-windows/"
+cp -a "$PREFIX/lib/wine/x86_64-unix/." "$STAGE/x86_64-unix/"
+cp -a "$PREFIX/share/wine/nls/." "$STAGE/nls/"
+cp -a "$PREFIX/share/wine/fonts/." "$STAGE/fonts/"
+cp -a "$PREFIX/share/wine/winmd/." "$STAGE/winmd/"
 # The prefix setup's install script lives beside nls/ in the runtime data
 # directory that WINEDATADIR names (docs/31ab§3).
-cp "$PREFIX/share/wine/wine.inf" "$OUT/wine.inf"
-printf '%s\n' "$WINE_VERSION" > "$OUT/wine-version"
-printf '%s\n' "$WINE_PROFILE" > "$OUT/wine-profile"
-printf '%s\n' "${INPUT_KEY%% *}" > "$OUT/wine-build-id"
-
-modules=$(find "$OUT/x86_64-windows" -maxdepth 1 -type f \( -name '*.dll' -o -name '*.exe' \) | wc -l)
-unixlibs=$(find "$OUT/x86_64-unix" -maxdepth 1 -type f -name '*.so' | wc -l)
-[ "$modules" -gt 0 ] || die "no PE modules installed"
-[ "$unixlibs" -gt 0 ] || die "no unixlibs installed"
-[ -f "$OUT/x86_64-windows/notepad.exe" ] || die "notepad.exe absent from the PE catalog"
-[ -f "$OUT/x86_64-unix/ntdll.so" ] || die "ntdll.so absent from the unixlib catalog"
-# The runtime tree is the complete upstream build, and the image stages all of
-# it: the NT runtime module is what the kernel hands each process over to, and
-# the audit gate reads the same image out of this tree.
-[ -f "$OUT/x86_64-windows/ntdll.dll" ] || die "ntdll.dll absent from the PE catalog"
-[ -f "$OUT/x86_64-unix/win32u.so" ] || die "win32u.so absent from the unixlib catalog"
-[ -f "$OUT/wine.inf" ] || die "wine.inf absent: the prefix setup has no install script"
-[ -f "$OUT/x86_64-windows/wineboot.exe" ] || die "wineboot.exe absent from the PE catalog"
-grep -q wine_oxide_attach_thread <(nm -D --defined-only "$OUT/x86_64-unix/ntdll.so") \
-    || die "ntdll.so does not export the Oxide attach entry — the patch set did not reach the build"
-# The kernel is the window system: win32u.so is the Oxide Vulkan layer that
-# Unix libraries link (docs/31gb§1), never the stock window system.
-win32u_exports="$(nm -D --defined-only "$OUT/x86_64-unix/win32u.so")"
-grep -qw __wine_get_vulkan_driver <<<"$win32u_exports" \
-    || die "win32u.so exports no Vulkan driver entry"
-! grep -qw __wine_set_user_driver <<<"$win32u_exports" \
-    || die "win32u.so is the stock window system — the Oxide win32u patch did not reach the build"
-# The Unix side of NTDLL never needs a Wine server (patch 0006): every
-# ntdll.so name a shipped Unix library imports must be a kernel entry, an
-# Oxide helper, a local implementation or a guarded refusal.
-python3 -I "$REPO_ROOT/tools/wine-unix-ntdll-check.py" "$OUT/x86_64-unix" \
-    || die "a Unix library import would reach a Wine-server path in ntdll.so"
-echo "build-wine-runtime: wine=$WINE_VERSION profile=$WINE_PROFILE modules=$modules unixlibs=$unixlibs out=$OUT"
+cp "$PREFIX/share/wine/wine.inf" "$STAGE/wine.inf"
+printf '%s\n' "$WINE_VERSION" > "$STAGE/wine-version"
+printf '%s\n' "$WINE_PROFILE" > "$STAGE/wine-profile"
+printf '%s\n' "${INPUT_KEY%% *}" > "$STAGE/wine-build-id"
+"$REPO_ROOT/tools/wine-runtime-verify.sh" "$STAGE" || die "the built tree fails the runtime gate; $OUT left unchanged"
+rm -rf "$OUT"
+mv "$STAGE" "$OUT"
+echo "build-wine-runtime: wine=$WINE_VERSION profile=$WINE_PROFILE out=$OUT"
