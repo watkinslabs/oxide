@@ -169,6 +169,7 @@ unsafe extern "C" fn oxide_arm_irq_dispatch() {
         if intid == super::sgi::RESCHED_SGI {
             // Cross-CPU resched IPI: the wake list is consumed below on this
             // IRQ stack, then IRQ exit performs the requested switch.
+            crate::irqstat::hit_resched();
             sched::preempt::set_need_resched();
         }
         if intid == super::sgi::CALL_FUNCTION_SGI {
