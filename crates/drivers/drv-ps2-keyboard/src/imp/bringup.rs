@@ -6,20 +6,21 @@ use core::sync::atomic::Ordering;
 use super::ports::*;
 use super::regs::*;
 use super::state::*;
+use crate::atkbd::{connect, Ps2Dev, KBD_CMD_RESET_DIS, SET_2};
 use crate::ps2_mouse::PacketMode;
 
 /// Inner bring-up. Returns true iff the keyboard answered the self-test
 /// + reset handshake.
 ///
-/// Sequence (Linux `i8042`/`atkbd` order, condensed):
+/// Sequence:
 ///   1. disable both ports (stop traffic during config)
 ///   2. flush the stale output buffer
-///   3. read config byte; clear port-1 IRQ + set scancode translation
-///      (controller translates set-2 → set-1 for us), write it back
+///   3. read config byte; clear both port IRQs, keep firmware's XLATE bit
+///      (on: keyboard set 2 arrives translated to set 1; off: raw set 2)
 ///   4. controller self-test (0xAA → 0x55)
 ///   5. enable keyboard port (0xAE) + port-1 interface test (0xAB → 0)
-///   6. keyboard reset (0xFF → 0xFA ACK, 0xAA BAT-pass)
-///   7. select scancode set 1 (0xF0 0x01) + enable scanning (0xF4)
+///   6. AT keyboard connect (`atkbd::connect`): reset, GETID, deactivate,
+///      set selection (never under XLATE), LEDs/typematic, enable scanning
 /// A non-responding controller (no QEMU PS/2, real serial-only box)
 /// leaves PRESENT=false and the platform device unbound.
 ///
@@ -36,15 +37,15 @@ pub(super) unsafe fn bringup() -> bool {
         write_cmd(CMD_DISABLE_PORT2);
         flush_output();
 
-        // Config byte: keep port-1 IRQ masked while command handshakes run;
-        // enable translation so the keyboard's set-2 stream arrives as set-1.
+        // Config byte: keep port IRQs masked while command handshakes run.
+        // XLATE stays as firmware left it and decides the decoder's stream.
         write_cmd(CMD_READ_CONFIG);
         let mut cfg = match read_blocking() {
             Some(c) => c,
             None => return false,
         };
         cfg &= !(CFG_PORT1_IRQ | CFG_PORT2_IRQ);
-        cfg |= CFG_PORT1_TRANSLATE;
+        let translated = cfg & CFG_PORT1_TRANSLATE != 0;
         write_cmd(CMD_WRITE_CONFIG);
         write_data(cfg);
 
@@ -72,24 +73,13 @@ pub(super) unsafe fn bringup() -> bool {
         let aux_port_works = matches!(read_blocking(), Some(0));
         flush_output();
 
-        // Keyboard reset + BAT (basic-assurance-test) self-check.
-        if !kbd_cmd(KBD_RESET) {
-            return false;
-        }
-        // RESET replies 0xFA (ACK, consumed in kbd_cmd) then 0xAA (BAT
-        // OK). Some emulators ACK only — accept either next byte.
-        match read_blocking() {
-            Some(KBD_BAT_OK) | Some(KBD_ACK) | None => {}
-            Some(_) => {}
-        }
-
-        // Select scancode set 1 explicitly (translation already gives us
-        // set-1 codes; this pins it for keyboards that default elsewhere).
-        let _ = kbd_cmd(KBD_SET_SCANCODE);
-        let _ = kbd_cmd(KBD_SCANCODE_SET_1);
-
-        // Enable scanning so keypresses start streaming.
-        let _ = kbd_cmd(KBD_ENABLE_SCAN);
+        // The decoder handles sets 1 (translated) and 2; a set-3 keyboard
+        // is left unbound.
+        let kbd = &mut KbdPort::new();
+        let Some(info) = connect(kbd, translated) else { return false; };
+        if info.set != SET_2 { return false; }
+        TRANSLATED.store(translated, Ordering::Release);
+        KBD_ID.store(info.id, Ordering::Release);
         if aux_port_works {
             if let Some(mode) = init_aux_mouse() {
                 set_aux_mode(mode);
@@ -139,7 +129,7 @@ unsafe fn init_aux_mouse() -> Option<PacketMode> {
 }
 
 /// Enable or disable the controller's port-1 IRQ bit while preserving the
-/// remaining command-byte policy. # C: O(spin)
+/// remaining command-byte bits (including XLATE). # C: O(spin)
 pub(super) unsafe fn set_controller_irq(enable: bool) -> bool {
     // SAFETY: bounded CPL=0 i8042 command-byte read/modify/write.
     unsafe {
@@ -153,7 +143,6 @@ pub(super) unsafe fn set_controller_irq(enable: bool) -> bool {
         } else {
             cfg &= !CFG_PORT1_IRQ;
         }
-        cfg |= CFG_PORT1_TRANSLATE;
         write_cmd(CMD_WRITE_CONFIG);
         write_data(cfg);
         true
@@ -176,7 +165,6 @@ pub(super) unsafe fn set_controller_aux_irq(enable: bool) -> bool {
         } else {
             cfg &= !CFG_PORT2_IRQ;
         }
-        cfg |= CFG_PORT1_TRANSLATE;
         write_cmd(CMD_WRITE_CONFIG);
         write_data(cfg);
         true
@@ -236,7 +224,7 @@ pub(super) unsafe fn bringdown() {
     unsafe {
         let _ = set_controller_irq(false);
         let _ = set_controller_aux_irq(false);
-        let _ = kbd_cmd(KBD_DISABLE_SCAN);
+        let _ = KbdPort::new().command(KBD_CMD_RESET_DIS, &[], &mut []);
         if AUX_PRESENT.load(Ordering::Acquire) { let _ = aux_cmd(AUX_DISABLE_STREAM); }
         write_cmd(CMD_DISABLE_PORT1);
         write_cmd(CMD_DISABLE_PORT2);
@@ -264,7 +252,7 @@ pub(super) unsafe fn shutdown_hw() {
     unsafe {
         let _ = set_controller_irq(false);
         let _ = set_controller_aux_irq(false);
-        let _ = kbd_cmd(KBD_DISABLE_SCAN);
+        let _ = KbdPort::new().command(KBD_CMD_RESET_DIS, &[], &mut []);
         if AUX_PRESENT.load(Ordering::Acquire) { let _ = aux_cmd(AUX_DISABLE_STREAM); }
         flush_output();
     }
