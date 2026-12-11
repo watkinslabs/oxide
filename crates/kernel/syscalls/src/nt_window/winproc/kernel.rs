@@ -298,7 +298,10 @@ fn dispatch(payload: &[u8], reply_size: usize) -> (u64, Vec<u8>) {
 pub(crate) fn call_window_proc(hwnd: u64, msg: u32, wparam: u64, lparam: LParam<'_>, how: CallKind) -> u64 {
     // Window-manager internal messages have no procedure: each is handed to
     // the owner of the work it names, on this, the window's own thread.
+    // A kernel-run procedure with under a page of stack left is refused: the
+    // send answers 0 (`31fd§8`).
     if msg & INTERNAL_MESSAGE != 0 {
+        if !crate::nt_kstack::admits_server_proc(sched::kstack::remaining_here()) { return 0; }
         return super::super::internal_message::handle(hwnd, msg, wparam, lparam);
     }
     if window_params(hwnd, msg, wparam, 0, false, how.mapping).is_none() { return 0; }

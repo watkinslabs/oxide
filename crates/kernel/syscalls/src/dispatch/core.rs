@@ -209,6 +209,13 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     #[cfg(target_arch = "aarch64")]
     let a5 = frame.map_or(0, |f| f.gp[5]);
     let process_irqs = super::process_irq::ProcessIrqs::enable();
+    // The first window-system service of an NT thread moves its entry onto
+    // the large stack and restarts it there, before anything below runs or
+    // owns state on this stack (`31fd§8`).
+    #[cfg(target_arch = "x86_64")]
+    let converted = crate::nt_kstack::kernel::on_entry(nr, raw_nt_ordinals_claimed);
+    #[cfg(not(target_arch = "x86_64"))]
+    let converted: Result<(), u64> = Ok(());
     let orig_nr = nr;
     #[cfg(target_arch = "aarch64")]
     let nr = syscall::arm_abi::aarch64_nr_to_x86(nr);
@@ -287,7 +294,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // measured around the dispatch can tell them apart without a per-call
     // console line that would itself dominate the measurement.
     let __pump_start = crate::nt_window::pump_profile::start();
-    let rv = dispatch_routed_syscall(entry, nr, &args);
+    let rv = match converted { Ok(()) => dispatch_routed_syscall(entry, nr, &args), Err(status) => status as i64 };
     #[cfg(feature = "debug-vmahist")]
     sched::diag::vmahist::record_syscall(nr, [a0, a1, a2, a3, a4], rv);
     #[cfg(feature = "debug-syscost")]

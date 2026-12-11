@@ -190,6 +190,12 @@ core::arch::global_asm!(
     "    push r13",                            // +0x10
     "    push r14",                            // +0x08
     "    push r15",                            // +0x00
+    // The frame is complete. A window-system conversion restarts the entry
+    // here on a copy of it at the top of the replacement stack
+    // (`oxide_syscall_restart`, `31fd§8`).
+    // Assembler-local label: a symbol here would split the entry function
+    // for every stack-depth tool that walks it.
+    ".Loxide_syscall_entry_frame:",
     // Move SysV-arg regs into target order WITHOUT consuming the saved
     // slots. Linux x86_64 preserves the user's rdi/rsi/rdx/r10/r8/r9 across
     // a syscall (only rax/rcx/r11 are clobbered), so the epilogue restores
@@ -304,6 +310,15 @@ core::arch::global_asm!(
     "    swapgs",
     "    iretq",
     ".size oxide_syscall_entry, . - oxide_syscall_entry",
+    // Restart a syscall entry on `rdi`, a complete `PtRegs` frame at the top
+    // of the published entry stack: the dispatch runs again from the start,
+    // as if the `syscall` had landed there. IRQs masked, kernel GS live.
+    ".globl oxide_syscall_restart",
+    ".type  oxide_syscall_restart, @function",
+    "oxide_syscall_restart:",
+    "    mov  rsp, rdi",
+    "    jmp  .Loxide_syscall_entry_frame",
+    ".size oxide_syscall_restart, . - oxide_syscall_restart",
     // There is no 32-bit syscall table. AMD cannot disable compatibility-mode
     // SYSCALL, so give CSTAR Linux's safe refusal shape instead of leaving a
     // firmware or pre-suspend address installed.
@@ -323,6 +338,20 @@ core::arch::global_asm!(
 extern "C" {
     fn oxide_syscall_entry();
     fn oxide_syscall32_ignore();
+    fn oxide_syscall_restart(frame: *mut PtRegs) -> !;
+}
+
+/// Run the current syscall entry again from the start on `frame`, abandoning
+/// every kernel frame above the caller (`31fd§8`).
+/// # SAFETY: IRQs masked; `frame` is a complete copy of this entry's user
+/// frame at the top of a kernel stack the task owns, already published as
+/// the entry stack (`publish_entry_stack`); nothing on the abandoned stack
+/// is owned (no lock, guard or allocation awaits a drop).
+/// # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub unsafe fn restart_syscall_on(frame: *mut PtRegs) -> ! {
+    // SAFETY: forwarded caller contract.
+    unsafe { oxide_syscall_restart(frame) }
 }
 
 /// Asm-callable mirror of the tail of Linux's `do_syscall_64()`,

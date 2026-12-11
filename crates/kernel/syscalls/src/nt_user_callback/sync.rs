@@ -21,7 +21,7 @@ const ARCH: Arch = Arch::X86_64;
 const ARCH: Arch = Arch::Aarch64;
 
 pub(crate) const STATUS_NO_CALLBACK_ACTIVE: u64 = 0xc000_0258;
-pub(crate) const STATUS_STACK_OVERFLOW: u64 = 0xc000_00fd;
+pub(crate) use crate::nt_kstack::STATUS_STACK_OVERFLOW;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_ENTRYPOINT_NOT_FOUND: u64 = 0xc000_0139;
 const TEB_EXCEPTION_LIST: u64 = 0;
@@ -56,9 +56,19 @@ pub(crate) fn call(entry: Entry, payload: &[u8]) -> Result<Reply, u64> {
 /// # C: O(payload) plus the callback; # Sleeps: yes
 /// # Ctx: NT syscall work fn, IRQs on, no lock held
 pub(crate) fn call_with(entry: Entry, payload: &mut [u8], patch: impl FnOnce(u64, &mut [u8])) -> Result<Reply, u64> {
-    let task = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(STATUS_INVALID_PARAMETER)?;
+    let task = admit()?;
     let (stack, frame) = prepare(&task, entry, payload, patch)?;
     park(&task, stack, frame)
+}
+
+/// The calling task, if it may issue a callback here (`31fd§8` ordering).
+/// Never inlined: its temporaries stay out of the waiting frame.
+/// # C: O(1)
+#[inline(never)]
+fn admit() -> Result<&'static Task, u64> {
+    let task = sched::live::current().filter(|task| task.is_nt_personality());
+    crate::nt_kstack::admit_callout(task.is_some(), sched::kstack::remaining_here())?;
+    task.ok_or(STATUS_INVALID_PARAMETER)
 }
 
 /// Write the level's user-stack image and build its entry frame on a fresh
@@ -89,7 +99,8 @@ fn prepare(task: &Task, entry: Entry, payload: &mut [u8], patch: impl FnOnce(u64
         }
     };
     if uaccess::copy_to_user(image.at, &image.bytes).is_err() { return Err(STATUS_STACK_OVERFLOW); }
-    let stack = sched::kstack::alloc().ok_or(STATUS_STACK_OVERFLOW)?;
+    // A level's stack has the size of the entry stack it is called from (`31fd§8`).
+    let stack = sched::kstack::alloc(task.entry_stack_size()).ok_or(STATUS_STACK_OVERFLOW)?;
     sched::kstack::note_owner(stack.top(), task.tid);
     let return_leg = match entry { Entry::Routine { return_leg, .. } => return_leg, Entry::Dispatcher { .. } => 0 };
     let frame = build_frame(stack.top(), waiting, pc, image.usp, regs, return_leg).ok_or(STATUS_STACK_OVERFLOW)?;

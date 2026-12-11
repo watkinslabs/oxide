@@ -16,6 +16,9 @@ consecutive anchors the connector says how they join:
         (the walker's own call graph; both ends counted once)
     =>  an INDIRECT call: the previous anchor calls this one through a
         function pointer, so only this anchor's own frame is added
+    >>  a DIRECT call edge that must exist: only this anchor's frame is added
+        (one exact turn of a recursion, where `->` would take its longest)
+    -> *  the deepest static path below the previous anchor (last line only)
 
 The chain's bytes are compared with its recorded budget. A chain that grew
 fails; so does an anchor that no longer exists or a `->` with no direct path
@@ -27,7 +30,13 @@ Spec format (`tools/stack-chains-<arch>.txt`):
     <first anchor>
     -> <anchor>
     => <anchor>
+    repeat <n>
+    -> <anchor>
+    endrepeat
     end
+
+`repeat n` ... `endrepeat` appends its connector lines n times: one nesting
+level written once, summed n deep (KI-2346).
 
 Accounting matches `stack-depth-gate.py` (x86_64: return address + pushes +
 prologue reservation, summed across stack-clash probes).
@@ -49,7 +58,7 @@ _spec.loader.exec_module(sdg)
 
 def read_chains(path):
     """-> [(name, budget, [(connector, identity), ...])]; the first connector is None."""
-    chains, cur = [], None
+    chains, cur, body, times = [], None, None, 0
     with open(path) as f:
         for n, raw in enumerate(f, 1):
             line = raw.strip()
@@ -57,13 +66,26 @@ def read_chains(path):
                 continue
             if line.startswith("chain "):
                 _, name, budget = line.split()
-                cur = (name, int(budget), [])
+                cur, body = (name, int(budget), []), None
+            elif line.startswith("repeat "):
+                if cur is None or body is not None:
+                    raise SystemExit(f"{path}:{n}: repeat outside a chain or nested")
+                times, body = int(line.split()[1]), []
+            elif line == "endrepeat":
+                if body is None or not body:
+                    raise SystemExit(f"{path}:{n}: endrepeat without a repeat body")
+                cur[2].extend(body * times)
+                body = None
+            elif body is not None:
+                if line[:2] not in ("->", "=>", ">>"):
+                    raise SystemExit(f"{path}:{n}: repeat body needs connectors: {line}")
+                body.append((line[:2], line[2:].strip()))
             elif line == "end":
                 chains.append(cur)
                 cur = None
             elif cur is None:
                 raise SystemExit(f"{path}:{n}: anchor outside a chain block")
-            elif line[:2] in ("->", "=>"):
+            elif line[:2] in ("->", "=>", ">>"):
                 cur[2].append((line[:2], line[2:].strip()))
             elif cur[2]:
                 raise SystemExit(f"{path}:{n}: anchor without a connector: {line}")
@@ -121,6 +143,34 @@ def longest(frames, calls, src, dst):
     return memo.get(src), path
 
 
+def deepest(frames, calls, src):
+    """-> (bytes, path) of the deepest acyclic static path from src (src counted)."""
+    memo, hop, on, work = {}, {}, set(), [(src, False)]
+    while work:
+        fn, done = work.pop()
+        if done:
+            on.discard(fn)
+            best, nxt = 0, None
+            for c in sorted(calls.get(fn, ())):
+                d = memo.get(c)
+                if d is not None and d > best:
+                    best, nxt = d, c
+            memo[fn], hop[fn] = frames.get(fn, 0) + best, nxt
+            continue
+        if fn in memo or fn in on:
+            continue
+        on.add(fn)
+        work.append((fn, True))
+        for c in sorted(calls.get(fn, ()), reverse=True):
+            if c not in memo and c not in on:
+                work.append((c, False))
+    path, fn = [], src
+    while fn is not None:
+        path.append(fn)
+        fn = hop.get(fn)
+    return memo[src], path
+
+
 def measure(frames, calls, chain):
     """-> (bytes, rows, errors) for one chain; rows are (bytes, cumulative, symbol)."""
     by_ident = {}
@@ -128,6 +178,16 @@ def measure(frames, calls, chain):
         by_ident.setdefault(rsi.identity(raw), []).append(raw)
     errors, rows, total, prev = [], [], 0, None
     for connector, ident in chain:
+        if connector == "->" and ident == "*":
+            _, path = deepest(frames, calls, prev)
+            for f in path[1:]:
+                total += frames.get(f, 0)
+                rows.append((frames.get(f, 0), total, f))
+            prev = None
+            continue
+        if prev is None and connector is not None:
+            errors.append(f"anchor after `-> *`: {ident}")
+            return None, rows, errors
         syms = by_ident.get(ident, [])
         if len(syms) != 1:
             errors.append(f"anchor {'missing' if not syms else 'ambiguous'}: {ident}")
@@ -139,6 +199,9 @@ def measure(frames, calls, chain):
                 errors.append(f"no direct path: {rsi.identity(prev)} -> {ident}")
                 return None, rows, errors
             seg = path[1:]
+        elif connector == ">>" and sym not in calls.get(prev, ()):
+            errors.append(f"no direct edge: {rsi.identity(prev)} >> {ident}")
+            return None, rows, errors
         else:
             seg = [sym]
         for f in seg:
@@ -158,6 +221,22 @@ def self_test():
     assert (total, err) == (1180, []), (total, err)
     _, _, err = measure(frames, calls, [(None, "d"), ("->", "a")])
     assert err and "no direct path" in err[0], err
+    total, _, err = measure(frames, calls, [(None, "a"), (">>", "b"), (">>", "d")])
+    assert (total, err) == (160, []), (total, err)
+    _, _, err = measure(frames, calls, [(None, "a"), (">>", "d")])
+    assert err and "no direct edge" in err[0], err
+    total, _, err = measure(frames, calls, [(None, "b"), ("->", "*")])
+    assert (total, err) == (60, []), (total, err)
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as t:
+        t.write("chain r 1\na\nrepeat 3\n-> d\n=> a\nendrepeat\nend\n")
+    try:
+        (_, _, chain), = read_chains(t.name)
+    finally:
+        os.unlink(t.name)
+    assert chain == [(None, "a")] + [("->", "d"), ("=>", "a")] * 3, chain
+    total, _, err = measure(frames, calls, chain)
+    assert (total, err) == (100 + 3 * (70 + 10 + 100), []), (total, err)  # a, then (c, d, a) x3
     print("stack-chain-gate: self-test PASS")
     return 0
 

@@ -253,6 +253,8 @@ mod nt_gdi_text_policy;
 mod nt_retrieval_policy;
 mod nt_win32_long_error;
 mod nt_user_callback;
+// Large window-system kernel stack and stack-margin refusals (`31fd§8`).
+mod nt_kstack;
 #[path = "nt_wine_window/message_call_abi.rs"]
 mod nt_message_call_abi;
 #[path = "nt_wine_window/font_query_raw.rs"]

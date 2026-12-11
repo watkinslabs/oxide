@@ -18,9 +18,14 @@ fn unused_bytes_reports_the_first_written_byte() {
 }
 
 /// The geometry the window is actually built with, restated so a change to
-/// either constant fails here rather than silently renaming every slot.
-const GUARD: u64 = PAGE;
-const STACK: u64 = SLOT_BYTES - PAGE;
+/// either constant fails here rather than silently renaming every slot: a
+/// slot is one guard page plus a `Large` stack; a `Thread` stack maps its top.
+const PAGE: u64 = 4096;
+const STACK: u64 = 16 * 1024;
+const LARGE: u64 = 72 * 1024;
+const GUARD: u64 = SLOT_BYTES - STACK;
+
+fn span_of(va: u64) -> Option<Span> { span_in(va, StackSize::Thread) }
 
 fn slot_base(n: u64) -> u64 { KSTACK_VA_BASE + n * SLOT_BYTES }
 
@@ -36,6 +41,24 @@ fn an_address_past_the_last_slot_is_not_a_kernel_stack() {
 }
 
 #[test]
+fn a_slot_holds_one_guard_page_below_a_large_stack() {
+    assert_eq!(SLOT_BYTES, PAGE + LARGE);
+    let s = span_in(slot_base(1) + PAGE, StackSize::Large).expect("inside the window");
+    assert_eq!(s.stack_lo, slot_base(1) + PAGE);
+    assert_eq!(s.stack_hi - s.stack_lo, LARGE);
+    assert!(s.is_guard(slot_base(1) + PAGE - 1));
+}
+
+#[test]
+fn the_tag_records_the_size_and_keeps_the_kind() {
+    let tag = tag_of(TAG_TASK, StackSize::Large);
+    assert_eq!(size_from_tag(tag), StackSize::Large);
+    assert_eq!(kind_from_tag(tag), StackKind::Task);
+    assert_eq!(size_from_tag(tag_of(TAG_TASK, StackSize::Thread)), StackSize::Thread);
+    assert_eq!(size_from_tag(TAG_NONE), StackSize::Thread);
+}
+
+#[test]
 fn a_slot_is_a_guard_page_then_the_stack() {
     let s = span_of(slot_base(1) + GUARD).expect("inside the window");
     assert_eq!(s.slot, 1);
@@ -45,11 +68,11 @@ fn a_slot_is_a_guard_page_then_the_stack() {
     assert_eq!(s.stack_hi - s.stack_lo, STACK);
 }
 
-/// The observed fault, reproduced as arithmetic: the reported `rsp` is slot 1's
-/// floor, so the stack was exhausted to its last byte.
+/// The observed fault, reproduced as arithmetic: an `rsp` on slot 1's floor
+/// means the stack was exhausted to its last byte.
 #[test]
 fn the_observed_fault_address_is_slot_ones_stack_floor() {
-    let rsp = 0xffff_fb00_0000_6000u64;
+    let rsp = slot_base(2) - STACK;
     let s = span_of(rsp).expect("inside the window");
     assert_eq!(s.slot, 1);
     assert_eq!(s.stack_lo, rsp, "rsp is the lowest stack byte");

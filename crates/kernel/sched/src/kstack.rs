@@ -1,14 +1,15 @@
 //! Guard-paged kernel-stack allocator — Linux `CONFIG_VMAP_STACK` (C213).
 //!
-//! Every kernel thread stack is `THREAD_SIZE` (16 KiB = 4 pages, matching Linux
-//! x86_64 `CONFIG_THREAD_SIZE_ORDER=2` / aarch64) mapped 4 KiB-granular in a
-//! dedicated kernel VA window, with an **unmapped guard page immediately
-//! below** the lowest stack byte. A stack overflow writes into the guard and
+//! Every kernel thread stack starts as `THREAD_SIZE` (16 KiB = 4 pages, matching
+//! Linux x86_64 `CONFIG_THREAD_SIZE_ORDER=2` / aarch64) mapped 4 KiB-granular in
+//! a dedicated kernel VA window, with **unmapped guard bytes immediately
+//! below** the lowest stack byte. Size classes: `size` (`31fd§8`). A stack overflow writes into the guard and
 //! takes an immediate `#PF` at the offending instruction — it can no longer
 //! silently scribble the adjacent heap block (the ~90% boot corruptor).
 //!
-//! Replaces the old scattered `vec![0u8; 16*1024].into_boxed_slice()` stacks
-//! (kthread + every spawn path) — one allocator, one shape.
+//! One allocator, one slot shape for every kernel stack. Children: `guarded`
+//! (the owned stack, alloc/free), `size` (size classes), `classify` (naming a
+//! faulting address), `recycle` (slot reuse), `badstack` (aarch64 report).
 //!
 //! `sched` cannot depend on `pmm` (pmm depends on sched), so the physical
 //! frames come from a hook kmain installs from pmm. Page-table mapping uses the
@@ -36,18 +37,16 @@ pub(crate) const PAGE: u64 = hal::PAGE_SIZE_BYTES;
 /// those routine gates, not a hand-maintained measurement or deleted scratch
 /// file, are the source of truth. The original fault analysis is archived in
 /// `scratch/fixed-issues.md` under B1725/C270.
-pub const KSTACK_BYTES: usize = hal::KERNEL_STACK_BYTES;
-const STACK_PAGES: u64 = KSTACK_BYTES as u64 / PAGE;
-const _: () = assert!(KSTACK_BYTES as u64 % PAGE == 0);
-/// One unmapped guard page below each stack. Slot = guard + stack pages.
-const SLOT_PAGES: u64 = STACK_PAGES + 1;
+pub const KSTACK_BYTES: usize = StackSize::Thread.bytes();
+/// Every slot is one guard page plus a `Large` stack's pages; a `Thread`
+/// stack maps only the slot's top pages, leaving more guard below it.
+const SLOT_PAGES: u64 = StackSize::Large.pages() + 1;
 pub(crate) const SLOT_BYTES: u64 = SLOT_PAGES * PAGE;
 /// Dedicated kernel VA window, disjoint from HHDM, the device-BAR window
 /// (`0xffff_fd00_…`) and the debug-efence arena (`0xffff_fc00_…`).
 pub(crate) const KSTACK_VA_BASE: u64 = 0xffff_fb00_0000_0000;
-/// Max concurrent kernel stacks (slots recycle on task exit). 16384 * 16 KiB =
-/// 256 MiB of frames only if every slot is live at once; steady-state is far
-/// less because slots recycle.
+/// Max concurrent kernel stacks (slots recycle on task exit). The window spans
+/// 16384 * 76 KiB of VA; frames are mapped only for each live stack's size.
 pub(crate) const MAX_STACKS: usize = 16384;
 
 /// Largest task-stack usage observed by the lifetime scanner.
@@ -68,7 +67,7 @@ fn record_stack_usage(bytes: usize) {
 /// Record a task's zero-fill watermark before its stack is released.
 /// # C: O(KSTACK_BYTES)
 pub fn record_task_usage(stack: &GuardedStack) {
-    record_stack_usage(KSTACK_BYTES - classify::unused_bytes(stack.as_slice()));
+    record_stack_usage(stack.len() - classify::unused_bytes(stack.as_slice()));
 }
 
 /// Maximum task-stack bytes observed since boot.
@@ -127,7 +126,19 @@ pub mod classify;
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub mod badstack;
 mod recycle;
-pub use classify::{Span, StackKind, span_of};
+mod size;
+mod guarded;
+pub use classify::{Span, StackKind};
+pub use size::{StackSize, LARGE_KSTACK_BYTES};
+pub use guarded::{GuardedStack, alloc, alloc_leaked_top, alloc_leaked_top_with, remaining_here};
+
+/// The span of the slot containing `va`, sized by the stack its tag records;
+/// `None` outside the window. Lock-free (one atomic load).
+/// # C: O(1)
+pub fn span_of(va: u64) -> Option<Span> {
+    let slot = classify::slot_of(va)?;
+    classify::span_in(va, classify::size_from_tag(SLOT_TAG[slot].load(Ordering::Acquire)))
+}
 
 /// What each slot is, so a guard-page hit can NAME the stack.
 ///
@@ -286,11 +297,7 @@ pub fn note_owner(top: *mut u8, tid: u32) {
 /// Slot index containing `va`, or `None` when `va` is outside the window.
 /// # C: O(1)
 #[cfg(feature = "debug-armctx")]
-pub fn slot_of_va(va: u64) -> Option<usize> {
-    if va < KSTACK_VA_BASE { return None; }
-    let slot = ((va - KSTACK_VA_BASE) / SLOT_BYTES) as usize;
-    if slot >= MAX_STACKS { None } else { Some(slot) }
-}
+pub fn slot_of_va(va: u64) -> Option<usize> { classify::slot_of(va) }
 
 /// Post-mortem: describe the kstack slot a VA falls in as
 /// `(slot, owner_tid, owner_live, last_freed_tid, stack_lo, stack_top)`.
@@ -303,7 +310,7 @@ pub fn describe_va(va: u64) -> Option<(usize, u32, bool, u32, u64, u64)> {
     let o = OWNER[slot].load(Ordering::Acquire);
     Some((slot, o & !OWNER_LIVE, o & OWNER_LIVE != 0,
           LAST_FREE[slot].load(Ordering::Acquire),
-          slot_stack_lo(slot), slot_stack_top(slot)))
+          slot_stack_lo(slot, size_of_slot(slot)), slot_top(slot)))
 }
 
 /// Slot recycling (`recycle`): `NEXT_FRESH` bumps into never-used slots; a
@@ -311,154 +318,30 @@ pub fn describe_va(va: u64) -> Option<(usize, u32, bool, u32, u64, u64)> {
 static RECYCLE: Spinlock<recycle::Recycler, KStackLock> = Spinlock::new(recycle::Recycler::new());
 static NEXT_FRESH: AtomicUsize = AtomicUsize::new(1);
 
-fn claim_fresh() -> Option<u32> {
-    let s = NEXT_FRESH.fetch_add(1, Ordering::AcqRel);
-    if s >= MAX_STACKS { NEXT_FRESH.fetch_sub(1, Ordering::AcqRel); return None; }
-    Some(s as u32)
-}
 
 /// Invalidate the freed slots' stack pages on this CPU and every other
 /// online CPU, waiting for all (Linux `flush_tlb_kernel_range`). The unmap
 /// already flushed the freeing CPU only. # C: O(batch * pages) + IPI round trip
 fn flush_slots_everywhere(slots: &[u32]) {
     let (mut lo, mut hi) = (u64::MAX, 0u64);
+    // A freed slot may have held either size: flush every page a `Large`
+    // stack could have mapped.
     for &slot in slots {
-        let base = slot_stack_lo(slot as usize);
-        for i in 0..STACK_PAGES {
+        let base = slot_stack_lo(slot as usize, StackSize::Large);
+        for i in 0..StackSize::Large.pages() {
             // SAFETY: invalidating a translation of this unmapped, unowned slot
             // page has no effect beyond this CPU's TLB.
             unsafe { <Mmu as MmuOps>::flush_va(Va(base + i * PAGE)); }
         }
         lo = lo.min(base);
-        hi = hi.max(slot_stack_top(slot as usize));
+        hi = hi.max(slot_top(slot as usize));
     }
     if lo < hi { hal::tlb::shootdown_others_range(lo, hi, cpu::smp::online_cpumask().as_words()); }
 }
 
 #[inline]
-fn slot_guard_va(slot: usize) -> u64 { KSTACK_VA_BASE + slot as u64 * SLOT_BYTES }
+fn slot_top(slot: usize) -> u64 { KSTACK_VA_BASE + (slot as u64 + 1) * SLOT_BYTES }
 #[inline]
-fn slot_stack_lo(slot: usize) -> u64 { slot_guard_va(slot) + PAGE }
-#[inline]
-fn slot_stack_top(slot: usize) -> u64 { slot_stack_lo(slot) + STACK_PAGES * PAGE }
-
-/// An owned guard-paged kernel stack. Exposes the usable 16 KiB region as a
-/// slice (drop-in for the old `Box<[u8]>`); frees its frames + recycles its
-/// slot on drop.
-pub struct GuardedStack {
-    slot: u32,
-    frames: [u64; STACK_PAGES as usize],
-}
-
-impl GuardedStack {
-    /// One-past-the-last usable byte (the initial RSP). # C: O(1)
-    pub fn top(&self) -> *mut u8 { slot_stack_top(self.slot as usize) as *mut u8 }
-    /// Lowest usable byte (the guard page starts one page below). # C: O(1)
-    pub fn base(&self) -> *mut u8 { slot_stack_lo(self.slot as usize) as *mut u8 }
-    /// Usable length (16 KiB). # C: O(1)
-    pub fn len(&self) -> usize { KSTACK_BYTES }
-    /// # C: O(1)
-    pub fn is_empty(&self) -> bool { false }
-    /// Usable stack region as a slice.
-    /// # SAFETY: exclusive while the owning task is not running on it (spawn
-    /// setup / teardown only); the pages are mapped RW for KSTACK_BYTES.
-    pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: [stack_lo, stack_lo+KSTACK_BYTES) is mapped RW by `alloc`.
-        unsafe { core::slice::from_raw_parts(self.base() as *const u8, KSTACK_BYTES) }
-    }
-    /// Mutable usable stack region.
-    /// # SAFETY: same as `as_slice`; caller ensures no concurrent stack use.
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: mapped RW by `alloc`; caller-exclusive per fn contract.
-        unsafe { core::slice::from_raw_parts_mut(self.base() as *mut u8, KSTACK_BYTES) }
-    }
-}
-
-impl Drop for GuardedStack {
-    /// Unmap the stack pages, return the frames to the PMM, recycle the slot.
-    /// The guard page was never mapped. # C: O(STACK_PAGES)
-    fn drop(&mut self) {
-        // Untag before the slot is recycled: a stack still being used after its
-        // slot was freed must report UNOWNED, not the kind it used to be.
-        tag_slot(self.slot as usize, classify::TAG_NONE);
-        #[cfg(feature = "debug-armctx")]
-        {
-            let prev = OWNER[self.slot as usize].swap(0, Ordering::AcqRel);
-            LAST_FREE[self.slot as usize].store(prev & !OWNER_LIVE, Ordering::Release);
-        }
-        let lo = slot_stack_lo(self.slot as usize);
-        for i in 0..STACK_PAGES {
-            // SAFETY: this stack owns [lo, lo+16KiB); unmap its own leaf, then
-            // free the backing frame. No other mapping aliases these frames.
-            unsafe { <Mmu as MmuOps>::unmap(Va(lo + i * PAGE), PageSize::P4K); }
-            frame_free(self.frames[i as usize]);
-        }
-        RECYCLE.lock().release(self.slot);
-    }
-}
-
-/// Allocate a guard-paged kernel stack, or `None` if frames/slots are
-/// exhausted (caller falls back / fails the spawn). # C: O(STACK_PAGES)
-pub fn alloc() -> Option<GuardedStack> { alloc_from(frame_alloc) }
-
-fn alloc_from(frame_alloc: FrameAllocFn) -> Option<GuardedStack> {
-    // Pick a slot WITHOUT holding the lock across frame alloc / mapping (those
-    // take Buddy/PageTable-rank locks; KStack is a leaf above them).
-    let Some(slot) = recycle::next_slot(&RECYCLE, || NEXT_FRESH.load(Ordering::Acquire) < MAX_STACKS,
-        claim_fresh, flush_slots_everywhere) else { return None };
-    let lo = slot_stack_lo(slot as usize);
-    let mut frames = [0u64; STACK_PAGES as usize];
-    let mut got = 0usize;
-    while got < STACK_PAGES as usize {
-        match frame_alloc() {
-            Some(pa) => {
-                // SAFETY: fresh frame; VA is this slot's stack page, mapped once
-                // RW cacheable so the task can execute on it.
-                unsafe { <Mmu as MmuOps>::map(Va(lo + got as u64 * PAGE), Pa(pa), PageFlags::READ | PageFlags::WRITE, PageSize::P4K); }
-                frames[got] = pa;
-                got += 1;
-            }
-            None => break,
-        }
-    }
-    if got != STACK_PAGES as usize {
-        // Partial: unwind the pages we did map, free frames, recycle the slot.
-        for i in 0..got {
-            // SAFETY: we just mapped [lo+i*PAGE]; tear it down + free its frame.
-            unsafe { <Mmu as MmuOps>::unmap(Va(lo + i as u64 * PAGE), PageSize::P4K); }
-            frame_free(frames[i]);
-        }
-        RECYCLE.lock().release(slot);
-        return None;
-    }
-    // Zero the stack (the old Box was zero-initialized; keep that contract).
-    // SAFETY: [lo, lo+16KiB) is now mapped RW and owned by this new stack.
-    unsafe { core::ptr::write_bytes(lo as *mut u8, 0, KSTACK_BYTES); }
-    tag_slot(slot as usize, classify::TAG_TASK);
-    Some(GuardedStack { slot, frames })
-}
-
-/// Allocate a guard-paged stack and LEAK it as a permanent per-CPU stack
-/// (the hardirq/IRQ stack, F699). Returns the 16-aligned top, or `None` on
-/// frame/slot exhaustion. `mem::forget` skips `Drop` so the frames stay mapped
-/// for the kernel lifetime — an IRQ stack, like an x86 IST stack, is never
-/// freed. # C: O(STACK_PAGES)
-pub fn alloc_leaked_top() -> Option<u64> {
-    alloc_leaked_top_with(frame_alloc)
-}
-
-/// Allocate a permanent per-CPU IRQ stack using a caller-selected allocator.
-/// CPU-entry paths pass a NOWAIT allocator because they have no task context
-/// in which reclaim or OOM selection can run.
-/// # C: O(STACK_PAGES)
-pub fn alloc_leaked_top_with(alloc: FrameAllocFn) -> Option<u64> {
-    let s = alloc_from(alloc)?;
-    let top = s.top() as u64;
-    core::mem::forget(s);
-    // Register it, so a guard-page hit on this stack can be NAMED. Without
-    // this the fault report cannot tell an interrupt stack from a task stack:
-    // both are slots of one window, and only the registration distinguishes
-    // them.
-    if let Some(span) = span_of(top - 1) { tag_slot(span.slot, classify::TAG_IRQ); }
-    Some(top)
-}
+fn slot_stack_lo(slot: usize, size: StackSize) -> u64 { slot_top(slot) - size.bytes() as u64 }
+#[cfg(feature = "debug-armctx")]
+fn size_of_slot(slot: usize) -> StackSize { classify::size_from_tag(SLOT_TAG[slot].load(Ordering::Acquire)) }
