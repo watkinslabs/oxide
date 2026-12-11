@@ -106,6 +106,7 @@ mod tcp_timer;
 mod tcp_fastopen;
 mod tcp_listener_deliver;
 mod tcp_reset;
+#[cfg(test)]
 pub(crate) use tcp_reset::no_socket_reply;
 mod tcp_syncookies;
 mod tcp_synproxy;
