@@ -43,7 +43,7 @@ pub fn sys_mbind(args: &SyscallArgs) -> i64 {
     let scan_flags = flags | MPOL_MF_INVERT
         | if pol.is_none() { MPOL_MF_DISCONTIG_OK } else { 0 };
     let Some(mm) = current_mm() else { return errno_of(vmm::Error::Inval) };
-    let vmas = mm.snapshot_vmas();
+    let vmas = match mm.snapshot_vmas_in(start, end) { Ok(v) => v, Err(e) => return errno_of(e) };
     // `queue_pages_range` walks with the RAW user nodemask, not the effective
     // one — that is what makes mbind(MPOL_LOCAL, MPOL_MF_STRICT) reportable.
     let nr_failed = match queue_pages_range(&vmas, start, end, nodes, scan_flags, page_present) {

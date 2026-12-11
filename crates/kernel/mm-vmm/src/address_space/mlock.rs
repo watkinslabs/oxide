@@ -65,11 +65,13 @@ impl AddressSpace {
             return out;
         };
         if end == s { return out; }
-        // Snapshot first: the walk mutates the tree, which would invalidate a
-        // live iterator, and the snapshot is the same VMA order Linux walks.
-        let vmas = self.snapshot_vmas();
+        // Cursor walk in Linux's VMA order: each step re-finds the next VMA
+        // because the previous step may have split or merged the tree.
         let mut tmp = s;
-        for vma in vmas.iter().filter(|v| v.end.as_u64() > s && v.start.as_u64() < end) {
+        while tmp < end {
+            let Some(vma) = self.find_vma_from(tmp) else { break };
+            let vma = &vma;
+            if vma.start.as_u64() >= end { break; }
             if vma.start.as_u64() > tmp { out.error = Some(Error::NoMem); return out; }
             let seg_s = core::cmp::max(s, vma.start.as_u64());
             let seg_e = core::cmp::min(end, vma.end.as_u64());
@@ -111,13 +113,20 @@ impl AddressSpace {
         if !current { return Vec::new(); }
         let add = if onfault { VmaFlags::LOCKED_MASK } else { VmaFlags::LOCKED };
         let mut spans = Vec::new();
-        for vma in self.snapshot_vmas() {
+        let mut cursor = 0;
+        while let Some(vma) = self.find_vma_from(cursor) {
+            // A merge with the VMA just updated hands back its already-locked
+            // head; only the part from `cursor` on is new.
+            let Some(start) = UserVirtAddr::new(vma.start.as_u64().max(cursor)) else { break };
+            cursor = vma.end.as_u64();
             if !supports_mlock(&vma) { continue; }
-            let len = (vma.end.as_u64() - vma.start.as_u64()) as usize;
+            let len = (cursor - start.as_u64()) as usize;
             if (vma.flags & VmaFlags::LOCKED_MASK) != add {
-                self.update_flags_range(vma.start, len, add, VmaFlags::LOCKED_MASK & !add);
+                self.update_flags_range(start, len, add, VmaFlags::LOCKED_MASK & !add);
             }
-            spans.push(LockedSpan { start: vma.start, len, onfault });
+            // Population is best effort (Linux `__mm_populate` ignores errors
+            // for mlockall): a span that cannot be recorded faults in lazily.
+            if spans.try_reserve(1).is_ok() { spans.push(LockedSpan { start, len, onfault }); }
         }
         spans
     }

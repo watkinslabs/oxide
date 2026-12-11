@@ -75,11 +75,12 @@ where
 }
 
 #[cfg(target_os = "oxide-kernel")]
-fn current_vmas() -> Result<alloc::vec::Vec<vmm::Vma>, Errno> {
+fn current_vmas(start: u64, end: u64) -> Result<alloc::vec::Vec<vmm::Vma>, Errno> {
     let cur = sched::live::current().ok_or(Errno::Einval)?;
     // SAFETY: mm slot single-mutator per `13§5`; running task on this CPU.
     let mm = unsafe { cur.mm_ref() }.ok_or(Errno::Einval)?;
-    Ok(mm.snapshot_vmas())
+    // Only the VMAs the range touches; a copy that cannot be allocated is ENOMEM.
+    mm.snapshot_vmas_in(start, end).map_err(|_| Errno::Enomem)
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -103,7 +104,7 @@ pub fn sys_mincore(args: &SyscallArgs) -> i64 {
     if !user_range_ok(vec, pages) { return err(Errno::Efault); }
     if pages == 0 { return 0; }
 
-    let vmas = match current_vmas() {
+    let vmas = match current_vmas(start, start + pages * PAGE) {
         Ok(v) => v,
         Err(e) => return err(e),
     };
