@@ -80,7 +80,17 @@ pub fn sys_process_madvise(args: &SyscallArgs) -> i64 {
         if !cur.has_cap(sched::cap::SYS_NICE) { return errno(Errno::Eperm); }
     }
 
-    let vmas = target_mm.snapshot_vmas();
     let mut ops = LiveOps { mm: target_mm, local };
-    vector_madvise(&iovs, |start, len| madvise_vmas(start, len, advice, &vmas, &mut ops))
+    // Each range sees the tree as the previous one left it, and copies only
+    // the VMAs it touches (Linux walks them in place per iovec).
+    vector_madvise(&iovs, |start, len| {
+        // `vector_madvise` already proved this addition cannot overflow. VMA
+        // boundaries are page-aligned, so the unrounded byte end intersects
+        // exactly the same mappings as madvise's page-rounded end.
+        let end = start + len;
+        match ops.mm.snapshot_vmas_in(start, end) {
+            Ok(vmas) => madvise_vmas(start, len, advice, &vmas, &mut ops),
+            Err(_) => errno(Errno::Enomem),
+        }
+    })
 }

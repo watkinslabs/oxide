@@ -53,6 +53,7 @@ mod saved_auxv;
 #[path = "write_watch.rs"]
 mod write_watch;
 mod ops;
+mod vma_walk;
 mod rwsem;
 #[cfg(test)]
 pub(crate) use rwsem::test_serial as rwsem_test_serial;
@@ -81,6 +82,7 @@ pub use mmfields::{
 // - layout: page-alignment validation helpers.
 // - mmfields: mm_struct arg/env/stack/code/data/brk bounds + prctl(PR_SET_MM).
 // - ops: VMA lookup, mmap/munmap/mprotect/mseal, rmap edge upkeep.
+// - vma_walk: locked multi-VMA walks and fallible VMA copies (`for_each_vma`).
 // - fork: fork tree cloning, eager copy, and COW page sharing.
 // - mempolicy: mbind/get_mempolicy/set_mempolicy_home_node VMA policy access.
 // - fault: demand-fault, file-fill, COW, and rmap-aware fault paths.

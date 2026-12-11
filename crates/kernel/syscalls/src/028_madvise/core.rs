@@ -407,6 +407,8 @@ pub fn sys_madvise(args: &SyscallArgs) -> i64 {
             }
         }
     }
-    let vmas = mm.snapshot_vmas();
+    // Only the VMAs the range touches, and fallibly: Linux walks them in
+    // place, and a whole-mm copy is a large contiguous allocation.
+    let vmas = match mm.snapshot_vmas_in(args.a0, end) { Ok(v) => v, Err(_) => return err(Errno::Enomem) };
     madvise_vmas(args.a0, args.a1, args.a2, &vmas, &mut ops)
 }

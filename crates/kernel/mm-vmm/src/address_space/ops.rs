@@ -180,13 +180,12 @@ impl AddressSpace {
     /// the members do not tile it exactly. Callers that also own page tables
     /// unmap the extent through their owner. # C: O(N)
     pub fn mapping_origin_extent(&self, origin: UserVirtAddr) -> KResult<(UserVirtAddr, usize)> {
-        let vmas = self.snapshot_vmas();
-        let members: Vec<&Vma> = vmas.iter().filter(|vma| vma.mapping_origin == Some(origin)).collect();
-        if members.is_empty() { return Err(Error::Inval); }
-        let start = members.iter().map(|vma| vma.start.as_u64()).min().ok_or(Error::Inval)?;
-        let end = members.iter().map(|vma| vma.end.as_u64()).max().ok_or(Error::Inval)?;
+        let tree = self.vmas.read();
+        let members = || tree.iter().filter(|vma| vma.mapping_origin == Some(origin));
+        let start = members().map(|vma| vma.start.as_u64()).min().ok_or(Error::Inval)?;
+        let end = members().map(|vma| vma.end.as_u64()).max().ok_or(Error::Inval)?;
         let mut cursor = start;
-        for vma in vmas.iter().filter(|vma| vma.end.as_u64() > start && vma.start.as_u64() < end) {
+        for vma in tree.iter().filter(|vma| vma.end.as_u64() > start && vma.start.as_u64() < end) {
             if vma.start.as_u64() != cursor || vma.mapping_origin != Some(origin) { return Err(Error::Inval); }
             cursor = vma.end.as_u64();
         }
@@ -292,9 +291,6 @@ impl AddressSpace {
         true
     }
 
-    /// Snapshot every VMA into a Vec for callers that need a stable
-    /// view (e.g. /proc/self/maps). Read-locks the tree briefly.
-    /// # C: O(N) clone
     /// madvise fork-behavior core: set/clear VmaFlags over `[start,
     /// start+len)` with boundary splits (Linux madvise_update_vma).
     /// # C: O(K log N)
@@ -322,12 +318,6 @@ impl AddressSpace {
         self.vmas.read().iter().filter(|v| {
             v.flags.contains(VmaFlags::LOCKED) && v.end.as_u64() > start.as_u64() && v.start.as_u64() < end
         }).map(|v| v.end.as_u64().min(end) - v.start.as_u64().max(start.as_u64())).sum()
-    }
-
-    /// # C: O(N)
-    pub fn snapshot_vmas(&self) -> alloc::vec::Vec<Vma> {
-        let g = self.vmas.read();
-        g.iter().cloned().collect()
     }
 
     /// Apply Linux `PR_SET_VMA_ANON_NAME` to `[addr, addr + len)`. `len`
