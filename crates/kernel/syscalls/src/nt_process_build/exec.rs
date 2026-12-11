@@ -15,6 +15,8 @@ struct NtStandardHandles {
     handles: [sched::nt_object::NtHandle; 3],
 }
 
+fn enoexec() -> i64 { -(syscall::errno::Errno::Enoexec.as_i32() as i64) }
+
 impl NtStandardHandles {
     fn close(self, table: &sched::nt_object::NtHandleTable) {
         for handle in self.handles { let _ = table.close(handle); }
@@ -54,17 +56,16 @@ fn inherit_nt_standard_handles(cur: &sched::Task) -> Option<NtStandardHandles> {
 /// failure leaves the caller's Linux image unchanged. # C: O(image + envp)
 /// # Sleeps: yes
 pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crate::execve_common::ExecImage>, envp: &[Vec<u8>]) -> i64 {
-    let enoexec = -(syscall::errno::Errno::Enoexec.as_i32() as i64);
-    let Some(vp) = bprm.file.vp.as_ref() else { return enoexec; };
+    let Some(vp) = bprm.file.vp.as_ref() else { return enoexec(); };
     let file = match crate::execve_common::image_file(vp) { Ok(file) => file, Err(rc) => return rc };
-    let Some(unix_path) = crate::nt_file_name_vfs::unix_name(&file) else { return enoexec; };
+    let Some(unix_path) = crate::nt_file_name_vfs::unix_name(&file) else { return enoexec(); };
     let roots = crate::nt_file_name_vfs::drive_roots();
     let image_path = crate::nt_process_start::command_line::dos_path(&crate::nt_file_name::object_name(&unix_path, &roots));
     if let Err(rc) = super::start::await_boot(cur) { return rc; }
     // The display a start draws on is the session desktop's, which it joins
     // at commit; the launcher's display variables are never consulted.
     let unix = crate::nt_session_desktop::with_display(crate::nt_process_start::environment::unix_environment(envp), &crate::nt_session_desktop::display());
-    let Some(block) = syscall::nt_unix_environ::encode(unix.iter().map(|(name, value)| (name.as_slice(), value.as_slice()))) else { return enoexec; };
+    let Some(block) = syscall::nt_unix_environ::encode(unix.iter().map(|(name, value)| (name.as_slice(), value.as_slice()))) else { return enoexec(); };
     let runtime = match ProcessRuntime::from_layout(cur, block) { Ok(runtime) => runtime, Err(rc) => return rc };
     let environment = super::start::windows_environment(&unix, &roots);
     let argv = crate::nt_process_start::command_line::image_argv(&image_path, &bprm.argv);
@@ -76,7 +77,7 @@ pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crat
     if image.try_reserve_exact(bprm.file.blob.len()).is_err() { return -(syscall::errno::Errno::Enomem.as_i32() as i64); }
     image.extend_from_slice(&bprm.file.blob);
     let (blob, pages) = match crate::nt_image_section::select_image_bytes(image, &file, unix_path.as_bytes(), Some(&runtime.unixlib), true) {
-        Ok(selected) => selected, Err(_) => return enoexec,
+        Ok(selected) => selected, Err(_) => return enoexec(),
     };
     let start = Start { image_path: &image_path, unix_path: &unix_path, blob: &blob, pages, file, vp, command_line: &command_line, environment: &environment };
     match commit(cur, start, runtime) { Ok(()) => 0, Err(rc) => rc }
