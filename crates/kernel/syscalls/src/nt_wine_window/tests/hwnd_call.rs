@@ -6,7 +6,9 @@ const CHILD: Snapshot = Snapshot { hwnd: 2, parent: 1, owner: 0, style: WS_CHILD
 #[test]
 fn a_null_handle_is_not_a_window_even_when_a_record_is_offered() {
     assert_eq!(answer(IS_WINDOW, 0, Some(TOP)), Answer::Value(0));
-    assert_eq!(answer(IS_WINDOW, 9, None), Answer::Value(0));
+    assert_eq!(answer(IS_WINDOW, 0, None), Answer::Value(0));
+    assert_eq!(answer(IS_WINDOW, 9, None), Answer::InvalidWindow);
+    assert_eq!(answer(IS_WINDOW_VISIBLE, 9, None), Answer::Value(0));
     assert_eq!(answer(IS_WINDOW, 1, Some(TOP)), Answer::Value(1));
 }
 

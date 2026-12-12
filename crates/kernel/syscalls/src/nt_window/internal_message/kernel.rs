@@ -60,6 +60,6 @@ pub(crate) fn ime_target_for_current(hwnd: u64) -> Option<u64> {
     let ime = crate::nt_window::imc::query_window_facts(hwnd, crate::nt_wine_window::query_window::WINDOW_DEFAULT_IME_WINDOW, now)
         .map_or(0, |facts| facts.default_ime_window);
     use crate::nt_wine_window::hwnd_call::{answer, Answer, GET_PARENT};
-    let parent = match answer(GET_PARENT, hwnd, crate::nt_window::hwnd_snapshot_for_current(hwnd)) { Answer::Value(parent) => parent, Answer::Unsupported(_) => 0 };
+    let parent = match answer(GET_PARENT, hwnd, crate::nt_window::hwnd_snapshot_for_current(hwnd)) { Answer::Value(parent) => parent, Answer::InvalidWindow | Answer::Unsupported(_) => 0 };
     ime_notify_target(ime, parent)
 }

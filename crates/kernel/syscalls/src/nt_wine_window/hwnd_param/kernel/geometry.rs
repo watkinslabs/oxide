@@ -43,7 +43,9 @@ pub(super) fn rect(hwnd: u64, kind: RectKind, params_ptr: u64) -> u64 {
     if uaccess::copy_from_user(&mut bytes, params_ptr).is_err() { return FALSE; }
     let params = WindowRects::decode(bytes);
     if params.rect == 0 { return FALSE; }
-    let Some(rect) = window_rect(hwnd, kind_of(kind), params.dpi) else { return FALSE; };
+    let Some(rect) = window_rect(hwnd, kind_of(kind), params.dpi) else {
+        return crate::nt_wine_window::hwnd_call::kernel::invalid_window();
+    };
     // A present rectangle that is empty is no rectangle at all.
     if matches!(kind, RectKind::Present) && (rect.right <= rect.left || rect.bottom <= rect.top) { return FALSE; }
     if uaccess::copy_to_user(params.rect, &rect.encode()).is_err() { return FALSE; }

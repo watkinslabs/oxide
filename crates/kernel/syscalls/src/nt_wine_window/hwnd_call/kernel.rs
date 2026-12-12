@@ -3,6 +3,13 @@ use super::{answer, Answer, ACTIVATE_OTHER_WINDOW, ORDINAL, SET_FOREGROUND_WINDO
 #[cfg(feature = "debug-wintrace")]
 use super::{GET_DIALOG_INFO, GET_MDI_CLIENT_INFO};
 
+/// An invalid HWND returns zero and sets last error on the calling thread.
+/// # C: O(1)
+pub(crate) fn invalid_window() -> u64 {
+    crate::nt_window::report_last_error(crate::nt_wine_window::create_error::ERROR_INVALID_WINDOW_HANDLE);
+    0
+}
+
 /// Report what the two window-state pointers answer, bounded. A dialog reads
 /// its own state back immediately after creation and stores through the
 /// result without a null check, so the answer is the fact worth having; that
@@ -34,6 +41,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     let window = crate::nt_window::hwnd_snapshot_for_current(*hwnd);
     Some(match answer(code, *hwnd, window) {
         Answer::Value(value) => { trace_state_answer(code, *hwnd, value); value }
+        Answer::InvalidWindow => invalid_window(),
         Answer::Unsupported(code) => {
             klog::write_raw(b"[WINDOWS-RAW-UNHANDLED] ordinal=1332 code=");
             klog::write_hex_u64(u64::from(code));
