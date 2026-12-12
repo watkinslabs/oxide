@@ -46,24 +46,50 @@ impl WindowManager {
     }
     /// OEM id a shared cursor handle was loaded from. # C: O(N_cursor_objects)
     pub fn oem_cursor_id(&self, handle: u64) -> Option<u32> { self.cursors.oem_id(handle) }
-    /// Displayed cursor; zero when the pointer carries none. # C: O(1)
-    pub fn current_cursor(&self) -> u64 { if self.cursor_count < 0 { 0 } else { self.current_cursor } }
+    /// Displayed cursor. # C: O(N_queues * (1 + N_links))
+    pub fn current_cursor(&self) -> u64 { if self.cursor_showing() { self.current_cursor } else { 0 } }
     /// Install the displayed cursor and answer the previous one. An unknown
     /// handle is refused, matching the server-side object validation.
-    /// # C: O(N_cursor_objects)
+    /// # C: O(N_cursor_objects + N_queues)
     pub fn set_current_cursor(&mut self, handle: u64) -> Result<u64, WindowError> {
         if handle != 0 && !self.cursors.contains(handle) { return Err(WindowError::NoSuchWindow); }
-        Ok(core::mem::replace(&mut self.current_cursor, handle))
+        if self.input_thread != 0 { self.ensure_queue(self.input_thread); }
+        let previous = core::mem::replace(&mut self.current_cursor, handle);
+        // A destroyed cursor can remain selected until replaced.
+        Ok(if self.cursors.contains(previous) { previous } else { 0 })
     }
-    /// Adjust the show-count and answer the count after the change. The cursor
-    /// is displayed while the count is not negative. # C: O(1)
+    /// Each queue contributes only while it belongs to this input.
+    /// # C: O(N_queues * (1 + N_links))
+    fn show_count(&self, input: u64) -> i32 {
+        self.queues.iter().filter(|(tid, _)| self.inputs.input_of(*tid) == input)
+            .fold(0i32, |sum, (_, queue)| sum.saturating_add(queue.cursor_count))
+    }
+
+    /// # C: O(N_queues * (1 + N_links))
     pub fn show_cursor(&mut self, show: bool) -> i32 {
-        let increment = if show { 1 } else { -1 };
-        self.cursor_count = self.cursor_count.saturating_add(increment);
-        self.cursor_count
+        let index = self.ensure_queue(self.input_thread);
+        let queue = &mut self.queues[index].1;
+        queue.cursor_count = queue.cursor_count.saturating_add(if show { 1 } else { -1 });
+        self.show_count(self.input_key)
     }
-    /// # C: O(1)
-    pub fn cursor_showing(&self) -> bool { self.cursor_count >= 0 }
+
+    /// # C: O(N_queues * (1 + N_links))
+    pub fn cursor_showing(&self) -> bool { self.show_count(self.input_key) >= 0 }
+
+    /// GetCursor returns the selection regardless of visibility. # C: O(1)
+    pub fn selected_cursor(&self) -> u64 { self.current_cursor }
+
+    /// GetCursorInfo follows the foreground process's active input. When
+    /// another thread queries it the selection may be parked.
+    /// # C: O(N_inputs + N_queues * (1 + N_links))
+    pub fn foreground_cursor(&self) -> (u64, bool) {
+        let key = self.active_input();
+        if key == 0 { return (0, true); }
+        let cursor = if key == self.input_key { self.current_cursor } else {
+            self.parked_inputs.iter().find(|(id, _)| *id == key).map_or(0, |(_, slots)| slots.cursor)
+        };
+        (cursor, self.show_count(key) >= 0)
+    }
     /// Allocate one empty cursor or icon object. # C: O(N_cursor_objects)
     pub fn create_cursor_icon(&mut self, is_icon: bool) -> Result<u64, WindowError> { self.cursors.alloc(is_icon) }
     /// Fill one empty object with its frames and resource identity.

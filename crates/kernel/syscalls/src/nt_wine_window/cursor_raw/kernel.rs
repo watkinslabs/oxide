@@ -7,7 +7,10 @@ use super::*;
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     match ordinal {
         GET_CURSOR => Some(crate::nt_window::current_cursor_for_current().unwrap_or(0)),
-        SET_CURSOR => Some(crate::nt_window::set_current_cursor_for_current(*args.first()?).unwrap_or(0)),
+        SET_CURSOR => Some(crate::nt_window::set_current_cursor_for_current(*args.first()?).unwrap_or_else(|| {
+            crate::nt_window::report_last_error(super::super::cursor_icon_raw::ERROR_INVALID_CURSOR_HANDLE as u32);
+            0
+        })),
         _ => None,
     }
 }

@@ -19,7 +19,7 @@ pub(crate) fn thread_state_for_current(class: ThreadState) -> u64 {
             ThreadState::ActiveWindow => state.active_window().map_or(0, |id| id.raw() as u64),
             ThreadState::CaptureWindow => state.capture_window().map_or(0, |id| id.raw() as u64),
             ThreadState::InputState => state.input_state(tid) as u64,
-            ThreadState::Cursor => state.current_cursor(),
+            ThreadState::Cursor => state.selected_cursor(),
             ThreadState::MessageTime => state.message_time(tid) as u64,
             ThreadState::ExtraInfo => state.message_extra(tid) as u64,
             _ => 0,

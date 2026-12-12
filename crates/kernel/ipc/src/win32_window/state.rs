@@ -9,7 +9,7 @@ impl WindowManager {
     /// A window owner drawing handles from one block of the system-wide
     /// handle space. A block beyond the space names nothing and is refused
     /// by falling back to no capacity at all. # C: O(1)
-    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), held_accents: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new(), scroll_track: scroll::track::ScrollTracker::default(), process_key: 0, parked: Vec::new(), input_key: 0, parked_inputs: Vec::new(), active_input: 0 } }
+    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, input_thread: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), held_accents: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new(), scroll_track: scroll::track::ScrollTracker::default(), process_key: 0, parked: Vec::new(), input_key: 0, parked_inputs: Vec::new(), active_input: 0 } }
     pub fn create(&mut self, owner_tid: u64, parent: Option<WindowId>, wndproc: u64) -> Result<WindowId, WindowError> {
         if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
         // A child shares its parent's DPI awareness from the start; a top-level
@@ -24,7 +24,7 @@ impl WindowManager {
         self.windows.push((id, OwnedWindow::new(WindowRecord { owner_tid, parent, owner: None, wndproc, unicode: true, class_atom: None, sys_menu: None, id_menu: 0, presentation_ready: false, style: 0, ex_style: 0, client_rect: None, imc: None, fnid: 0, dlg_info: 0, mdi_client: false, message_only: false, desktop_root: false, message_root: false, nc_active: false, need_size: false, placement: WindowPlacement::new(), needs_show_owned_popup: false, dpi_context, process: self.process_key }, 0, 0).map_err(|_| WindowError::NoMemory)?));
         self.rects.push((id, WindowRect { left: 0, top: 0, right: 0, bottom: 0 }));
         self.texts.push((id, Vec::new()));
-        if self.queues.iter().all(|(tid, _)| *tid != owner_tid) { self.queues.push((owner_tid, self.new_queue())); }
+        self.ensure_queue(owner_tid);
         Ok(id)
     }
     /// Every live window, in creation order. # C: O(N_windows)
@@ -319,6 +319,15 @@ impl WindowManager {
         // retrieval, and it is what translates the ones that are.
         self.post_input_to_window(window, WinMessage { hwnd: Some(window), message, wparam: wparam as u64, lparam: mouse_lparam(self.cursor.0, self.cursor.1) })
     }
+    /// Return the queue index, creating it even for an empty PeekMessage.
+    /// # C: O(N_queues)
+    pub(super) fn ensure_queue(&mut self, tid: u64) -> usize {
+        if let Some(index) = self.queues.iter().position(|(owner, _)| *owner == tid) { return index; }
+        let index = self.queues.len();
+        self.queues.push((tid, self.new_queue()));
+        index
+    }
+
     /// # C: O(N_queued * N_windows² + N_windows³)
     pub fn peek_for_thread(&mut self, tid: u64, filter: MessageFilter, remove: bool) -> Option<WinMessage> {
         self.peek_for_thread_kind(tid, filter, remove, true, queue_status::QS_ALLINPUT)
@@ -334,7 +343,7 @@ impl WindowManager {
     fn peek_for_thread_kind(&mut self, tid: u64, filter: MessageFilter, remove: bool, hardware: bool, classes:u32) -> Option<WinMessage> {
         self.retarget_keyboard(tid);
         let now = self.queue_pos_default();
-        let queue_index = self.queues.iter().position(|(owner, _)| *owner == tid)?;
+        let queue_index = self.ensure_queue(tid);
         let windows = &self.windows;
         let matches = |message| message_matches_in_windows(windows, filter, message);
         let queue = &mut self.queues[queue_index].1;

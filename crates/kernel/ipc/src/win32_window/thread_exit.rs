@@ -44,6 +44,7 @@ impl WindowManager {
         }
         self.timers.retain(|timer|timer.owner_tid!=tid);
         self.queues.retain(|(owner,_)|*owner!=tid);
+        self.forget_thread_input(tid);
         (removed,atoms)
     }
 }

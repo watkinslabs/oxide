@@ -80,10 +80,6 @@ impl WindowManager {
         Ok(id)
     }
 
-    fn ensure_queue(&mut self, tid: u64) {
-        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, self.new_queue())); }
-    }
-
     /// Walk the queue allocator until a windowless id in this message space is
     /// free; a full sweep without one is the user-handle exhaustion the call reports.
     /// # C: O(id space * N_timers)

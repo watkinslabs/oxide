@@ -54,4 +54,4 @@ pub(crate) fn set_current_cursor_for_current(handle: u64) -> Option<u64> {
 }
 
 /// # C: O(processes)
-pub(crate) fn current_cursor_for_current() -> Option<u64> { with_state(|state| state.current_cursor()) }
+pub(crate) fn current_cursor_for_current() -> Option<u64> { with_state(|state| state.selected_cursor()) }

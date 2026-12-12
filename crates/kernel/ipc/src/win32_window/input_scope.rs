@@ -11,7 +11,7 @@ use super::*;
 /// The window roles one thread input holds.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct InputSlots { focus: Option<WindowId>, active: Option<WindowId>, capture: Option<WindowId>,
-    menu_owner: Option<WindowId>, move_size: Option<WindowId> }
+    menu_owner: Option<WindowId>, move_size: Option<WindowId>, pub(super) cursor: u64 }
 
 impl InputSlots {
     /// Drop every role a removed window held. # C: O(1)
@@ -32,6 +32,7 @@ impl WindowManager {
     /// from outside. # C: O(N_links + N_inputs)
     pub fn enter_thread(&mut self, tid: Option<u64>) {
         let input = match tid { Some(tid) => self.inputs.input_of(tid), None => self.active_input() };
+        self.input_thread = tid.unwrap_or(input);
         self.enter_input(input);
     }
 
@@ -71,12 +72,13 @@ impl WindowManager {
 
     fn take_input(&mut self) -> InputSlots {
         InputSlots { focus: self.focus.take(), active: self.active.take(), capture: self.capture.take(),
-            menu_owner: self.menu_owner.take(), move_size: self.move_size.take() }
+            menu_owner: self.menu_owner.take(), move_size: self.move_size.take(), cursor: core::mem::take(&mut self.current_cursor) }
     }
 
     fn put_input(&mut self, slots: InputSlots) {
         self.focus = slots.focus; self.active = slots.active; self.capture = slots.capture;
         self.menu_owner = slots.menu_owner; self.move_size = slots.move_size;
+        self.current_cursor = slots.cursor;
     }
 }
 
