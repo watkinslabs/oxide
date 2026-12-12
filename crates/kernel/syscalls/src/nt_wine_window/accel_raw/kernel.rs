@@ -40,9 +40,8 @@ fn translate(hwnd: u64, handle: u64, pointer: u64) -> u64 {
     let mask = modifiers(|key| crate::nt_window::get_key_state_current(u64::from(key)));
     let Some(hit) = win32_accel::find(msg.message, msg.wparam, msg.lparam, mask, &entries) else { return 0; };
     let Some(target) = crate::nt_window::accel_target_for_current(hwnd, hit.cmd) else { return 0; };
-    for (message, wparam, lparam) in plan(hit.cmd, target) {
-        crate::nt_window::send::send_for_current(hwnd, message, wparam, lparam);
-    }
+    dispatch(hit.cmd, target, || crate::nt_window::accel_target_for_current(hwnd, hit.cmd),
+        |message, wparam, lparam| { crate::nt_window::send::send_for_current(hwnd, message, wparam, lparam); });
     1
 }
 

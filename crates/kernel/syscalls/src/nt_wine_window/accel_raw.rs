@@ -96,34 +96,31 @@ pub(crate) fn locate(menus: &ipc::win32_menu::MenuManager, root: Option<u32>, cm
     None
 }
 
-/// Messages to send, in order, once a table entry matched. An empty list is
-/// still a consumed keystroke (the reference returns TRUE with a reason code).
-/// A command no menu carries goes straight to the procedure; one a menu
-/// carries has that menu initialised first, and a command out of the system
-/// menu reaches the procedure as a system command instead of an ordinary one.
-/// A disabled window sends nothing; a captured mouse still initialises the
-/// menu but withholds the command; the iconic rule guards the window's own
-/// commands only. # C: O(1)
-pub(crate) fn plan(cmd: u16, target: Target) -> alloc::vec::Vec<(u32, u64, u64)> {
-    let mut sends = alloc::vec::Vec::new();
-    let Some((owner, popup)) = target.placement.found() else {
-        sends.push((WM_COMMAND, COMMAND_FROM_ACCELERATOR | u64::from(cmd), 0));
-        return sends;
+/// Menu initialisation runs application code. Re-read the target afterwards
+/// so a popup can enable or disable this very command, or destroy its window.
+/// # C: O(1) lookups and sends plus callbacks. # Sleeps: yes
+pub(crate) fn dispatch(cmd: u16, initial: Target, mut refresh: impl FnMut() -> Option<Target>,
+    mut send: impl FnMut(u32, u64, u64)) {
+    let Some((owner, popup)) = initial.placement.found() else {
+        send(WM_COMMAND, COMMAND_FROM_ACCELERATOR | u64::from(cmd), 0);
+        return;
     };
-    if target.style & WS_DISABLED != 0 { return sends; }
+    if initial.style & WS_DISABLED != 0 { return; }
     let system = matches!(owner, MenuOwner::System);
-    let menu = if system { u64::from(target.sys_menu) }
-        else if target.style & WS_CHILD != 0 { 0 } else { u64::from(target.menu) };
-    sends.push((WM_INITMENU, menu, 0));
+    let menu = if system { u64::from(initial.sys_menu) }
+        else if initial.style & WS_CHILD != 0 { 0 } else { u64::from(initial.menu) };
+    send(WM_INITMENU, menu, 0);
     if let Some((submenu, position)) = popup {
-        sends.push((WM_INITMENUPOPUP, u64::from(submenu), u64::from(position) | if system { SYSTEM_MENU_MARK } else { 0 }));
+        send(WM_INITMENUPOPUP, u64::from(submenu), u64::from(position) | if system { SYSTEM_MENU_MARK } else { 0 });
     }
-    if target.captured { return sends; }
-    if target.item_state & (MF_DISABLED | MF_GRAYED) != 0 { return sends; }
-    if system { sends.push((WM_SYSCOMMAND, u64::from(cmd), SYSTEM_MENU_MARK)); return sends; }
-    if target.style & WS_MINIMIZE != 0 { return sends; }
-    sends.push((WM_COMMAND, COMMAND_FROM_ACCELERATOR | u64::from(cmd), 0));
-    sends
+    let Some(target) = refresh() else { return; };
+    if initial.captured || target.style & WS_DISABLED != 0 { return; }
+    if let Some((owner, _)) = target.placement.found() {
+        if target.item_state & (MF_DISABLED | MF_GRAYED) != 0 { return; }
+        if owner == MenuOwner::System { send(WM_SYSCOMMAND, u64::from(cmd), SYSTEM_MENU_MARK); return; }
+        if target.style & WS_MINIMIZE != 0 { return; }
+    }
+    send(WM_COMMAND, COMMAND_FROM_ACCELERATOR | u64::from(cmd), 0);
 }
 
 #[cfg(target_os = "oxide-kernel")]

@@ -11,6 +11,62 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 - Both render in their window, take keyboard, mouse and gamepad input, and play audible sound.
 - vkd3d-proton runs a 64-bit Direct3D 12 test program.
 
+### Desktop acceptance run
+
+Keep this path alongside the service inventory. Rerun it on the same kernel and
+root image so changes to rendering, audio or input can be compared across apps.
+Use four vCPUs, a Venus-capable host, GNOME and the release Windows runtime.
+Record the main commit, runtime build ID, app launch path and guest logs. A
+headless audio recording verifies output samples. Check speaker playback in
+the visible desktop session after warning the operator.
+
+| Program | Exercise | Evidence required |
+|---|---|---|
+| WordPad | Launch Oxide WordPad. Type, select, copy and paste. Open the file dialog and navigate to `Z:\`. | Legible toolbar icons, expected document text, populated root listing. Recheck KI-1816 and KI-1817. |
+| Notepad | Launch Oxide Notepad and type. | Correct text and responsive window. |
+| DOOM Retro 6.3 | Launch from the app grid with Freedoom 2, start a game, fire, move, turn and use the controller. | D3D11 through DXVK on Venus, changing game frames, responses attributable to each input and sound during gameplay. Check input latency separately under KI-1840. |
+| vkQuake 1.37.0 | Launch from the grid with LibreQuake, enter a map and exercise the same controls. | Vulkan device, game frames, distinct keyboard, mouse and pad responses and sound. Check for a recurrence of KI-2308. |
+| Oxide D3D12 Test | Run d3d12clear through vkd3d-proton and capture the final readback line. | KI-1756 requires `PASS frames=600 pixel=ff00ff00` and the Venus adapter identity. |
+
+### B4137 baseline on bcdcd5c9a9
+
+Release runtime `1dd4808d9f724073f72ac7f818905e6d60687b96454bd7183a343ffff3360959`.
+Local captures are in `../lane-scratch/B4137/`. All games and editors
+were launched from the grid. The D3D12 test used its desktop entry via
+gtk-launch. The headless run used four vCPUs, 12 GiB and virtio-gpu Venus.
+
+- **WordPad** displayed its toolbar, typed and selected text and listed
+  directories at `Z:\`. First Ctrl+C / Ctrl+V failed in both editors.
+  In Notepad the Edit menu worked and Wine traced CF_UNICODETEXT (format 13).
+- **LibreQuake** entered a map, moved on W, turned with mouse and right
+  stick, and fired on the trigger (25 to 24). Start and D-pad operated the
+  menu. The game held renderD128. The captured audio peaked at 12885.
+- **Freedoom 2** entered a map, turned with the mouse, fired on Ctrl (50
+  to 49) and continued responding. Audio peaked at 7053. No pad response
+  on two normal launches. A diagnostic launch with SDL_JOYSTICK_RAWINPUT=0
+  accepted Start, A, right stick and trigger. The stock launcher still
+  needs Raw Input HID enumeration, preparsed data and reports (KI-2372).
+- **DXVK** loaded and created a D3D11 device at feature level 11_1
+  (KI-1724). The earlier claim of D3D11 gameplay in #8087 is unverified.
+  uart.log lines 1080–1097 show SetRotation failing before D3D9 swap
+  chain resets. Verify the actual presenting API after KI-2371.
+- **D3D12** passed. uart.log line 631 records
+  `[D3D12CLEAR] PASS frames=600 pixel=ff00ff00 adapter="Virtio-GPU Venus (NVIDIA GeForce RTX 4090)"`
+  through vkd3d-proton 3.0.1 (KI-1756).
+
+### B4137 editor retest
+
+The first shortcut used stale menu flags. Query the target again after
+WM_INITMENUPOPUP returns so the application can enable Copy or Paste for
+the current selection and clipboard contents. On the rebuilt kernel both
+editors accepted the first Ctrl+A, Ctrl+C, Ctrl+End, Enter, Ctrl+V sequence.
+WordPad text pasted into Notepad and the combined three lines pasted back
+into WordPad. Local evidence in `../lane-scratch/B4137b/` includes
+`nppaste.png`, `wppaste.png`, `wp-to-np.png` and `np-to-wp.png`.
+This covers plain text. Delayed rendering and the broader clipboard suite
+remain under KI-0522 and KI-2005. Retest game configuration persistence
+(KI-2373) and MIDI music (KI-2374) separately from the gameplay checks.
+
 ## 2 Identity (decided)
 
 | Rule | Meaning |
@@ -39,7 +95,7 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 |---|---|---|
 | DONE | F1680-native-pe-exec | Native PE start: kernel PE format, kernel-mapped ntdll, one door for every start. Retire the Linux helper launcher and the `.exe` binfmt rule. Closes KI-1653. |
 | DESIGN | — | Ring-0 driver support: `.sys` loader, ntoskrnl/HAL export surface, IRQL, per-device ownership policy (GPU decided: Linux). Designed with the owner before any lane. |
-| IN PROGRESS | sound done (#8075-#8080); D3D11 game renders (#8087, DOOM Retro); B3957 (#8089) keys+pad; B3958-nt-shot-freeze-mouse-queue (shot freeze, mouse) | Game goal on the native door: DXVK D3D11 game from the app grid (chosen: DOOM Retro 6.3, GPL-3.0, with Freedoom 0.13.0 IWADs, BSD-3-Clause; a real game whose x64 build renders through SDL's Direct3D 11 renderer by default, `vid_scaleapi "direct3d"`, so no setting is forced; SDL2 pad and SDL_mixer sound like vkQuake; RetroArch needs a core plus content and an SDL2 game with only a hint-selected renderer is weaker), sound (KI-1532, KI-1533), pad, keyboard and mouse. vkd3d-proton D3D12 test: F1684 stages vkd3d-proton 3.0.1 and the in-tree d3d12clear test on the app grid; renders on Venus, PASS line still to observe (KI-1756); KI-1479 not needed for D3D12. Final visible check on the desktop, with warning first. |
+| IN PROGRESS | F1682, B3957, B3958, B4137 | Finish the desktop run in section 1. Resolve DOOM Retro D3D11 presentation (KI-2371) and HID input (KI-2372), retest latency (KI-1840), then verify both games on the visible desktop with speaker playback. Warn the operator first. |
 | TODO | — | Second wineserver audit pass: window, queue, hook, clipboard, class, winstation, input. Then fix lanes for it. |
 | DONE | F1681-shared-image-pages | KI-1640 image map address and mapping info: per-image address from the image ranges on the image's mapping record, held by sections and views (vm_file), released with the last; pe_image_info, version, name, export name. Placement at the map address not adopted (KI-1677). |
 | DONE | B3936-nt-unify-loader-remnants (#8073) | KI-1647 (unreachable library routines and kernel LdrLoadDll), KI-1648..1651 (exec details, debugger probe). |
