@@ -1,5 +1,5 @@
 use super::{raw,shared};
-use ipc::win32_gdi::{GdiManager,Rect};
+use ipc::win32_gdi::{GdiManager,PageAttr,Rect};
 use syscall::nt_gdi_client as abi;
 
 #[test]
@@ -14,13 +14,15 @@ fn raw_line_and_rectangle_consume_selected_owner_objects_and_fresh_client_bytes(
     let result=raw::route(raw::LINE_TO,&[u64::from(dc),4,2],|call|{
         let raw::PenCall::Line{dc,x,y}=call else{unreachable!()};
         let state=shared::decode(&bytes,dc as u32).unwrap();
-        g.pen_line_to(dc as u32,(x,y),Some(state)).unwrap();1
+        g.load_page(dc as u32,PageAttr::decode(&bytes)).unwrap();
+        g.logical_line_to(dc as u32,(x,y),Some(state)).unwrap();1
     });
     assert_eq!(result,Some(1));assert_eq!(&g.pixels(dc).unwrap()[10..15],&[0,0x112233,0x112233,0x112233,0]);
     let null=g.create_pen(5,0,0).unwrap();g.select_pen(dc,null).unwrap();
     assert_eq!(raw::route(raw::RECTANGLE,&[u64::from(dc),0,0,4,4],|call|{
         let raw::PenCall::Rectangle{dc,rect}=call else{unreachable!()};
-        g.pen_rectangle(dc as u32,rect,Some(shared::decode(&bytes,dc as u32).unwrap())).unwrap();1
+        g.load_page(dc as u32,PageAttr::decode(&bytes)).unwrap();
+        g.rectangle_with_pen(dc as u32,rect,Some(shared::decode(&bytes,dc as u32).unwrap())).unwrap();1
     }),Some(1));
     for y in 0..5{for x in 0..5{assert_eq!(g.pixels(dc).unwrap()[y*5+x],if x<4&&y<4{0x445566}else{0});}}
     let before=g.pixels(dc).unwrap().to_vec();
@@ -41,7 +43,8 @@ fn caption_underline_uses_shared_origin_and_keeps_logical_current_position(){
     let state=shared::decode(&bytes,dc).unwrap();assert_eq!(state.position,(0,19));
     assert_eq!(raw::route(raw::LINE_TO,&[u64::from(dc),8,19],|call|{
         let raw::PenCall::Line{dc,x,y}=call else{unreachable!()};
-        g.pen_line_to(dc as u32,(x,y),Some(state)).unwrap();1
+        g.load_page(dc as u32,PageAttr::decode(&bytes)).unwrap();
+        g.logical_line_to(dc as u32,(x,y),Some(state)).unwrap();1
     }),Some(1));
     for y in 0..28 {for x in 0..130 {
         assert_eq!(g.pixels(dc).unwrap()[y*130+x],if y==22&&(56..64).contains(&x){0x123456}else{0});
