@@ -53,16 +53,16 @@ pub(crate) struct Snapshot {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Answer { Value(u64), Unsupported(u32) }
+pub(crate) enum Answer { Value(u64), InvalidWindow, Unsupported(u32) }
 
-/// A null or unknown handle answers every predicate false and every handle
-/// query zero; the reference never raises a status from this entry. The two
-/// action codes (ACTIVATE_OTHER_WINDOW, SET_FOREGROUND_WINDOW_INTERNAL) are
-/// the activation owner's, never answered here.
+/// IsWindow preserves last error on NULL but reports a non-null stale handle.
+/// Both failures return false. The activation owner handles
+/// ACTIVATE_OTHER_WINDOW and SET_FOREGROUND_WINDOW_INTERNAL.
 /// # C: O(1)
 pub(crate) fn answer(code: u32, hwnd: u64, window: Option<Snapshot>) -> Answer {
     let Some(w) = window.filter(|_| hwnd != 0) else {
         return match code {
+            IS_WINDOW if hwnd != 0 => Answer::InvalidWindow,
             IS_WINDOW | IS_WINDOW_ENABLED | IS_WINDOW_UNICODE | IS_WINDOW_VISIBLE | GET_PARENT | GET_WINDOW_TEXT_LENGTH |
             GET_LAST_ACTIVE_POPUP | GET_FULL_WINDOW_HANDLE | IS_CURRENT_PROCESS_WINDOW | IS_CURRENT_THREAD_WINDOW |
             GET_DIALOG_INFO | GET_MDI_CLIENT_INFO | GET_WINDOW_INPUT_CONTEXT | GET_WINDOW_SYS_SUB_MENU => Answer::Value(0),

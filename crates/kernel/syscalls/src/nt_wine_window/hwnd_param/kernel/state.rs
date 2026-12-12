@@ -5,6 +5,7 @@ use super::super::params::{PrivateData, HardwareInput, Rect};
 use super::super::params::{GET_PRIVATE_BYTES, HARDWARE_INPUT_BYTES, SET_PRIVATE_BYTES};
 use super::super::window_info::WindowInfo;
 use crate::nt_window::rect_query;
+use crate::nt_wine_window::hwnd_call::kernel::invalid_window;
 use crate::nt_wine_window::{input_raw, long_raw, query_window};
 
 const FALSE: u64 = 0;
@@ -34,8 +35,8 @@ pub(super) fn window_word(hwnd: u64, offset: i32) -> u64 { long_raw::get(hwnd, o
 pub(super) fn window_info(hwnd: u64, info_ptr: u64) -> u64 {
     if info_ptr == 0 { return FALSE; }
     let (Some(window), Some(client)) = (rect_of(hwnd, rect_query::RectKind::Window),
-        rect_of(hwnd, rect_query::RectKind::ClientScreen)) else { return FALSE; };
-    let Some((style, ex_style, active, class_atom)) = crate::nt_window::window_info_for_current(hwnd) else { return FALSE; };
+        rect_of(hwnd, rect_query::RectKind::ClientScreen)) else { return invalid_window(); };
+    let Some((style, ex_style, active, class_atom)) = crate::nt_window::window_info_for_current(hwnd) else { return invalid_window(); };
     let record = WindowInfo { window, client, style, ex_style, active, class_atom };
     if uaccess::copy_to_user(info_ptr, &record.encode()).is_err() { return FALSE; }
     TRUE
@@ -62,7 +63,7 @@ pub(super) fn window_relative(hwnd: u64, relationship: u32) -> u64 {
 /// # C: O(N_processes + N_windows)
 pub(super) fn window_thread(hwnd: u64, process_ptr: u64) -> u64 {
     let facts = crate::nt_window::imc::query_window_facts(hwnd, query_window::WINDOW_THREAD, timekeeper::monotonic_ns());
-    let Some(facts) = facts else { return 0; };
+    let Some(facts) = facts else { return invalid_window(); };
     if process_ptr != 0 && uaccess::put_user_u32(process_ptr, facts.pid as u32).is_err() { return 0; }
     facts.thread_id
 }

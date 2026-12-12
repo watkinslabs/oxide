@@ -1,5 +1,35 @@
 # Wine conformance matrix
 
+## B4142 USER32 icon and window handles, 2026-12-12
+
+Run `make winetest-x86 WINETEST_MODULES=windowscodecs,user32,oleaut32 WINETEST_UNITS=windowscodecs:bitmap,user32:cursoricon,user32:dialog,oleaut32:olepicture WINETEST_PROBES=icon_error,hwnd_error WINETEST_PARALLEL=1 WINETEST_REPORT=/tmp/oxide-user32.md`.
+Both boots used a 6 GiB x64 GNOME guest with 4 vCPUs and an active desktop.
+See `../lane-scratch/B4142/{result.md,result3.md}` and `vm` and `vm3`
+for traces and exit codes. The intermediate build stopped before boot.
+The broader B4140 comparison remains the last complete core run.
+
+| Unit | Failures before | Failures after | Stock failures |
+|---|---:|---:|---:|
+| windowscodecs:bitmap | 1 | 0 | 0 |
+| user32:dialog | 1 | 0 | 0 |
+| user32:cursoricon | 24 | 21 | 0 |
+| oleaut32:olepicture | 2 (B4139) | 1 | 0 |
+| probe:icon_error | 4 | 0 | 0 |
+| probe:hwnd_error | 14 | 0 | 0 |
+
+- KI-2174. The previous probe ran before creating an icon. After icon
+  creation, even NtUserGetIconInfo(NULL) succeeded. A new process scope
+  allocated handle zero. Initializing its cursor table through the same
+  constructor as the desktop reserved NULL. Both direct queries now fail
+  with error 1402 and WIC returns 0x8007057a with no image.
+- KI-2379. Invalid window information, geometry and thread queries now
+  return zero with error 1400. IsWindow(NULL) preserves last error.
+  All 16 checks passed on live, null, unknown and destroyed handles as
+  applicable. The long user32:win test was not rerun.
+- KI-2056. Icon loading now succeeds. Pixel (5,5) after OLE rendering
+  remains 0x223344. Keep the issue open. Investigate cursor sharing and
+  visibility across attached and detached thread inputs under KI-1800.
+
 ## B4141 indexed bitmap and palette retest, 2026-12-12
 
 Two focused x64 GNOME boots used 4 vCPUs, 6 GiB guest memory and one

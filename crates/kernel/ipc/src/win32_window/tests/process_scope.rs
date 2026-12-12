@@ -1,6 +1,22 @@
 use super::*;
 use alloc::sync::Arc;
 
+#[test]
+fn fresh_process_cursor_tables_reserve_null_and_restore_their_own_counter() {
+    let mut state = WindowManager::new();
+    state.enter_process(41);
+    let first = state.create_cursor_icon(true).unwrap();
+    assert_eq!(first, OEM_CURSOR_BASE);
+    assert_eq!(state.icon_info(0), None);
+    state.enter_process(42);
+    assert_eq!(state.create_cursor_icon(false).unwrap(), OEM_CURSOR_BASE);
+    state.enter_process(41);
+    assert_eq!(state.create_cursor_icon(false).unwrap(), first + 1);
+    state.exit_process(41);
+    state.enter_process(43);
+    assert_eq!(state.create_cursor_icon(true).unwrap(), OEM_CURSOR_BASE);
+}
+
 fn name(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
 
 fn register(state: &mut WindowManager, class: &str, wndproc: u64) -> u16 {
