@@ -10,6 +10,19 @@ fn palette_of(gdi: &mut GdiManager, count: usize) -> u32 {
 }
 
 #[test]
+fn dib_words_wrap_at_the_smaller_of_the_requested_and_selected_counts() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1, 1).unwrap();
+    let handle = palette_of(&mut gdi, 3);
+    gdi.select_palette(dc, handle, false).unwrap();
+    let red = |bytes| gdi.dib_palette_colors(dc, bytes).unwrap().into_iter().map(|c| c.red).collect::<Vec<_>>();
+    assert_eq!(red(&[1, 0, 3, 0, 19, 0, 0, 1]), [1, 0, 1, 1]);
+    assert_eq!(red(&[2, 0, 3, 0]), [0, 1]);
+    assert!(gdi.dib_palette_colors(dc, &[1]).is_err());
+    assert!(gdi.dib_palette_colors(0, &[0, 0]).is_err());
+}
+
+#[test]
 fn created_palette_keeps_its_version_entries_and_typed_identity() {
     let mut gdi = GdiManager::new();
     let handle = gdi.create_palette(0x300, &[entry(1, 2, 3), entry(4, 5, 6)]).unwrap();
@@ -103,6 +116,9 @@ fn resize_zero_fills_growth_truncates_shrinkage_and_refuses_unknown_handles() {
     let mut out = [entry(9, 9, 9); 4];
     assert_eq!(gdi.get_palette_entries(handle, 0, 4, &mut out), 4);
     assert_eq!(out[3], PaletteEntry::default());
+    assert!(!gdi.resize_palette(handle, 0));
+    assert_eq!(gdi.palette_count(handle), Some(4));
+    assert_eq!(gdi.palette_entry(handle, 1), Some(entry(1, 0, 0)));
     assert!(gdi.resize_palette(handle, 1));
     assert_eq!(gdi.palette_count(handle), Some(1));
     assert!(!gdi.resize_palette(DEFAULT_PALETTE_HANDLE, 4));

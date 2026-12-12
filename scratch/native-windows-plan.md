@@ -168,6 +168,82 @@ even when every direct MSXML test passes (KI-2375).
 
 ## 4 Work
 
+### Execution order for native Windows integration
+
+Start with USER32 and GDI32. A desktop application needs a working window,
+a responsive message loop, and correct drawing before its individual features
+can be assessed. Fix shared behavior in its kernel owner. When a failing
+operation crosses into another subsystem, move the proven prerequisite ahead
+of the dependent task. Keep unrelated work moving while a design decision
+or application installer is outstanding.
+
+The [B4140 matrix](winetest-matrix.md#b4140-wine-1116-x64-2026-12-12)
+records 165 passes and 97 nonpassing units in the 262-unit core and Office
+run. The figures below assign each nonpassing unit to one group by module.
+They measure test coverage and help order investigation. They do not count
+independent causes or predict how many applications will work.
+
+| Order | Modules | Nonpassing units |
+|---|---|---:|
+| 1 | USER32 (18), GDI32 (11) | 29 |
+| 2 | COMCTL32 (14), WindowsCodecs (1), OLEAUT32 (1) | 16 |
+| 3 | KERNEL32 (19), NTDLL (14), KERNELBASE (1), ADVAPI32 (2), MSVCRT (2), UCRTBASE (3), VERSION (1) | 42 |
+| 4 | SHELL32 (7), COMDLG32 (1), OLE32 (2) | 10 |
+
+**P0 covers blockers to trustworthy execution.** Reproduce the specific crash
+or timeout in isolation before changing the kernel. Check the packaged DLL
+build ID, the ordinal, argument decoding, return convention, last error and
+which owner actually ran (KI-2311, KI-2370, KI-0607). Check callback return,
+thread and handle lifetime, wait cancellation, exception dispatch and process
+exit when they block a desktop test (R0, R4, KI-2009, KI-2033, KI-2175).
+A passing rerun must finish, release its processes and leave the desktop
+usable for an unrelated PE and an ELF application. Check host and guest
+memory separately (KI-2177, KI-2368). Preserve logs on interruption and
+reproduce the large copy failure separately (KI-2350, KI-2376).
+
+**P1 covers the shared desktop.** Take the first ready row in order. A
+dependency applies to the interaction being tested. Independent fixes can
+proceed when another row is blocked.
+
+| Order | Work | Depends on | Evidence to move on |
+|---|---|---|---|
+| 1 | GDI bitmap storage and copy. Preserve palette indices, row order, stride and masks. Start with KI-2180, then isolate GetDIBits, SetDIBitsToDevice and BitBlt. | Valid GDI handles and mapped section storage | Compare pixels in both directions at 1, 4, 8 and direct color depths. Rerun windowscodecs:bitmap and gdi32:bitmap, dib and palette. |
+| 2 | USER32 desktop, station, class, window lifetime and synchronous callbacks (KI-1783, R0, R1, R6). | NT handles, thread identity and callback return | Run user32:winstation, class, win and msg. Verify create, show, move, focus and destroy order, invalid handles, and a responsive second window. |
+| 3 | GDI device contexts, selection, clipping, mapping, paint and invalidation (R3, R5). | 1 for memory surfaces, 2 for window surfaces | Rerun gdi32:dc, gdiobj, clipping, mapping, pen, path and metafile plus user32:dce and scroll. Resize and expose an editor without stale pixels. |
+| 4 | USER32 queues, hooks, focus, keyboard, mouse, clipboard and DDE (R2, KI-2005, KI-2059). | 2 and per-thread state | Run user32:input, msg, dde, clipboard and ole32:clipboard individually. Verify Alt and scan codes, capture, focus changes, and cross-process copy and paste. |
+| 5 | Text, caret, icons, cursors and display metrics (KI-2174, KI-2056, KI-2357, KI-2363). | 1, 3 and focus from 4 | Rerun gdi32:font, user32:text, edit, cursoricon, monitor and sysparams, windowscodecs:bitmap and oleaut32:olepicture. Check legible text, toolbar icons and selection. |
+| 6 | Common controls, menus and dialogs (S6, S10). | 2–5 and activation contexts | Retest user32:dialog, combo, menu and static, all 14 failing comctl32 units starting with syslink and edit, then comdlg32:filedlg. Open, edit, save and reopen a formatted RTF from the desktop. |
+
+**P2 completes the shared NT services and application workflows.** Start
+each application check as soon as its dependencies work. An application
+failure that points back to P0 or P1 goes to the front of that queue.
+
+| Order | Work | Depends on | Evidence to move on |
+|---|---|---|---|
+| 7 | Complete the three PE launch paths alongside ELF. Resolve loader, module, resource, information, virtual memory, exception, process, thread and synchronization failures before locale, time, atom and environment details. | P0 and the design rules above | Rerun every remaining NTDLL, KERNEL32, KERNELBASE and CRT failure in the matrix. Include thread alerts, APC delivery, cancellation, suspended start and exit under contention. Check native Linux startup and teardown on the same build. |
+| 8 | Namespace, files, sections, registry, tokens, pipes, completion ports, AFD and services (KI-1943, KI-1963, KI-2347). | 7 for lifetime and waits | Check access, inheritance, close races, socket rebind, RPC, service start and stop, registry persistence and installer behavior. Retest ADVAPI32, VERSION, sc.exe and services.exe. |
+| 9 | Shell and Office. Resolve storage and activation (KI-2348, KI-2375), then associations, file operations and shell execution. | 4–6, 8 | Repeat activation through cscript and direct COM separately. Retest all seven shell failures and storage32. With licensed media, install and launch actual Office apps, edit, save, reopen, copy between apps and restart without per-app overrides. |
+| 10 | Games. Start HID and Raw Input as soon as 4 works. Exercise DXVK, Vulkan, vkd3d, sound and MIDI (KI-2372, KI-1840, KI-2374, KI-2377). | 3–4, device discovery and Linux GPU ownership | Compare llvmpipe and Venus logs, check submission completion, then run the full desktop acceptance table in section 1. Test real controller input, audible playback and clean exit. |
+
+**P3 closes remaining coverage.** Reconcile every outstanding S and R item
+in [the integration checklist](windows-integration-plan.md) with current
+owners. Inventory the full service catalog again, including unsupported,
+stubbed and forwarded operations. Retire duplicate owners after all callers
+migrate. Treat ring-0 drivers as a separate design decision before loader,
+IRQL, I/O cancellation, device binding and unload work. Retain Linux GPU
+ownership. Run the full Wine suite, account for every skip and interactive
+case, exercise actual products, verify both architecture builds and run the
+Linux and Windows performance comparisons last.
+
+**Iteration rule.** Start with the smallest failing hosted case and its
+opposite control. Reuse one build for a focused group of related Wine units.
+Use a single desktop worker for tests that touch global state. Save the
+before and after counts, logs and application evidence. Repeat the 262-unit
+comparison after a group of fixes. Run the full inventory at integration
+milestones. A passing subset cannot close full acceptance.
+
+### Work by subsystem
+
 | Status | Branch | Item |
 |---|---|---|
 | DONE | F1680-native-pe-exec | Native PE start: kernel PE format, kernel-mapped ntdll, one door for every start. Retire the Linux helper launcher and the `.exe` binfmt rule. Closes KI-1653. |
@@ -196,7 +272,7 @@ a passing rerun for each fix. An untested path remains open.
 | DONE | B4134-nt-apc-alertable-wake | All 15 names from KI-0731 now have mappings, including the five debug services. KI-0738 and KI-0741 counted 107 and 97 missing numbers in older builds. KI-2370 measures 60 today. |
 | IMPLEMENTED | B4135-nt-thread-alerts | NtAlertThread and NtAlertResumeThread. 206/264 ntdll numbers published. Verify handle access, invalid count output, nested suspend depth and alert order in a native guest. |
 | PARTIAL | B4136-win32k-keyboard-routing | KI-0607. Removed seven duplicate legacy claims. Keyboard state (4), device context (3) and legacy (39) share no ordinals with one another. Verify the remaining families before claiming unique ownership across the chain. |
-| NEXT | — | KI-2370. Extend the routing audit to input, messages and clipboard (KI-0607). Prioritize missing operations exercised by Office and the desktop tests. Map each missing, stubbed or forwarded operation to an owner and issue. Retire each bridge once all callers pass against the kernel owner. |
+| ONGOING | — | KI-2370. Extend the routing audit to input, messages and clipboard (KI-0607). Prioritize missing operations exercised by Office and the desktop tests. Map each missing, stubbed or forwarded operation to an owner and issue. Retire each bridge once all callers pass against the kernel owner. |
 | TODO | — | Verify PE launch through all three doors alongside ELF. Check process and thread creation, exceptions, suspend, teardown, handles, tokens and section lifetime under contention. Obtain per-change approval for MM work. |
 | TODO | — | Exercise namespace, registry, files, pipes, completion ports and AFD through the same handles. Reconcile KI-1943 against current socket code. Test cancellation, timeout and close races. |
 | TODO | — | Reconcile second audit fixes including B3964 and B3965. Verify one Win32k owner for windows, queues, hooks, clipboard, classes, stations, input and GDI resources across processes. |
