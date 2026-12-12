@@ -50,7 +50,7 @@ pub fn by_name(decoded: &[DecodedService]) -> BTreeMap<&str, u32> {
     decoded.iter().map(|service| (service.name.as_str(), service.ordinal)).collect()
 }
 
-fn read_c_string(image: &pe::Image<'_>, rva: u32) -> Option<String> {
+pub(super) fn read_c_string(image: &pe::Image<'_>, rva: u32) -> Option<String> {
     let mut length = 0u32;
     loop {
         let byte = image.rva_range(rva + length, 1).ok()?[0];

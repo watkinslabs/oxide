@@ -1,6 +1,6 @@
 # Native Windows plan
 
-Status: ACTIVE 2026-12-05. Owner: Chris Watkins. Chart: https://claude.ai/artifact/EQpaNjxjxxGwtvFG22mKws
+Status: ACTIVE 2026-12-12. Owner: Chris Watkins. Chart: https://claude.ai/artifact/EQpaNjxjxxGwtvFG22mKws
 
 ## 1 Goal
 
@@ -47,6 +47,26 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 | TODO | — | Absorb Wine into oxide (Rust), piece by piece. |
 | DONE | F1681-shared-image-pages | KI-1668 shared image pages: views map the image file's pages privately (CoW), private pages only where the file page is not the view page (fixups, boundaries, misaligned spans); private read fault maps the resident cache page (KI-1675). |
 | TODO (last) | — | Benchmark against Linux + Proton: same VM size, same Venus GPU, same game and benchmark, once on stock Fedora with Proton and once on oxide. Measure FPS, frame-time spikes, load time, input latency and memory. Decides where the Rust rewrite goes: core (ntdll, win32u unix half, input/drivers) in Rust, upstream Wine for the long tail. |
+
+### Kernel integration sequence
+
+The desktop goal is one acceptance test. Track full x64 integration here. Use
+`scratch/windows-integration-plan.md` as the historical checklist and reconcile
+its S and R entries against current code. Record defects in `scratch/known_issues.md`
+and guest results in `scratch/winetest-matrix.md`. Keep a failing control and
+a passing rerun for each fix. An untested path remains open.
+
+| Status | Branch | Scope and exit test |
+|---|---|---|
+| DONE | B4134-nt-apc-alertable-wake | KI-2185 (f4ef714ac). All user APC producers respect alertable waits. Exercise ordinary lock sleeps, dispatcher waits and I/O completion. |
+| DONE | B4134-nt-apc-alertable-wake | KI-2370 baseline. Against workstation windows-release build 0e135f4e, 204/264 ntdll service numbers published and 434/1540 win32u ordinals admitted. Run `OXIDE_WINDOWS_SURFACE_GATE=1 cargo test -p syscalls --test windows_call_surface inventory_all_stubs` with staged PE modules to regenerate `target/windows-service-inventory.tsv`. |
+| NEXT | — | KI-2370. Reconcile KI-0738 and KI-0741 with the 60 unpublished services. Start with NtAlertThread and NtAlertResumeThread. Check raw routing for admitted win32u calls (KI-0607) and split the 1106 unadmitted calls by family. Map each missing, stubbed or forwarded operation to an owner and issue. Retire each bridge once all callers pass against the kernel owner. |
+| TODO | — | Verify PE launch through all three doors alongside ELF. Check process and thread creation, exceptions, suspend, teardown, handles, tokens and section lifetime under contention. Obtain per-change approval for MM work. |
+| TODO | — | Exercise namespace, registry, files, pipes, completion ports and AFD through the same handles. Reconcile KI-1943 against current socket code. Test cancellation, timeout and close races. |
+| TODO | — | Reconcile second audit fixes including B3964 and B3965. Verify one Win32k owner for windows, queues, hooks, clipboard, classes, stations, input and GDI resources across processes. |
+| TODO | — | Reproduce Office sweep failures by unit. Start with COM and crashes. Separate guest memory pressure from assertion failures using logs and PID evidence. Rerun the full matrix and account for every remaining failure. |
+| TODO | — | Verify both games and D3D12 against section 1. Record input, audio, rendering and exit results on current main. Run dual-architecture regressions and the final benchmark. |
+| DESIGN | — | Agree the driver contract with the owner before implementation. Verify native driver load, device ownership, I/O, cancellation and unload with Linux retaining the GPU. |
 
 ## 5 Done so far
 
