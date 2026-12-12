@@ -47,4 +47,31 @@ with TemporaryDirectory() as tmp:
     assert (root / "oxide/results.tsv").read_text() == first
     assert not run.results_complete(root / "oxide")
 
+    # Acceptance runs the VM and host sequentially. Stale host results
+    # cannot supply a comparison after a failed guest boot.
+    run.ACCEPTANCE = True
+    run.REPORT = root / "report.md"
+    run.UNITS = ""
+    (root / "baseline").mkdir()
+    stale = root / "baseline/results.tsv"
+    events = []
+
+    def guest(units):
+        assert not stale.exists()
+        events.append("guest")
+        return finished
+
+    for finished in (False, True):
+        stale.write_text(first)
+        events.clear()
+        with patch.object(run, "ENV", {}), patch.object(run, "build_wine"), patch.object(run, "xtask"), \
+             patch.object(run, "oxide", guest), patch.object(run, "baseline", lambda units: events.append("host")):
+            try:
+                run.main()
+            except SystemExit as error:
+                assert error.code == 1  # No complete rows or active desktop.
+            else:
+                raise AssertionError("accepted incomplete run")
+        assert events == (["guest", "host"] if finished else ["guest"])
+
 print("acceptance inventory, coverage and fault recovery: ok")

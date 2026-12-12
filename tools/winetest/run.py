@@ -206,6 +206,9 @@ def baseline(units_tsv):
             # Hundreds of independent Wine prefixes otherwise exhaust the disk.
             subprocess.run([str(BUILD / "server/wineserver"), "-w"], env=env, check=True, timeout=300)
             shutil.rmtree(prefix)
+        # Preserve completed modules if the host interrupts a long run.
+        if ACCEPTANCE:
+            (out / f"results-{m}.tsv").write_text("".join(res))
         log(f"baseline {m}: {len(res)} units")
         return m, "".join(res)
 
@@ -466,11 +469,22 @@ def main():
         units_tsv.write_text("".join(r + "\n" for r in rows))
     if PROBES:
         units_tsv.write_text(units_tsv.read_text() + build_probes())
-    with cf.ThreadPoolExecutor(2) as pool:
-        b = pool.submit(baseline, units_tsv)
-        o = pool.submit(oxide, units_tsv)
-        finished = o.result()
-        b.result()
+    if ACCEPTANCE:
+        # A full graphics baseline can compete with the VM for host memory.
+        # Finish the VM first so a baseline failure leaves the guest data intact.
+        # The report and deadlines must never use a previous run's results.
+        (OUT / "baseline/results.tsv").unlink(missing_ok=True)
+        finished = oxide(units_tsv)
+        if finished:
+            baseline(units_tsv)
+        else:
+            log("interrupted guest, skipping the host comparison")
+    else:
+        with cf.ThreadPoolExecutor(2) as pool:
+            b = pool.submit(baseline, units_tsv)
+            o = pool.submit(oxide, units_tsv)
+            finished = o.result()
+            b.result()
     complete = finished and all(results_complete(OUT / side) for side in ("oxide", "baseline"))
     ver = (SRC / "VERSION").read_text().strip() if (SRC / "VERSION").is_file() else "Wine"
     status = (f"{'MEASURED' if complete else 'PARTIAL'} {time.strftime('%Y-%m-%d')}. Suite: Wine conformance tests ({ver}), x86_64 PE, per-unit timeout {UNIT_TIMEOUT}s, "
