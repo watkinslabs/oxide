@@ -81,6 +81,17 @@ fn inventory_all_stubs() {
     // Floors from the shipped x64 catalog. Reject a truncated decode or a
     // reduction in coverage even when the import closure never calls it.
     assert!(nt.len() >= 264 && published >= 204);
+    // KI-0731. A newly served ordinal cannot compensate for losing one
+    // that the runtime itself used during the loader handover.
+    for required in [
+        "NtAlertMultipleThreadByThreadId", "NtAlertThreadByThreadId", "NtAreMappedFilesTheSame",
+        "NtContinueEx", "NtCreateDebugObject", "NtDebugActiveProcess", "NtDebugContinue",
+        "NtGetCurrentProcessorNumber", "NtGetNextThread", "NtInitializeNlsFiles",
+        "NtReleaseKeyedEvent", "NtRemoveProcessDebug", "NtWaitForAlertByThreadId",
+        "NtWaitForDebugEvent", "NtWaitForKeyedEvent",
+    ] {
+        assert!(nt.values().any(|(name, served)| *served && name.as_str() == required), "{required}");
+    }
     assert!(gui.len() >= 1540 && admitted >= 434);
 }
 
