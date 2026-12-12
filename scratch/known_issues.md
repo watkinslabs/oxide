@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1094** — 1074 `OPEN`, 20 `IN-PROGRESS`.
+**Live issue count: 1093** — 1074 `OPEN`, 19 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1536,5 +1536,4 @@ representation, including every subauthority.
 | KI-2370 | OPEN | MISSING | high | Full x64 PE catalog has 58 unpublished ntdll services and 1106 unadmitted win32u ordinals. Reconcile older partial inventories including KI-0738 and KI-0741 before assigning families. | B4134 windows_call_surface inventory_all_stubs against workstation windows-release 0e135f4e. See target/windows-service-inventory.tsv. Admission alone does not prove routing or behavior. B4135 maps NtAlertThread and NtAlertResumeThread, leaving 58 of 264 unpublished. | kernel |
 | KI-2371 | OPEN | DEFECT | high | SDL abandons D3D11 during DOOM Retro startup and creates a D3D9 swap chain | B4137 on bcdcd5c9a9, two app grid launches. DXVK 2.7.1 logs D3D_FEATURE_LEVEL_11_1, DxgiSwapChain::SetRotation not implemented, then D3D9DeviceEx::ResetSwapChain. SDL 2.32.10 SDL_render_d3d11.c fails renderer initialization on this result. Check identity rotation support on Venus and prove D3D11 presentation without a D3D9 reset. | windows |
 | KI-2372 | OPEN | MISSING | high | Raw Input exposes no HID gamepad device or reports to SDL in DOOM Retro | B4137 bcdcd5c9a9. Guest event6 delivered 288 bytes and vkQuake took the pad. Two DOOM Retro app grid launches missed it. With SDL_JOYSTICK_RAWINPUT=0 for diagnosis only, Start, A, right stick and trigger worked (50 to 49). SDL_xinputjoystick.c yields to active Raw Input. ipc win32_window rawinput devices lists only keyboard and mouse. Connect the live HID device, preparsed data and reports then repeat with the stock launcher. | windows |
-| KI-2373 | IN-PROGRESS B4138-windows-profile-game-config | DEFECT | med | [CLAIMED B4138-windows-profile-game-config 2026-12-12] DOOM Retro cannot save its supplied oxide.cfg in Program Files | B4137 doom2-console.png after GNOME launch. The installation supplies a root-owned 0644 oxide.cfg and passes it as -config. Verify per-account saves and settings persistence without granting write access to shared program files. | windows |
 | KI-2374 | OPEN | MISSING | med | Freedoom sound effects play but MIDI has no synthesizer port | B4137 doom2-console.png and diagnostic launch output in uart.log. MIDI mapper reported no software synthesizer port and ALSA could not open /dev/snd/seq. Check music separately from the WASAPI effects stream. | windows |
