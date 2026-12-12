@@ -81,30 +81,8 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 const STATUS_SUCCESS: u64 = 0;
 
-const WINE_CREATE_WINDOW_EX: u64 = 0x136b;
-const WINE_GET_MESSAGE: u64 = 0x141b;
-const WINE_DESTROY_WINDOW: u64 = 0x1384;
-const WINE_PEEK_MESSAGE: u64 = 0x14ca;
-const WINE_POST_MESSAGE: u64 = 0x14d0;
-const WINE_SHOW_WINDOW: u64 = 0x15bd;
-const WINE_BEGIN_PAINT: u64 = 0x1327;
-const WINE_END_PAINT: u64 = 0x13bc;
-const WINE_GET_DC: u64 = 0x13eb;
-const WINE_GET_DC_EX: u64 = 0x13ec;
-const WINE_RELEASE_DC: u64 = 0x1509;
-const WINE_SET_WINDOW_POS: u64 = 0x15a7;
-const WINE_MOVE_WINDOW: u64 = 0x14ba;
 #[cfg(test)]
 use gdi_raw::{GET_TEXT_METRICS_W as WINE_GET_TEXT_METRICS, GET_TEXT_EXTENT_EX_W as WINE_GET_TEXT_EXTENT_EX};
-const WINE_REGISTER_CLASS_EX: u64 = 0x14eb;
-const WINE_DISPATCH_MESSAGE: u64 = 0x138b;
-const WINE_MESSAGE_CALL: u64 = 0x14b5;
-const WINE_GET_CLASS_NAME: u64 = 0x13d9;
-const WINE_GET_CLASS_INFO_EX: u64 = 0x13d8;
-const WINE_UNREGISTER_CLASS: u64 = 0x15df;
-const WINE_REGISTER_WINDOW_MESSAGE: u64 = 0x1507;
-const WINE_CLOSE_CLIPBOARD: u64 = 0x1351;
-const WINE_OPEN_CLIPBOARD: u64 = 0x14c2;
 // Wine's NtUserCallWindowProc selector, passed as the NtUserMessageCall type.
 const WINE_CALL_WINDOW_PROC: u64 = 0x02ab;
 // Wine's builtin DefWindowProc selector, passed through the same syscall.
@@ -114,32 +92,6 @@ const WINE_DESKTOP_WINDOW_PROC: u64 = 0x029d;
 // The builtin popup-menu class procedure, reached the same way.
 const WINE_POPUP_MENU_WND_PROC: u64 = 0x029c;
 
-// Wine's generated win32u syscall table assigns this ordinal to the raw
-// four-argument client-table publication entry.
-const WINE_NTUSER_INITIALIZE_CLIENT_PFN_ARRAYS: u64 = 0x147a;
-const WINE_NTUSER_GET_SYSTEM_DPI_FOR_PROCESS: u64 = 0x144b;
-const WINE_GET_WINDOW_PLACEMENT: u64 = 0x1463;
-const WINE_SET_WINDOW_PLACEMENT: u64 = 0x15a6;
-const WINE_GET_ASYNC_KEY_STATE: u64 = 0x13d0;
-const WINE_GET_KEY_STATE: u64 = 0x1410;
-const WINE_GET_KEYBOARD_STATE: u64 = 0x1414;
-const WINE_SET_KEYBOARD_STATE: u64 = 0x1565;
-const WINE_CHECK_MENU_ITEM: u64 = 0x1347;
-const WINE_CREATE_MENU: u64 = 0x1366;
-const WINE_CREATE_POPUP_MENU: u64 = 0x1368;
-const WINE_DELETE_MENU: u64 = 0x1378;
-const WINE_REMOVE_MENU: u64 = 0x151d;
-const WINE_GET_MENU_BAR_INFO: u64 = 0x1418;
-const WINE_GET_MENU_ITEM_RECT: u64 = 0x141a;
-const WINE_DRAW_MENU_BAR: u64 = 0x139b;
-const WINE_DRAW_MENU_BAR_TEMP: u64 = 0x139c;
-const WINE_SET_ACTIVE_WINDOW: u64 = 0x1532;
-const WINE_SET_FOCUS: u64 = 0x1557;
-const WINE_TRANSLATE_MESSAGE: u64 = 0x15d8;
-const WINE_DESTROY_MENU: u64 = 0x1382;
-const WINE_ENABLE_MENU_ITEM: u64 = 0x13a7;
-const WINE_SET_MENU: u64 = 0x1569;
-const WINE_THUNKED_MENU_ITEM_INFO: u64 = 0x15d0;
 const WM_TIMER: u32 = 0x0113;
 fn message_field(base: u64, offset: u64) -> Option<u64> { base.checked_add(offset) }
 
@@ -155,29 +107,6 @@ pub(super) fn initialize_window_proc_params(pointer: u64, hwnd: u64, message: u6
     let Some(header) = crate::nt_window::winproc::call_window_proc_header(func, hwnd, message as u32, wparam, lparam, ansi != 0)
         else { return 0; };
     u64::from(uaccess::copy_to_user(pointer, &header).is_ok())
-}
-
-/// Keep the raw ordinal admission decision independent of the kernel entry
-/// body so hosted tests exercise the same claim boundary.
-/// # C: O(1)
-fn raw_ordinal_claimed(ordinal: u64) -> bool {
-    matches!(ordinal,
-        WINE_CREATE_WINDOW_EX | WINE_REGISTER_CLASS_EX | WINE_DISPATCH_MESSAGE | WINE_MESSAGE_CALL |
-        WINE_GET_MESSAGE | WINE_DESTROY_WINDOW | WINE_PEEK_MESSAGE |
-        WINE_POST_MESSAGE | WINE_SHOW_WINDOW | WINE_BEGIN_PAINT | WINE_END_PAINT |
-        WINE_GET_DC | WINE_GET_DC_EX | WINE_RELEASE_DC |
-        WINE_SET_WINDOW_POS | WINE_MOVE_WINDOW | WINE_SET_WINDOW_PLACEMENT | WINE_GET_ASYNC_KEY_STATE | WINE_GET_KEY_STATE |
-        WINE_GET_KEYBOARD_STATE | WINE_SET_KEYBOARD_STATE |
-        WINE_GET_CLASS_INFO_EX | WINE_GET_CLASS_NAME |
-        WINE_REGISTER_WINDOW_MESSAGE |
-        WINE_CLOSE_CLIPBOARD | WINE_OPEN_CLIPBOARD |
-        WINE_NTUSER_INITIALIZE_CLIENT_PFN_ARRAYS |
-        WINE_NTUSER_GET_SYSTEM_DPI_FOR_PROCESS | WINE_GET_WINDOW_PLACEMENT |
-        WINE_CHECK_MENU_ITEM | WINE_CREATE_MENU | WINE_CREATE_POPUP_MENU | WINE_DELETE_MENU |
-        WINE_REMOVE_MENU | WINE_GET_MENU_BAR_INFO | WINE_GET_MENU_ITEM_RECT | WINE_DRAW_MENU_BAR |
-        WINE_DRAW_MENU_BAR_TEMP | WINE_SET_ACTIVE_WINDOW | WINE_SET_FOCUS | WINE_TRANSLATE_MESSAGE |
-        WINE_DESTROY_MENU | WINE_ENABLE_MENU_ITEM | WINE_SET_MENU | WINE_THUNKED_MENU_ITEM_INFO |
-        WINE_UNREGISTER_CLASS)
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -376,12 +305,12 @@ pub(crate) fn translate_message(hwnd: u64, message: u32, wparam: u64, lparam: i6
 
 #[cfg(target_os = "oxide-kernel")]
 fn keyboard_query(ordinal: u64, value: u64) -> Option<u64> {
-    Some(match ordinal {
-        WINE_GET_ASYNC_KEY_STATE => crate::nt_window::get_async_key_state_current(value),
-        WINE_GET_KEY_STATE => crate::nt_window::get_key_state_current(value),
-        WINE_GET_KEYBOARD_STATE => crate::nt_window::get_keyboard_state_current(value),
-        WINE_SET_KEYBOARD_STATE => crate::nt_window::set_keyboard_state_current(value),
-        _ => return None,
+    use chain::tail::Keyboard;
+    Some(match Keyboard::decode(ordinal)? {
+        Keyboard::GetAsyncKeyState => crate::nt_window::get_async_key_state_current(value),
+        Keyboard::GetKeyState => crate::nt_window::get_key_state_current(value),
+        Keyboard::GetKeyboardState => crate::nt_window::get_keyboard_state_current(value),
+        Keyboard::SetKeyboardState => crate::nt_window::set_keyboard_state_current(value),
     })
 }
 
@@ -398,25 +327,15 @@ mod tests {
 
     #[test]
     fn wine_user32_ordinals_match_the_generated_table() {
-        assert_eq![(WINE_CREATE_WINDOW_EX, 0x136b), (WINE_DESTROY_WINDOW, 0x1384), (WINE_GET_MESSAGE, 0x141b), (WINE_PEEK_MESSAGE, 0x14ca), (WINE_POST_MESSAGE, 0x14d0), (WINE_SHOW_WINDOW, 0x15bd), (WINE_BEGIN_PAINT, 0x1327), (WINE_END_PAINT, 0x13bc), (WINE_GET_DC, 0x13eb), (WINE_GET_DC_EX, 0x13ec), (WINE_RELEASE_DC, 0x1509), (WINE_SET_WINDOW_POS, 0x15a7), (WINE_GET_TEXT_METRICS, 0x1229), (WINE_GET_TEXT_EXTENT_EX, 0x1227), (WINE_REGISTER_CLASS_EX, 0x14eb), (WINE_DISPATCH_MESSAGE, 0x138b), (WINE_MESSAGE_CALL, 0x14b5), (WINE_GET_CLASS_NAME, 0x13d9), (WINE_GET_CLASS_INFO_EX, 0x13d8), (WINE_UNREGISTER_CLASS, 0x15df), (WINE_REGISTER_WINDOW_MESSAGE, 0x1507), (WINE_CLOSE_CLIPBOARD, 0x1351), (WINE_OPEN_CLIPBOARD, 0x14c2), (WINE_NTUSER_INITIALIZE_CLIENT_PFN_ARRAYS, 0x147a), (WINE_NTUSER_GET_SYSTEM_DPI_FOR_PROCESS, 0x144b), (WINE_GET_WINDOW_PLACEMENT, 0x1463), (no_param::ORDINAL, 0x133c), (one_param::ORDINAL, 0x133d), (two_param::ORDINAL, 0x133e), (WINE_CREATE_MENU, 0x1366), (WINE_CREATE_POPUP_MENU, 0x1368), (WINE_DELETE_MENU, 0x1378), (WINE_REMOVE_MENU, 0x151d), (WINE_DRAW_MENU_BAR, 0x139b), (WINE_DRAW_MENU_BAR_TEMP, 0x139c), (WINE_SET_ACTIVE_WINDOW, 0x1532), (WINE_SET_FOCUS, 0x1557), (WINE_TRANSLATE_MESSAGE, 0x15d8), (WINE_THUNKED_MENU_ITEM_INFO, 0x15d0)] .iter().for_each(|(actual, expected)| assert_eq!(*actual, *expected));
+        assert_eq!(crate::nt_dc_raw::GET_DC, 0x13eb);
+        assert_eq!(crate::nt_dc_raw::GET_DC_EX, 0x13ec);
+        assert_eq!(crate::nt_dc_raw::RELEASE_DC, 0x1509);
+        assert_eq!(WINE_GET_TEXT_METRICS, 0x1229);
+        assert_eq!(WINE_GET_TEXT_EXTENT_EX, 0x1227);
         assert_eq!(WINE_DEF_WINDOW_PROC, 0x029e);
         assert_eq!(WINE_DESKTOP_WINDOW_PROC, 0x029d);
         assert_eq!(WINE_POPUP_MENU_WND_PROC, 0x029c);
         assert_eq!(WINE_CALL_WINDOW_PROC, 0x02ab);
-    }
-
-    #[test]
-    fn raw_ordinal_admission_has_positive_and_negative_controls() {
-        assert!(raw_ordinal_claimed(WINE_GET_MESSAGE));
-        assert!(raw_ordinal_claimed(WINE_BEGIN_PAINT));
-        assert!(raw_ordinal_claimed(WINE_REGISTER_WINDOW_MESSAGE));
-        assert!(raw_ordinal_claimed(WINE_OPEN_CLIPBOARD));
-        assert!(raw_ordinal_claimed(WINE_CLOSE_CLIPBOARD));
-        assert!(raw_ordinal_claimed(WINE_GET_CLASS_INFO_EX));
-        assert!(raw_ordinal_claimed(WINE_GET_CLASS_NAME));
-        assert!(raw_ordinal_claimed(WINE_UNREGISTER_CLASS));
-        assert!(!raw_ordinal_claimed(0x131b));
-        assert!(!raw_ordinal_claimed(u64::MAX));
     }
 
     #[test]

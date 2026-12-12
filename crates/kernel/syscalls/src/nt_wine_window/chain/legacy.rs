@@ -6,16 +6,16 @@ use super::Args;
 
 /// # C: O(1) dispatch plus the selected ordinal's own cost
 pub(super) fn route(ordinal: u64, a: &Args) -> Option<u64> {
-    if !raw_ordinal_claimed(ordinal) { return None; }
+    use super::super::tail::Legacy;
     let native = |service: NtService, args: SyscallArgs| crate::nt_window::dispatch(NtCall { service, args }).unwrap_or(STATUS_INVALID_PARAMETER);
     let gdi = |service: NtService, args: SyscallArgs| crate::nt_gdi::dispatch(NtCall { service, args }).unwrap_or(STATUS_INVALID_PARAMETER);
     let registers = SyscallArgs { a0: a[0], a1: a[1], a2: a[2], a3: a[3], a4: a[4], a5: a[5] };
-    Some(match ordinal {
-        WINE_DISPATCH_MESSAGE => raw_callback::dispatch_message(a[0]),
-        WINE_TRANSLATE_MESSAGE => translate_raw_message(a[0]),
-        WINE_MESSAGE_CALL => raw_callback::message_call(a),
-        WINE_GET_CLASS_NAME => get_class_name(a),
-        WINE_GET_CLASS_INFO_EX => {
+    Some(match Legacy::decode(ordinal)? {
+        Legacy::DispatchMessage => raw_callback::dispatch_message(a[0]),
+        Legacy::TranslateMessage => translate_raw_message(a[0]),
+        Legacy::MessageCall => raw_callback::message_call(a),
+        Legacy::GetClassName => get_class_name(a),
+        Legacy::GetClassInfoEx => {
             let result = get_class_info_ex(a);
             #[cfg(feature = "debug-wintrace")] {
                 klog::write_raw(b"[WINDOWS-PE-WINE-CLASS-INFO] result=");
@@ -28,9 +28,9 @@ pub(super) fn route(ordinal: u64, a: &Args) -> Option<u64> {
             }
             result
         }
-        WINE_REGISTER_CLASS_EX => raw_class::register_class(registers),
-        WINE_CREATE_WINDOW_EX => raw_class::create_window_descriptor(a),
-        WINE_UNREGISTER_CLASS => {
+        Legacy::RegisterClassExWOW => raw_class::register_class(registers),
+        Legacy::CreateWindowEx => raw_class::create_window_descriptor(a),
+        Legacy::UnregisterClass => {
             let Some(name) = read_unicode_string(a[0]) else { return Some(0); };
             // The call hands back the client's own menu-name handle so the
             // caller can free it, and only once the class is gone: a refused
@@ -46,45 +46,44 @@ pub(super) fn route(ordinal: u64, a: &Args) -> Option<u64> {
             if a[2] != 0 && uaccess::put_user_u64(a[2], handed).is_err() { return Some(0); }
             win_bool(STATUS_SUCCESS)
         }
-        WINE_REGISTER_WINDOW_MESSAGE => {
+        Legacy::RegisterWindowMessage => {
             let Some(name) = read_unicode_string(a[0]) else { return Some(0); };
             crate::nt_window::register_window_message_for_current(&name).map(u64::from).unwrap_or(0)
         }
-        WINE_OPEN_CLIPBOARD => crate::nt_window::open_clipboard_for_current(a[0]) as u64,
-        WINE_CLOSE_CLIPBOARD => crate::nt_window::close_clipboard_for_current() as u64,
-        WINE_POST_MESSAGE => win_bool(native(NtService::PostMessage, SyscallArgs { a0: a[0], a1: a[1], a2: a[2], a3: a[3], a4: 0, a5: 0 })),
-        WINE_DESTROY_WINDOW => win_bool(native(NtService::DestroyWindow, SyscallArgs { a0: a[0], a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 })),
-        WINE_PEEK_MESSAGE => crate::nt_window::retrieve_raw(NtCall { service: NtService::PeekMessage, args: registers }),
-        WINE_GET_MESSAGE => crate::nt_window::retrieve_raw(NtCall { service: NtService::GetMessage, args: registers }),
-        WINE_SHOW_WINDOW => crate::nt_window::show_window::show_for_current(a[0], a[1] as u32),
-        WINE_SET_WINDOW_PLACEMENT => placement::set(a[0], a[1]),
-        WINE_GET_WINDOW_PLACEMENT => placement::get(a[0], a[1]),
-        WINE_SET_WINDOW_POS => position::set(&[a[0], a[1], a[2], a[3], a[4], a[5], a[6]]),
-        WINE_MOVE_WINDOW => position::set(&position::move_window_args(&[a[0], a[1], a[2], a[3], a[4], a[5]])),
-        WINE_BEGIN_PAINT => begin_paint(a, native, gdi),
-        WINE_END_PAINT => end_paint(a, native, gdi),
-        WINE_SET_ACTIVE_WINDOW => crate::nt_window::activation::set_active_window_for_current(a[0]),
-        WINE_SET_FOCUS => native(NtService::SetFocusWindow, SyscallArgs { a0: a[0], a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }),
-        WINE_CREATE_MENU => crate::nt_window::create_menu_for_current(false),
-        WINE_CREATE_POPUP_MENU => crate::nt_window::create_menu_for_current(true),
-        WINE_DRAW_MENU_BAR => crate::nt_window::draw_menu_bar_for_current(a[0]),
-        WINE_DRAW_MENU_BAR_TEMP => draw_menu_bar_temp(a),
-        WINE_DELETE_MENU => win_bool(crate::nt_window::delete_menu_item_for_current(a[0], a[1], a[2])),
-        WINE_REMOVE_MENU => win_bool(crate::nt_window::remove_menu_item_for_current(a[0], a[1], a[2])),
-        WINE_DESTROY_MENU => win_bool(crate::nt_window::destroy_menu_for_current(a[0])),
-        WINE_CHECK_MENU_ITEM => crate::nt_window::check_menu_item_for_current(a[0], a[1], a[2]),
-        WINE_ENABLE_MENU_ITEM => crate::nt_window::enable_menu_item_for_current(a[0], a[1], a[2]),
-        WINE_SET_MENU => win_bool(crate::nt_window::set_window_menu_for_current(a[0], (a[1] != 0).then_some(a[1] as u32)).map(|_| STATUS_SUCCESS).unwrap_or(STATUS_INVALID_PARAMETER)),
-        WINE_THUNKED_MENU_ITEM_INFO => crate::nt_window::thunked_menu_item_info(a[0], a[1], a[2], a[3], a[4]),
-        WINE_GET_MENU_ITEM_RECT => menu_item_rect(a),
-        WINE_GET_MENU_BAR_INFO => menu_bar_info(a),
-        WINE_NTUSER_GET_SYSTEM_DPI_FOR_PROCESS => {
+        Legacy::OpenClipboard => crate::nt_window::open_clipboard_for_current(a[0]) as u64,
+        Legacy::CloseClipboard => crate::nt_window::close_clipboard_for_current() as u64,
+        Legacy::PostMessage => win_bool(native(NtService::PostMessage, SyscallArgs { a0: a[0], a1: a[1], a2: a[2], a3: a[3], a4: 0, a5: 0 })),
+        Legacy::DestroyWindow => win_bool(native(NtService::DestroyWindow, SyscallArgs { a0: a[0], a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 })),
+        Legacy::PeekMessage => crate::nt_window::retrieve_raw(NtCall { service: NtService::PeekMessage, args: registers }),
+        Legacy::GetMessage => crate::nt_window::retrieve_raw(NtCall { service: NtService::GetMessage, args: registers }),
+        Legacy::ShowWindow => crate::nt_window::show_window::show_for_current(a[0], a[1] as u32),
+        Legacy::SetWindowPlacement => placement::set(a[0], a[1]),
+        Legacy::GetWindowPlacement => placement::get(a[0], a[1]),
+        Legacy::SetWindowPos => position::set(&[a[0], a[1], a[2], a[3], a[4], a[5], a[6]]),
+        Legacy::MoveWindow => position::set(&position::move_window_args(&[a[0], a[1], a[2], a[3], a[4], a[5]])),
+        Legacy::BeginPaint => begin_paint(a, native, gdi),
+        Legacy::EndPaint => end_paint(a, native, gdi),
+        Legacy::SetActiveWindow => crate::nt_window::activation::set_active_window_for_current(a[0]),
+        Legacy::SetFocus => native(NtService::SetFocusWindow, SyscallArgs { a0: a[0], a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }),
+        Legacy::CreateMenu => crate::nt_window::create_menu_for_current(false),
+        Legacy::CreatePopupMenu => crate::nt_window::create_menu_for_current(true),
+        Legacy::DrawMenuBar => crate::nt_window::draw_menu_bar_for_current(a[0]),
+        Legacy::DrawMenuBarTemp => draw_menu_bar_temp(a),
+        Legacy::DeleteMenu => win_bool(crate::nt_window::delete_menu_item_for_current(a[0], a[1], a[2])),
+        Legacy::RemoveMenu => win_bool(crate::nt_window::remove_menu_item_for_current(a[0], a[1], a[2])),
+        Legacy::DestroyMenu => win_bool(crate::nt_window::destroy_menu_for_current(a[0])),
+        Legacy::CheckMenuItem => crate::nt_window::check_menu_item_for_current(a[0], a[1], a[2]),
+        Legacy::EnableMenuItem => crate::nt_window::enable_menu_item_for_current(a[0], a[1], a[2]),
+        Legacy::SetMenu => win_bool(crate::nt_window::set_window_menu_for_current(a[0], (a[1] != 0).then_some(a[1] as u32)).map(|_| STATUS_SUCCESS).unwrap_or(STATUS_INVALID_PARAMETER)),
+        Legacy::ThunkedMenuItemInfo => crate::nt_window::thunked_menu_item_info(a[0], a[1], a[2], a[3], a[4]),
+        Legacy::GetMenuItemRect => menu_item_rect(a),
+        Legacy::GetMenuBarInfo => menu_bar_info(a),
+        Legacy::GetSystemDpiForProcess => {
             let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
             if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
             drm::primary_system_dpi() as u64
         }
-        WINE_NTUSER_INITIALIZE_CLIENT_PFN_ARRAYS => return Some(initialize_client_pfn_arrays(a)),
-        _ => return None,
+        Legacy::InitializeClientPfnArrays => return Some(initialize_client_pfn_arrays(a)),
     })
 }
 

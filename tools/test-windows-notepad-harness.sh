@@ -164,8 +164,8 @@ require_text "entry state" "$handover_tests" "assert_eq!(handover.entry.rcx, han
 # W4/W5: require the user32 class-to-window path and its deterministic
 # malformed/unknown-class coverage; a symbol-only check is not sufficient.
 require_text "user32 class registration" "$wine_window_source" "if ordinal == WINE_REGISTER_CLASS_EX { return Some(raw_class::register_class(args)); }"
-require_text "user32 registered-message ordinal" "$wine_window_owner" "const WINE_REGISTER_WINDOW_MESSAGE: u64 = 0x1507;"
-require_text "user32 registered-message admission" "$wine_window_owner" "WINE_REGISTER_WINDOW_MESSAGE |"
+require_text "user32 registered-message ordinal" "$root/crates/kernel/syscalls/src/nt_wine_window/chain/tail.rs" "RegisterWindowMessage = 0x1507,"
+require_text "user32 registered-message admission" "$root/crates/kernel/syscalls/src/nt_wine_window/chain/legacy.rs" "Legacy::RegisterWindowMessage =>"
 require_text "user32 creation dispatch" "$wine_window_source" "if ordinal == WINE_CREATE_WINDOW_EX { return Some(raw_class::create_window(args)); }"
 require_text "user32 class implementation" "$raw_class_source" "pub(super) fn register_class(args: SyscallArgs)"
 require_text "user32 window implementation" "$raw_class_source" "pub(super) fn create_window(args: SyscallArgs)"

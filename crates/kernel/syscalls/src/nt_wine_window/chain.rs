@@ -7,6 +7,9 @@
 //! hand-maintained chains this replaces disagreed on twelve families, and
 //! every ordinal those families owned was refused on the real path.
 
+#[path = "chain/tail.rs"]
+pub(crate) mod tail;
+
 /// One family router in the chain. Order is `ORDER`; the binding from family
 /// to router is the kernel module's exhaustive match, so a family cannot be
 /// bound in one entry and not the other.
@@ -49,9 +52,7 @@ pub(crate) const ALL: &[Family] = &[
     Family::KeyboardQuery, Family::Legacy,
 ];
 
-/// Walk order. The first family that claims an ordinal answers it; `Legacy`
-/// is last because its admission set overlaps the keyboard-state queries the
-/// `KeyboardQuery` family owns.
+/// Walk order. Keyboard and legacy calls have disjoint typed decoders.
 pub(crate) const ORDER: &[Family] = &[
     Family::CaretRaw, Family::HwndCall, Family::MsgFilter, Family::NoParam, Family::OneParam,
     Family::TwoParam, Family::DpiContext,
