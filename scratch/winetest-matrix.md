@@ -1,5 +1,26 @@
 # Wine conformance matrix
 
+## B4141 indexed bitmap and palette retest, 2026-12-12
+
+Two focused x64 GNOME boots used 4 vCPUs, 6 GiB guest memory and one
+desktop worker. Both powered off via ACPI. See
+`../lane-scratch/B4141/{result.md,result2.md}` and the corresponding
+`vm` and `vm2` directories. Reproduce the second run with
+`make winetest-x86 WINETEST_MODULES=windowscodecs,gdi32 WINETEST_UNITS=windowscodecs:bitmap,gdi32:palette WINETEST_PROBES=icon_error WINETEST_PARALLEL=1 WINETEST_REPORT=/tmp/oxide-bitmap.md`.
+
+| Unit | B4140 failures | First boot | Second boot | Stock failures |
+|---|---:|---:|---:|---:|
+| windowscodecs:bitmap (659 checks) | 10 | 1 | 1 | 0 |
+| gdi32:palette (1618 checks) | 5 | 5 | 0 | 0 |
+| probe:icon_error (2 checks) | unmeasured | unmeasured | 0 | 0 |
+
+KI-2180 and KI-2378 are fixed. The remaining failure is KI-2174.
+Both GetIconInfo and NtUserGetIconInfo directly return FALSE and error 1402
+for a null icon. In the imaging test CreateBitmapFromHICON still returns
+success. Compare the TEB self pointer and inline last-error read in the
+same process after icon creation. Keep the 262-unit baseline below until
+a fresh comparison runs.
+
 ## B4140 Wine 11.16 x64, 2026-12-12
 
 **Acceptance failed.** The B4139 guest ran all 233 default units plus 29
