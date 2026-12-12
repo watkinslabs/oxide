@@ -47,6 +47,58 @@ fn user_apc_can_claim_only_the_current_alertable_sleep() {
     }
 }
 
+#[test]
+fn handle_alerts_coalesce_and_preserve_callback_and_resume_order() {
+    use crate::nt_object::{Select, SelectOp, SelectOutcome};
+    let task = Arc::new(Task::new(42, "alert", SchedClass::Normal { weight: 1024 }));
+    let target = ApcThread::new(task.clone());
+    // The target already runs. An off-rq newborn would require boot runqueues.
+    task.on_cpu.store(true, Ordering::Release);
+    let list = Arc::new(crate::live::WaitList::new());
+    let queue = &task.nt_apc_queue;
+    let wait = |alertable: bool| {
+        let mut select = Select::new(alloc::vec::Vec::new(), SelectOp::Any, u64::from(task.tid));
+        // SAFETY: expired deadline, no object locks held, no scheduler park.
+        unsafe { select.wait(&list, 1, || 2, alertable.then_some(queue)) }
+    };
+    target.alert();
+    target.alert();
+    assert_eq!(task.nt_suspend(), Ok(0));
+    assert_eq!(task.nt_suspend(), Ok(1));
+    assert_eq!(target.alert_resume(), 2);
+    assert!(task.nt_suspend_requested());
+    assert_eq!(target.alert_resume(), 1);
+    assert!(!task.nt_suspend_requested());
+    assert_eq!(target.alert_resume(), 0);
+    let apc = Apc { routine: 1, argument1: 0, argument2: 0, argument3: 0, flags: 0 };
+    assert!(target.queue(apc));
+    let table = crate::nt_object::NtHandleTable::new();
+    let mut ready = Select::new(alloc::vec![table.new_event(false, true)], SelectOp::Any, u64::from(task.tid));
+    // SAFETY: the signaled object satisfies this wait before any park.
+    assert!(matches!(unsafe { ready.wait(&list, 1, || 2, Some(queue)) }, SelectOutcome::Satisfied(_)));
+    assert_eq!(wait(false), SelectOutcome::TimedOut);
+    assert_eq!(wait(true), SelectOutcome::Alerted);
+    assert_eq!(wait(true), SelectOutcome::UserApc);
+    assert_eq!(queue.pop(), Some(apc));
+    assert!(!queue.take_user_alert());
+    assert_eq!(wait(true), SelectOutcome::Alerted);
+    assert_eq!(wait(true), SelectOutcome::TimedOut);
+}
+
+#[test]
+fn test_alert_is_independent_of_address_waits_and_ordinary_sleep() {
+    let task = Arc::new(Task::new(42, "alert", SchedClass::Normal { weight: 1024 }));
+    task.set_sleep_state(crate::WaitState::Uninterruptible);
+    ApcThread::new(task.clone()).alert();
+    assert_eq!(task.state(), crate::TaskState::Sleeping);
+    assert!(!task.nt_alert.is_alerted());
+    assert!(task.nt_apc_queue.take_user_alert());
+    task.nt_alert.alert();
+    assert!(task.nt_alert.consume());
+    assert!(!task.nt_apc_queue.take_user_alert());
+    assert!(!task.nt_apc_queue.wait_pending(0));
+}
+
 /// The issuer's tid is reused by an unrelated thread before the operation
 /// completes: the APC must stay with the issuer, not reach the newcomer.
 #[test]

@@ -43,7 +43,7 @@ mod task {#[derive(PartialEq,Eq)]pub(crate) enum WaitOutcome{Ready,TimedOut}}
 mod nt_object {
     #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub(crate) enum SelectOp{Any,All}
     #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub(crate) struct Satisfied{pub(crate) index:usize,pub(crate) abandoned:bool}
-    #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub(crate) enum SelectOutcome{Satisfied(Satisfied),UserApc,TimedOut,Interrupted}
+    #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub(crate) enum SelectOutcome{Satisfied(Satisfied),Alerted,UserApc,TimedOut,Interrupted}
     pub(crate) trait WaitSlot{fn ready(&mut self,now:u64)->bool;fn deadline(&mut self)->Option<u64>;}
     pub(crate) struct Select{count:usize}
     impl Select{

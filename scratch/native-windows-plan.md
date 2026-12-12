@@ -61,13 +61,35 @@ a passing rerun for each fix. An untested path remains open.
 | DONE | B4134-nt-apc-alertable-wake | KI-2185 (f4ef714ac). All user APC producers respect alertable waits. Exercise ordinary lock sleeps, dispatcher waits and I/O completion. |
 | DONE | B4134-nt-apc-alertable-wake | KI-2370 baseline. Against workstation windows-release build 0e135f4e, 204/264 ntdll service numbers published and 434/1540 win32u ordinals admitted. Run `OXIDE_WINDOWS_SURFACE_GATE=1 cargo test -p syscalls --test windows_call_surface inventory_all_stubs` with staged PE modules to regenerate `target/windows-service-inventory.tsv`. |
 | DONE | B4134-nt-apc-alertable-wake | All 15 names from KI-0731 now have mappings, including the five debug services. KI-0738 and KI-0741 counted 107 and 97 missing numbers in older builds. KI-2370 measures 60 today. |
-| NEXT | — | KI-2370. Start with NtAlertThread and NtAlertResumeThread. Check raw routing for admitted win32u calls (KI-0607) and split the 1106 unadmitted calls by family. Map each missing, stubbed or forwarded operation to an owner and issue. Retire each bridge once all callers pass against the kernel owner. |
+| IMPLEMENTED | B4135-nt-thread-alerts | NtAlertThread and NtAlertResumeThread. 206/264 ntdll numbers published. Verify handle access, invalid count output, nested suspend depth and alert order in a native guest. |
+| NEXT | — | KI-2370. Check raw routing for admitted win32u calls (KI-0607), starting with the keyboard overlap. Prioritize missing operations exercised by Office and the desktop tests. Map each missing, stubbed or forwarded operation to an owner and issue. Retire each bridge once all callers pass against the kernel owner. |
 | TODO | — | Verify PE launch through all three doors alongside ELF. Check process and thread creation, exceptions, suspend, teardown, handles, tokens and section lifetime under contention. Obtain per-change approval for MM work. |
 | TODO | — | Exercise namespace, registry, files, pipes, completion ports and AFD through the same handles. Reconcile KI-1943 against current socket code. Test cancellation, timeout and close races. |
 | TODO | — | Reconcile second audit fixes including B3964 and B3965. Verify one Win32k owner for windows, queues, hooks, clipboard, classes, stations, input and GDI resources across processes. |
 | TODO | — | Reproduce Office sweep failures by unit. Start with COM and crashes. Separate guest memory pressure from assertion failures using logs and PID evidence. Rerun the full matrix and account for every remaining failure. |
 | TODO | — | Verify both games and D3D12 against section 1. Record input, audio, rendering and exit results on current main. Run dual-architecture regressions and the final benchmark. |
 | DESIGN | — | Agree the driver contract with the owner before implementation. Verify native driver load, device ownership, I/O, cancellation and unload with Linux retaining the GPU. |
+
+### Win32k inventory by export prefix
+
+B4135 measured the workstation PE catalog (build 0e135f4e). Count
+`NtGdiDdDDI` separately before grouping the remaining `NtGdi` names.
+These counts describe argument admission. Check the router and behavior
+separately before closing any issue.
+
+| Export prefix | Admitted | Missing |
+|---|---:|---:|
+| NtUser | 274 | 473 |
+| NtGdiDdDDI | 0 | 194 |
+| Other NtGdi | 160 | 189 |
+| NtDComposition | 0 | 59 |
+| NtDxgk | 0 | 36 |
+| NtMIT | 0 | 31 |
+| NtRIM | 0 | 25 |
+| NtFlip | 0 | 22 |
+| NtModerncore | 0 | 16 |
+| Remaining prefixes | 0 | 61 |
+| Total | 434 | 1106 |
 
 ## 5 Done so far
 

@@ -53,7 +53,7 @@ pub struct NtCompletionPort {
 
 /// Why a remover's wait ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum PortWait { Ready(NtCompletionPacket), Abandoned, TimedOut, Interrupted, UserApc }
+pub enum PortWait { Ready(NtCompletionPacket), Abandoned, TimedOut, Interrupted, Alerted, UserApc }
 
 impl NtCompletionPort {
     pub fn new(concurrency: u32) -> Self {
@@ -153,12 +153,14 @@ impl NtCompletionPort {
         // SAFETY: forwarded contract; the predicate takes only the remover's
         // own slot lock and the APC queue lock, neither held by a waker.
         let outcome = unsafe { crate::live::wait_event::wait_nt(&self.removers, crate::WaitState::Interruptible, apc.is_some(), deadline_ns, &now, || {
-            alerted = apc.is_some_and(|queue| queue.alertable_pending(now()));
+            alerted = apc.is_some_and(|queue| queue.wait_pending(now()));
             remover.filled() || self.abandoned_since(epoch) || alerted
         }) };
         if let Some(packet) = self.end_remove(remover) { return PortWait::Ready(packet); }
         if self.abandoned_since(epoch) { return PortWait::Abandoned; }
-        if alerted { return PortWait::UserApc; }
+        if alerted {
+            return if apc.is_some_and(|queue| queue.take_wait_alert()) { PortWait::Alerted } else { PortWait::UserApc };
+        }
         match outcome { crate::WaitOutcome::Interrupted => PortWait::Interrupted, _ => PortWait::TimedOut }
     }
 }

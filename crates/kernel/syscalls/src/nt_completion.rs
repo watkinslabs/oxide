@@ -147,12 +147,17 @@ fn take_packet(port: &sched::nt_object::NtCompletionPort, deadline: u64, apc: Op
     const STATUS_USER_APC: u64 = 0x0000_00c0;
     let epoch = port.epoch();
     if let Some(packet) = port.try_remove() { return Ok(packet); }
-    if let Some(queue) = apc { if queue.alertable_pending(timekeeper::monotonic_ns()) { queue.request_delivery(); return Err(STATUS_USER_APC); } }
+    if let Some(queue) = apc.filter(|queue| queue.wait_pending(timekeeper::monotonic_ns())) {
+        if queue.take_wait_alert() { return Err(crate::nt_alert::STATUS_ALERTED); }
+        queue.request_delivery();
+        return Err(STATUS_USER_APC);
+    }
     let remover = match port.begin_remove() { Ok(packet) => return Ok(packet), Err(remover) => remover };
     // SAFETY: the port outlives the wait through the caller's object reference; no lock is held.
     match unsafe { port.wait(&remover, epoch, deadline, timekeeper::monotonic_ns, apc) } {
         sched::nt_object::PortWait::Ready(packet) => Ok(packet),
         sched::nt_object::PortWait::Abandoned => Err(STATUS_ABANDONED_WAIT_0),
+        sched::nt_object::PortWait::Alerted => Err(crate::nt_alert::STATUS_ALERTED),
         sched::nt_object::PortWait::UserApc => { if let Some(queue) = apc { queue.request_delivery(); } Err(STATUS_USER_APC) }
         sched::nt_object::PortWait::TimedOut => Err(STATUS_TIMEOUT),
         sched::nt_object::PortWait::Interrupted => Err(syscall::restart::restart_nointr() as u64),

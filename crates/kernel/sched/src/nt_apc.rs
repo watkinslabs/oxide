@@ -76,6 +76,9 @@ pub struct Queue {
     /// Queued records in FIFO order.
     records: Spinlock<VecDeque<Record>, TaskListClass>,
     delivery_requested: AtomicBool,
+    // Handle alerts coalesce independently of callbacks and address waits.
+    user_alert: AtomicBool,
+    kernel_alert: AtomicBool,
     /// Timers whose expiry queues an APC on this thread.
     timers: Spinlock<alloc::vec::Vec<Weak<crate::nt_object::NtTimer>>, TaskListClass>,
 }
@@ -85,6 +88,8 @@ impl Queue {
         Self {
             records: Spinlock::new(VecDeque::new()),
             delivery_requested: AtomicBool::new(false),
+            user_alert: AtomicBool::new(false),
+            kernel_alert: AtomicBool::new(false),
             timers: Spinlock::new(alloc::vec::Vec::new()),
         }
     }
@@ -156,6 +161,21 @@ impl Queue {
         !self.is_empty()
     }
 
+    /// Observe without consuming. A racing object grant takes precedence. # C: O(N_timers)
+    pub fn wait_pending(&self, now_ns: u64) -> bool {
+        self.user_alert.load(Ordering::Acquire) || self.alertable_pending(now_ns)
+            || self.kernel_alert.load(Ordering::Acquire)
+    }
+
+    /// NtTestAlert consumes only the current user-mode alert. # C: O(1)
+    pub fn take_user_alert(&self) -> bool { self.user_alert.swap(false, Ordering::AcqRel) }
+
+    /// Called only by the waiting thread after wait_pending wins. User
+    /// alerts precede callbacks, callbacks precede resume alerts. # C: O(1)
+    pub fn take_wait_alert(&self) -> bool {
+        self.take_user_alert() || (self.is_empty() && self.kernel_alert.swap(false, Ordering::AcqRel))
+    }
+
     /// Remove the oldest APC at a user APC delivery point.
     pub fn pop(&self) -> Option<Apc> {
         let mut queue = self.records.lock();
@@ -215,6 +235,23 @@ pub struct ApcThread(alloc::sync::Arc<crate::Task>);
 impl ApcThread {
     /// Pin `task` as the APC target. # C: O(1)
     pub fn new(task: alloc::sync::Arc<crate::Task>) -> Self { Self(task) }
+
+    /// Alert a user-mode wait on this thread. # C: O(N_cpus + log N)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub fn alert(&self) {
+        self.0.nt_apc_queue.user_alert.store(true, Ordering::Release);
+        crate::live::ttwu::wake_user_apc(self.0.clone());
+    }
+
+    /// Publish a kernel-mode alert before releasing a suspension level.
+    /// A suspended sleeper records a deferred wake until the final resume.
+    /// # C: O(queue + N_cpus)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub fn alert_resume(&self) -> u32 {
+        self.0.nt_apc_queue.kernel_alert.store(true, Ordering::Release);
+        crate::live::ttwu::wake_user_apc(self.0.clone());
+        crate::live::nt_suspend::resume_thread(&self.0)
+    }
 
     /// Queue `apc` on the pinned thread and wake an alertable wait; `false`
     /// when its queue is full. # C: O(1)

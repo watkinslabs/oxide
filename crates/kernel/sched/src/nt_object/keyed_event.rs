@@ -48,7 +48,7 @@ pub struct NtKeyedEvent {
 
 /// How one side of a rendezvous ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum KeyedOutcome { Paired, TimedOut, Interrupted, UserApc }
+pub enum KeyedOutcome { Paired, TimedOut, Interrupted, Alerted, UserApc }
 
 impl Default for NtKeyedEvent {
     fn default() -> Self { Self::new() }
@@ -99,7 +99,7 @@ impl NtKeyedEvent {
         let outcome = unsafe {
             crate::live::wait_event::wait_nt(&self.waiters, crate::WaitState::Interruptible, apc.is_some(), deadline_ns, &now, || {
                 if self.parked.lock().iter().any(|entry| entry.seq == seq && entry.matched) { return true; }
-                alerted = apc.is_some_and(|queue| queue.alertable_pending(now()));
+                alerted = apc.is_some_and(|queue| queue.wait_pending(now()));
                 alerted
             })
         };
@@ -111,7 +111,9 @@ impl NtKeyedEvent {
         // already consumed its half of the pairing, so the claim wins over
         // the expiry: reporting a timeout here would drop that wake.
         if claimed { return KeyedOutcome::Paired; }
-        if alerted { return KeyedOutcome::UserApc; }
+        if alerted {
+            return if apc.is_some_and(|queue| queue.take_wait_alert()) { KeyedOutcome::Alerted } else { KeyedOutcome::UserApc };
+        }
         match outcome {
             crate::WaitOutcome::Ready => KeyedOutcome::Paired,
             crate::WaitOutcome::TimedOut => KeyedOutcome::TimedOut,

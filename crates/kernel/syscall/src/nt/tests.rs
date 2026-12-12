@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn handle_alert_services_round_trip_without_using_thread_id_slots() {
+    for service in [NtService::NtAlertThread, NtService::NtAlertResumeThread] {
+        let input = SyscallArgs { a0: 0x44, a1: 0x4000, ..args() };
+        assert_eq!(decode_entry(service.entry(), input), Some(NtCall { service, args: input }));
+    }
+}
+
+#[test]
 fn compositor_binding_has_distinct_tagged_service_and_preserves_fd() {
     let args = SyscallArgs { a0: 17, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 };
     let call = decode_entry(NtService::BindCompositor.entry(), args).unwrap();

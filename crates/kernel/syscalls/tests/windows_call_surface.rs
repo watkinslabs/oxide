@@ -80,7 +80,14 @@ fn inventory_all_stubs() {
     eprintln!("{} ntdll {published}/{} win32u {admitted}/{}", path.display(), nt.len(), gui.len());
     // Floors from the shipped x64 catalog. Reject a truncated decode or a
     // reduction in coverage even when the import closure never calls it.
-    assert!(nt.len() >= 264 && published >= 204);
+    assert!(nt.len() >= 264 && published >= 206);
+    for (name, service) in [
+        ("NtAlertThread", syscall::nt::NtService::NtAlertThread),
+        ("NtAlertResumeThread", syscall::nt::NtService::NtAlertResumeThread),
+    ] {
+        assert!(nt.values().any(|(export, served)| *served && export.as_str() == name));
+        assert_eq!(elf_load::nt_ordinals::service_for_stub_name(name.as_bytes()), Some(service));
+    }
     // KI-0731. A newly served ordinal cannot compensate for losing one
     // that the runtime itself used during the loader handover.
     for required in [
