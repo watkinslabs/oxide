@@ -8,7 +8,9 @@ S=/mnt/wt
 W=/windows/c/winetest
 O=$S/out
 mkdir -p "$W" "$O"
-cp "$S"/bin/*.exe "$W"/ || { echo copy-failed > "$O/ERROR"; exit 1; }
+# Keep each exec argument list bounded even with hundreds of Wine modules.
+printf '%s\0' "$S"/bin/*.exe | xargs -0 -n 12 cp -t "$W" -- ||
+    { echo copy-failed > "$O/ERROR"; exit 1; }
 # Side-by-side store as machine setup left it: the common-controls 6.0
 # manifest and assembly directory decide whether v6 binds at run time.
 ls -laR /windows/c/windows/winsxs > "$O/winsxs.txt" 2>&1

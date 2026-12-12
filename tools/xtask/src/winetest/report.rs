@@ -11,6 +11,22 @@ const RANK_ROWS: usize = 60;
 #[derive(Debug, Default)]
 pub(crate) struct Side { pub order: Vec<(String, String)>, pub units: BTreeMap<(String, String), UnitResult> }
 
+// Wine's generated packing tests use C_ASSERT at compile time. They still
+// have to run and print a clean summary on both systems. A zero count in
+// any other unit, or a skip in place of a packing test, is not evidence.
+fn unit_passed(key: &(String, String), result: &UnitResult, base: &Side) -> bool {
+    if result.outcome != Outcome::Pass { return false; }
+    if result.counts.executed > 0 { return true; }
+    key.1 == "generated" && result.counts == Default::default() &&
+        base.units.get(key).is_some_and(|r| r.outcome == Outcome::Pass && r.counts == Default::default())
+}
+
+/// # C: O(units log units)
+pub(crate) fn accepted(side: &Side, base: &Side) -> bool {
+    !side.units.is_empty() && side.units.len() == side.order.len() &&
+        side.units.iter().all(|(key, result)| unit_passed(key, result, base))
+}
+
 /// Build a side from its manifest, runner rows and a log lookup.
 /// Units the runner never reached are `NotRun`; rows outside the manifest are ignored.
 /// # C: O(units + total log bytes)
@@ -102,6 +118,11 @@ pub(crate) fn render(status: &str, oxide: &Side, base: &Side) -> String {
     s.push_str(&format!("| **total** | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n\n", o.units, o.pass, o.fail, o.crash, o.timeout, o.not_run,
         o.failed_checks, b.pass, b.fail, b.crash, b.timeout, b.failed_checks, pct(o.pass, o.units), pct(b.pass, b.units)));
     s.push_str(&format!("Checks executed: oxide {} / baseline {}.\n\n", o.checks, b.checks));
+    for (name, side) in [("Oxide", oxide), ("Baseline", base)] {
+        let skipped: u64 = side.units.values().map(|r| r.counts.skipped).sum();
+        let empty = side.units.values().filter(|r| r.outcome == Outcome::Pass && r.counts.executed == 0).count();
+        s.push_str(&format!("{name} reported {skipped} skips and {empty} successful exits with zero checks.\n\n"));
+    }
     let regs = regressions(oxide, base);
     s.push_str(&format!("## 2\n\nOxide-only failures, ranked ({} units; lost units first, then by excess failed checks; top {RANK_ROWS}).\n\n", regs.len()));
     s.push_str("| # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |\n|---|---|---|---|---|---|---|\n");
@@ -120,6 +141,15 @@ pub(crate) fn render(status: &str, oxide: &Side, base: &Side) -> String {
     }
     per.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
     for (m, lost, failing, units) in per { s.push_str(&format!("| {m} | {lost} | {failing} | {} |\n", units.join(" "))); }
+    s.push_str("\n## Acceptance failures\n\nIncludes failures shared with stock Wine and empty runtime tests. Generated packing tests use compile-time assertions and must return clean summaries on both systems.\n\n");
+    s.push_str("| Unit | Oxide | Stock Wine | Oxide checks | Skipped |\n|---|---|---|---|---|\n");
+    for (key, result) in &oxide.units {
+        if unit_passed(key, result, base) { continue; }
+        let (module, unit) = key;
+        let verdict = if result.outcome == Outcome::Pass { "empty" } else { result.outcome.label() };
+        let reference = base.units.get(key).map_or("not-run", |r| r.outcome.label());
+        s.push_str(&format!("| {module}:{unit} | {verdict} | {reference} | {} | {} |\n", result.counts.executed, result.counts.skipped));
+    }
     s
 }
 

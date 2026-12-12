@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn service_program_and_dll_have_distinct_paths() {
+    assert_eq!(testlist_rel("ntoskrnl.exe"), "dlls/ntoskrnl.exe/tests/testlist.c");
+    assert_eq!(testlist_rel("sc.exe"), "programs/sc/tests/testlist.c");
+    assert_eq!(test_exe_rel("sc.exe"), "programs/sc/tests/x86_64-windows/sc.exe_test.exe");
+    assert_eq!(testlist_rel("advapi32"), "dlls/advapi32/tests/testlist.c");
+    assert_eq!(test_exe_rel("advapi32"), "dlls/advapi32/tests/x86_64-windows/advapi32_test.exe");
+}
+
 const LIST: &str = r#"/* generated */
 extern void func_atom(void);
 extern void func_file(void);

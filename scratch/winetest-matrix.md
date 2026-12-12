@@ -1,5 +1,169 @@
 # Wine conformance matrix
 
+## B4140 Wine 11.16 x64, 2026-12-12
+
+**Acceptance failed.** The B4139 guest ran all 233 default units plus 29
+from msxml3, windowscodecs and urlmon. KI-1878 tracked missing measurements.
+All 262 keys have exactly one result on both systems. Run `make winetest-x86`
+with `WINETEST_MODULES=ole32,oleaut32,rpcrt4,msxml3,windowscodecs,comdlg32,urlmon,shlwapi,shell32,comctl32,ntdll,kernel32,kernelbase,advapi32,user32,gdi32,msvcrt,ucrtbase,version`,
+`WINETEST_BASELINE_DLLOVERRIDES=`, `WINETEST_PARALLEL=2`, `WINETEST_MEM=12G`
+and a separate `WINETEST_REPORT`. The guest used GNOME, four vCPUs and
+native PE startup on 6502d4ea81. The stock run used Xvfb. Raw results are in
+`../lane-scratch/B4139/wine/{oxide,baseline}`. The guest powered off via ACPI.
+Host memory pressure during the later units and shared desktop state
+(KI-2059) warrant isolated reruns of timeouts and input failures.
+
+| Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ole32 | 14 | 12 | 1 | 0 | 1 | 0 | 2 | 14 | 0 | 0 | 0 | 0 | 86% | 100% |
+| oleaut32 | 10 | 9 | 1 | 0 | 0 | 0 | 2 | 10 | 0 | 0 | 0 | 0 | 90% | 100% |
+| rpcrt4 | 6 | 6 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 0 | 100% | 100% |
+| msxml3 | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 0 | 100% | 100% |
+| windowscodecs | 15 | 14 | 1 | 0 | 0 | 0 | 10 | 15 | 0 | 0 | 0 | 0 | 93% | 100% |
+| comdlg32 | 5 | 4 | 1 | 0 | 0 | 0 | 2 | 5 | 0 | 0 | 0 | 0 | 80% | 100% |
+| urlmon | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 0 | 100% | 100% |
+| shlwapi | 11 | 11 | 0 | 0 | 0 | 0 | 0 | 11 | 0 | 0 | 0 | 0 | 100% | 100% |
+| shell32 | 19 | 12 | 6 | 0 | 1 | 0 | 13 | 16 | 3 | 0 | 0 | 62 | 63% | 84% |
+| comctl32 | 29 | 15 | 12 | 1 | 1 | 0 | 244 | 29 | 0 | 0 | 0 | 0 | 52% | 100% |
+| ntdll | 27 | 13 | 11 | 3 | 0 | 0 | 737 | 22 | 4 | 1 | 0 | 60 | 48% | 81% |
+| kernel32 | 33 | 14 | 14 | 4 | 1 | 0 | 2961 | 28 | 5 | 0 | 0 | 74 | 42% | 85% |
+| kernelbase | 6 | 5 | 1 | 0 | 0 | 0 | 7 | 6 | 0 | 0 | 0 | 0 | 83% | 100% |
+| advapi32 | 12 | 10 | 2 | 0 | 0 | 0 | 20 | 11 | 1 | 0 | 0 | 18 | 83% | 92% |
+| user32 | 24 | 6 | 8 | 2 | 8 | 0 | 978 | 20 | 4 | 0 | 0 | 78 | 25% | 83% |
+| gdi32 | 14 | 3 | 6 | 0 | 5 | 0 | 122 | 14 | 0 | 0 | 0 | 0 | 21% | 100% |
+| msvcrt | 13 | 11 | 0 | 0 | 2 | 0 | 0 | 13 | 0 | 0 | 0 | 0 | 85% | 100% |
+| ucrtbase | 8 | 5 | 0 | 0 | 3 | 0 | 1 | 8 | 0 | 0 | 0 | 0 | 62% | 100% |
+| version | 2 | 1 | 1 | 0 | 0 | 0 | 3 | 2 | 0 | 0 | 0 | 0 | 50% | 100% |
+| **total** | 262 | 165 | 65 | 10 | 22 | 0 | 5102 | 244 | 17 | 1 | 0 | 292 | 63% | 93% |
+
+Checks executed: oxide 17182152 / baseline 21226203.
+
+Oxide reported 129 skips and 8 successful exits with zero checks.
+
+Baseline reported 268 skips and 8 successful exits with zero checks.
+
+The eight zero-count units on each side were generated structure packing
+checks. The Office-related subset passed 97/123 on Oxide and 120/123 on
+stock Wine. All RPC and MSXML units passed. The separate VBScript COM
+activation failure remains open (KI-2375). No Microsoft Office application
+was tested. The advapi32 service unit passed 749 checks and skipped WoW64.
+
+### Full acceptance attempt
+
+`make winetest-acceptance-x86` discovered 886 units in 344 modules.
+The initial guest copy failed (KI-2376). A new guest staged all executables
+in batches. Concurrent runs exhausted host memory and the host comparison
+was interrupted. The second guest was stopped by ACPI during testing.
+Its partial files in `../lane-scratch/B4140/retry` include shutdown activity
+and are excluded above. The llvmpipe D3D10 logs contain DXVK submission
+timeouts even with passing test summaries (KI-2377). The cryptext unit
+requires user interaction. Follow `scratch/native-windows-plan.md` for
+the sequential runner and remaining work.
+
+### Core and Office units blocking acceptance
+
+| Unit | Oxide | Stock Wine | Oxide checks | Skipped |
+|---|---|---|---|---|
+| advapi32:registry | fail | fail | 7390 | 3 |
+| advapi32:security | fail | pass | 3633 | 28 |
+| comctl32:button | fail | pass | 11626 | 0 |
+| comctl32:combo | fail | pass | 916 | 0 |
+| comctl32:datetime | fail | pass | 959 | 0 |
+| comctl32:edit | timeout | pass | 0 | 0 |
+| comctl32:header | fail | pass | 1053 | 0 |
+| comctl32:imagelist | fail | pass | 11030 | 0 |
+| comctl32:listview | fail | pass | 10997 | 0 |
+| comctl32:propsheet | fail | pass | 1217 | 0 |
+| comctl32:rebar | fail | pass | 1378 | 1 |
+| comctl32:static | fail | pass | 500 | 0 |
+| comctl32:status | fail | pass | 3217 | 0 |
+| comctl32:syslink | crash | pass | 0 | 0 |
+| comctl32:treeview | fail | pass | 4967 | 0 |
+| comctl32:updown | fail | pass | 1379 | 0 |
+| comdlg32:filedlg | fail | pass | 295 | 1 |
+| gdi32:bitmap | timeout | pass | 0 | 0 |
+| gdi32:clipping | fail | pass | 122 | 0 |
+| gdi32:dc | fail | pass | 1652 | 4 |
+| gdi32:dib | timeout | pass | 0 | 0 |
+| gdi32:font | timeout | pass | 0 | 0 |
+| gdi32:gdiobj | fail | pass | 170 | 0 |
+| gdi32:mapping | fail | pass | 477 | 0 |
+| gdi32:metafile | timeout | pass | 0 | 0 |
+| gdi32:palette | fail | pass | 1618 | 0 |
+| gdi32:path | timeout | pass | 0 | 0 |
+| gdi32:pen | fail | pass | 917 | 0 |
+| kernel32:atom | fail | pass | 1049715 | 0 |
+| kernel32:comm | fail | pass | 10922 | 1 |
+| kernel32:console | fail | pass | 5 | 0 |
+| kernel32:debugger | fail | pass | 1189 | 3 |
+| kernel32:drive | fail | pass | 130 | 0 |
+| kernel32:file | timeout | fail | 0 | 0 |
+| kernel32:heap | fail | pass | 301573 | 2 |
+| kernel32:loader | crash | pass | 0 | 0 |
+| kernel32:locale | fail | pass | 2306992 | 0 |
+| kernel32:module | crash | fail | 0 | 0 |
+| kernel32:power | fail | pass | 1 | 1 |
+| kernel32:process | fail | pass | 3634 | 0 |
+| kernel32:profile | fail | pass | 578 | 0 |
+| kernel32:resource | crash | pass | 0 | 0 |
+| kernel32:sync | fail | fail | 1725838 | 0 |
+| kernel32:thread | fail | fail | 927 | 0 |
+| kernel32:time | fail | pass | 2358 | 0 |
+| kernel32:virtual | crash | pass | 13 | 0 |
+| kernel32:volume | fail | pass | 433 | 2 |
+| kernelbase:process | fail | pass | 159 | 0 |
+| msvcrt:environ | timeout | pass | 104 | 2 |
+| msvcrt:misc | timeout | pass | 833 | 0 |
+| ntdll:atom | fail | pass | 164064 | 0 |
+| ntdll:directory | fail | pass | 8177 | 1 |
+| ntdll:env | fail | pass | 605 | 0 |
+| ntdll:exception | crash | crash | 0 | 0 |
+| ntdll:file | fail | fail | 2835 | 2 |
+| ntdll:info | crash | pass | 0 | 0 |
+| ntdll:om | fail | pass | 7742 | 1 |
+| ntdll:pipe | fail | pass | 2378 | 0 |
+| ntdll:reg | fail | pass | 4150 | 0 |
+| ntdll:thread | fail | pass | 49 | 0 |
+| ntdll:threadpool | fail | fail | 4721 | 0 |
+| ntdll:time | fail | fail | 10657 | 0 |
+| ntdll:virtual | crash | pass | 0 | 0 |
+| ntdll:wow64 | fail | fail | 1065 | 0 |
+| ole32:clipboard | fail | pass | 589 | 0 |
+| ole32:storage32 | timeout | pass | 0 | 0 |
+| oleaut32:olepicture | fail | pass | 3907 | 0 |
+| shell32:brsfolder | fail | fail | 28 | 0 |
+| shell32:recyclebin | fail | pass | 10 | 0 |
+| shell32:shelldispatch | fail | pass | 445 | 0 |
+| shell32:shlexec | timeout | pass | 0 | 0 |
+| shell32:shlfileop | fail | fail | 1715 | 0 |
+| shell32:shlfolder | fail | pass | 2344 | 0 |
+| shell32:systray | fail | pass | 10 | 0 |
+| ucrtbase:environ | timeout | pass | 123 | 0 |
+| ucrtbase:file | timeout | pass | 4 | 0 |
+| ucrtbase:misc | timeout | pass | 199034 | 0 |
+| user32:class | fail | pass | 2448 | 1 |
+| user32:clipboard | fail | pass | 55130 | 0 |
+| user32:combo | fail | pass | 493 | 0 |
+| user32:cursoricon | fail | pass | 5224 | 0 |
+| user32:dce | fail | pass | 212 | 0 |
+| user32:dde | crash | pass | 0 | 0 |
+| user32:dialog | fail | pass | 1014 | 0 |
+| user32:edit | timeout | pass | 0 | 0 |
+| user32:input | timeout | pass | 56304 | 1 |
+| user32:menu | timeout | pass | 0 | 0 |
+| user32:monitor | timeout | fail | 20 | 0 |
+| user32:msg | crash | fail | 323 | 0 |
+| user32:scroll | timeout | pass | 296 | 0 |
+| user32:static | fail | pass | 508 | 0 |
+| user32:sysparams | timeout | fail | 300 | 0 |
+| user32:text | fail | pass | 903 | 0 |
+| user32:win | timeout | fail | 29 | 0 |
+| user32:winstation | timeout | pass | 0 | 0 |
+| version:install | fail | pass | 43 | 0 |
+| windowscodecs:bitmap | fail | pass | 659 | 0 |
+
+## Historical measurements
+
 Status: PARTIAL 2026-12-09 (latest: B4126 section, Office core COM/shell DLLs, all 123 units measured). First run 2026-12-06. Suite: Wine conformance tests (Wine 11.16), x86_64 PE, per-unit timeout 120s, 4 modules in parallel. oxide = one headless gnome boot (SMP 4, 6G), native PE start, image gnome-x86_64 with oxide-wine 11.16 release; baseline = the same Wine 11.16 build on host Linux 6.19 (Xvfb). Harness: `make winetest-x86`. Raw logs: /home/nd/oxide/lane-scratch/F1687/run/{oxide,baseline,measured,boot}.
 
 ## 0

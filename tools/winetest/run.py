@@ -28,9 +28,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OXIDE = ROOT.parent
 ENV = os.environ
+ACCEPTANCE = ENV.get("WINETEST_ACCEPTANCE") == "1"
 SRC = Path(ENV.get("WINETEST_SRC", OXIDE / "windows_reference/wine-source"))
 BUILD = Path(ENV.get("WINETEST_BUILD", OXIDE / "lane-scratch/winetest/wine-build"))
-OUT = Path(ENV.get("WINETEST_OUT", OXIDE / "lane-scratch/winetest/run"))
+OUT = Path(ENV.get("WINETEST_OUT", OXIDE / "lane-scratch/winetest" / ("acceptance" if ACCEPTANCE else "run")))
 MODULES = ENV.get("WINETEST_MODULES", "ntdll,kernel32,kernelbase,advapi32,user32,gdi32,ole32,oleaut32,shell32,comctl32,comdlg32,rpcrt4,shlwapi,msvcrt,ucrtbase,version")
 UNIT_TIMEOUT = int(ENV.get("WINETEST_UNIT_TIMEOUT", "120"))
 # Per-unit deadline = clamp(DEADLINE_SCALE * stock-Wine seconds + DEADLINE_SLACK,
@@ -40,7 +41,7 @@ DEADLINE_SCALE, DEADLINE_SLACK = 3, 20
 BASELINE_TIMES = ROOT / "tools/winetest/baseline-times.tsv"
 PARALLEL = int(ENV.get("WINETEST_PARALLEL", "4"))
 JOBS = ENV.get("WINETEST_JOBS", str(os.cpu_count() or 8))
-REPORT = Path(ENV.get("WINETEST_REPORT", ROOT / "scratch/winetest-matrix.md"))
+REPORT = Path(ENV.get("WINETEST_REPORT", OUT / "report.md" if ACCEPTANCE else ROOT / "scratch/winetest-matrix.md"))
 BUILD_ID = ENV.get("WINETEST_BUILD_ID", "winetest")
 # Optional `module:unit,...` subset of the inventory; empty runs every unit.
 UNITS = ENV.get("WINETEST_UNITS", "")
@@ -88,13 +89,25 @@ def xtask(*args, env=None):
         die(f"xtask {args[0]} exited {r.returncode}")
 
 
+def built_modules(build):
+    """Wine generates a testlist for each DLL and program. xtask checks its PE exists."""
+    dlls = sorted(p.parents[1].name for p in (build / "dlls").glob("*/tests/testlist.c"))
+    programs = sorted(p.parents[1].name + ".exe" for p in (build / "programs").glob("*/tests/testlist.c"))
+    if not dlls or not programs:
+        die("full acceptance needs both DLL and program test lists")
+    return dlls + programs
+
+
 def modules():
     return [m for m in MODULES.split(",") if m] + ([PROBE] if PROBES else [])
 
 
 def test_exe(m, exe):
     """Host path of one unit's executable."""
-    return OUT / "probes" / exe if m == PROBE else BUILD / f"dlls/{m}/tests/x86_64-windows/{exe}"
+    if m == PROBE:
+        return OUT / "probes" / exe
+    folder = BUILD / "programs" / m[:-4] if m.endswith(".exe") and m != "ntoskrnl.exe" else BUILD / "dlls" / m
+    return folder / "tests" / "x86_64-windows" / exe
 
 
 def build_probes():
@@ -151,7 +164,12 @@ def deadlines_text():
 def results_complete(d):
     units = (d / "units.tsv").read_text().splitlines() if (d / "units.tsv").is_file() else []
     rows = (d / "results.tsv").read_text().splitlines() if (d / "results.tsv").is_file() else []
-    return bool(units) and len(rows) >= len(units)
+    if any(line.count("\t") != 2 for line in units):
+        return False
+    expected = {(m, u) for m, _, u in (line.split("\t") for line in units) if m and u}
+    observed = {(r[0], r[1]) for r in (l.split("\t") for l in rows)
+                if len(r) == 4 and r[2].lstrip("-").isdigit() and r[3].isdigit()}
+    return bool(expected) and len(units) == len(expected) == len(rows) and observed == expected
 
 
 def baseline(units_tsv):
@@ -184,6 +202,13 @@ def baseline(units_tsv):
                                     env=env, cwd=prefix, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
             res.append(f"{m}\t{unit}\t{rc}\t{int(time.monotonic() - t0)}\n")
         subprocess.run([str(BUILD / "server/wineserver"), "-k"], env=env)
+        if ACCEPTANCE:
+            # Hundreds of independent Wine prefixes otherwise exhaust the disk.
+            subprocess.run([str(BUILD / "server/wineserver"), "-w"], env=env, check=True, timeout=300)
+            shutil.rmtree(prefix)
+        # Preserve completed modules if the host interrupts a long run.
+        if ACCEPTANCE:
+            (out / f"results-{m}.tsv").write_text("".join(res))
         log(f"baseline {m}: {len(res)} units")
         return m, "".join(res)
 
@@ -238,7 +263,7 @@ def oxide(units_tsv):
     out_dir = OUT / "oxide"
     if ENV.get("WINETEST_REUSE_OXIDE") == "1" and results_complete(out_dir):
         log(f"oxide reused from {out_dir}")
-        return
+        return True
     share = OUT / "share"
     shutil.rmtree(share, ignore_errors=True)
     (share / "bin").mkdir(parents=True)
@@ -278,8 +303,12 @@ def oxide(units_tsv):
                             stdout=qlog, stderr=subprocess.STDOUT, start_new_session=True)
     log(f"boot launcher pid={qemu.pid} (process group); uart log {uart_log}")
     read = None
+    interrupted = False
     try:
         read = drive(qemu, uart_p, uart_log, share)
+    except (SystemExit, OSError) as error:
+        log(f"guest interrupted ({error}), preserving partial results")
+        interrupted = True
     finally:
         try:
             if qemu.poll() is None:
@@ -296,12 +325,14 @@ def oxide(units_tsv):
             log(f"powerdown failed: {e}")
         if qemu.poll() is None:
             os.killpg(qemu.pid, 9)
+            qemu.wait()
             log("shutdown=killed")
     shutil.rmtree(out_dir, ignore_errors=True)
     shutil.copytree(share / "out", out_dir)
     shutil.copy(units_tsv, out_dir / "units.tsv")
     (out_dir / "results.tsv").write_text("".join((out_dir / f"results-{m}.tsv").read_text()
                                                  for m in modules() if (out_dir / f"results-{m}.tsv").is_file()))
+    return not interrupted and (out_dir / "DONE").is_file()
 
 
 # After a fault token, the rest of the dump (vector label, rip, registers,
@@ -401,6 +432,9 @@ def drive(qemu, uart_p, uart_log, share):
     log(f"runner started: {units} units, budget {budget}s")
     last = -1
     while not (share / "out/DONE").exists():
+        error = share / "out/ERROR"
+        if error.exists():
+            die(f"guest runner failed: {error.read_text().strip()}. See {share / 'out/guest-run.log'}")
         if qemu.poll() is not None:
             log("guest exited before the runner finished")
             return read
@@ -419,8 +453,14 @@ def drive(qemu, uart_p, uart_log, share):
 
 
 def main():
+    global MODULES
+    if ACCEPTANCE and (UNITS or PROBES or ENV.get("WINETEST_MODULES") or
+                       any(ENV.get("WINETEST_REUSE_" + side) == "1" for side in ("OXIDE", "BASELINE"))):
+        die("acceptance requires a fresh full run. Use winetest-x86 for selected units or reuse")
     OUT.mkdir(parents=True, exist_ok=True)
     build_wine()
+    if ACCEPTANCE:
+        MODULES = ",".join(built_modules(BUILD))
     units_tsv = OUT / "units.tsv"
     xtask("winetest-units", "--build", str(BUILD), "--modules", MODULES, "--out", str(units_tsv))
     if UNITS:
@@ -429,17 +469,36 @@ def main():
         units_tsv.write_text("".join(r + "\n" for r in rows))
     if PROBES:
         units_tsv.write_text(units_tsv.read_text() + build_probes())
-    with cf.ThreadPoolExecutor(2) as pool:
-        b = pool.submit(baseline, units_tsv)
-        o = pool.submit(oxide, units_tsv)
-        o.result()
-        b.result()
+    if ACCEPTANCE:
+        # A full graphics baseline can compete with the VM for host memory.
+        # Finish the VM first so a baseline failure leaves the guest data intact.
+        # The report and deadlines must never use a previous run's results.
+        (OUT / "baseline/results.tsv").unlink(missing_ok=True)
+        finished = oxide(units_tsv)
+        if finished:
+            baseline(units_tsv)
+        else:
+            log("interrupted guest, skipping the host comparison")
+    else:
+        with cf.ThreadPoolExecutor(2) as pool:
+            b = pool.submit(baseline, units_tsv)
+            o = pool.submit(oxide, units_tsv)
+            finished = o.result()
+            b.result()
+    complete = finished and all(results_complete(OUT / side) for side in ("oxide", "baseline"))
     ver = (SRC / "VERSION").read_text().strip() if (SRC / "VERSION").is_file() else "Wine"
-    status = (f"MEASURED {time.strftime('%Y-%m-%d')}. Suite: Wine conformance tests ({ver}), x86_64 PE, per-unit timeout {UNIT_TIMEOUT}s, "
+    status = (f"{'MEASURED' if complete else 'PARTIAL'} {time.strftime('%Y-%m-%d')}. Suite: Wine conformance tests ({ver}), x86_64 PE, per-unit timeout {UNIT_TIMEOUT}s, "
               f"{PARALLEL} modules in parallel. oxide = one headless gnome boot, native PE start; baseline = same build on host Linux (Xvfb). "
               f"Raw logs: {OUT}.")
+    if ACCEPTANCE:
+        session = OUT / "oxide/session.txt"
+        desktop = session.is_file() and "display=active " in session.read_text()
+        status += f" Desktop active = {desktop}."
     REPORT.parent.mkdir(parents=True, exist_ok=True)
-    xtask("winetest-report", "--oxide", str(OUT / "oxide"), "--baseline", str(OUT / "baseline"), "--out", str(REPORT), "--status", status)
+    xtask("winetest-report", "--oxide", str(OUT / "oxide"), "--baseline", str(OUT / "baseline"), "--out", str(REPORT), "--status", status,
+          *(["--require-pass"] if ACCEPTANCE else []))
+    if not finished or (ACCEPTANCE and (not complete or not desktop)):
+        die("guest interrupted or acceptance evidence incomplete")
 
 
 if __name__ == "__main__":

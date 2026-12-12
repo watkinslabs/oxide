@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn acceptance_requires_nonempty_passing_units_even_when_stock_wine_fails() {
+    let accepted = |side: &Side| super::accepted(side, &base());
+    assert!(!accepted(&Side::default()));
+    assert!(!accepted(&base()));
+    assert!(!accepted(&oxide()));
+    let manifest = "ntdll\tntdll_test.exe\tatom\n";
+    let rows = "ntdll\tatom\t0\t1\n";
+    assert!(!accepted(&build_side(manifest, "", |_, _| unreachable!())));
+    let empty = build_side(manifest, rows, |_, u| summary(u, 0, 0));
+    assert!(!accepted(&empty));
+    assert!(render("sample", &empty, &base()).contains("| ntdll:atom | empty |"));
+    assert!(!accepted(&build_side(manifest, rows, |_, _| String::new())));
+    assert!(accepted(&build_side(manifest, rows, |_, u| summary(u, 1, 0))));
+}
+
+#[test]
+fn generated_packing_assertions_require_matching_clean_summaries() {
+    let make = |n| build_side("user32\tu.exe\tgenerated\n", "user32\tgenerated\t0\t1\n", |_, u| summary(u, n, 0));
+    assert!(accepted(&make(0), &make(0)));
+    assert!(!accepted(&make(0), &make(1)));
+    assert!(!accepted(&make(0), &Side::default()));
+}
+
 const MANIFEST: &str = "ntdll\tntdll_test.exe\tatom\nntdll\tntdll_test.exe\tfile\nntdll\tntdll_test.exe\tpath\nversion\tversion_test.exe\tinfo\n";
 
 fn summary(unit: &str, n: u64, fails: u64) -> String {
