@@ -72,7 +72,7 @@ impl ClientBinding {
         let address = self.dc_attr_address(handle)?;
         let mut bytes = [0u8; abi::DC_ATTR_SIZE];
         uaccess::copy_from_user(&mut bytes, address).map_err(|_| ClientError::UserCopy)?;
-        abi::decode_text_with_origin(&bytes, handle).map_err(|_| ClientError::Codec)?;
+        abi::decode_mapped_text(&bytes, handle).map_err(|_| ClientError::Codec)?;
         Ok(bytes)
     }
 
@@ -106,8 +106,8 @@ impl ClientBinding {
         memory::write(address, value)
     }
 
-    /// One shared read supplies text attributes and their device translation.
-    pub fn text_snapshot(&self, handle: u32) -> Result<(abi::DcText, (i64, i64)), ClientError> {
+    /// One shared read supplies text attributes and their coordinate page.
+    pub fn text_snapshot(&self, handle: u32) -> Result<(abi::DcText, ipc::win32_gdi::PageAttr), ClientError> {
         text::snapshot(*self, handle)
     }
 

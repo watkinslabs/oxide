@@ -144,3 +144,15 @@ fn changing_layout_keeps_the_physical_clip_and_mirrors_offsets() {
     owner.load_page(dc, page).unwrap();
     assert_eq!(owner.get_app_clip_box(dc), Ok((SIMPLE_REGION, rect(75, 15, 85, 25))));
 }
+
+#[test]
+fn a_client_page_refreshes_the_device_transform_before_drawing() {
+    use crate::win32_gdi::{Point, Size};
+    let mut owner = GdiManager::new();
+    let dc = owner.create_dc(20, 20).unwrap();
+    let mut page = owner.page_attr(dc).unwrap();
+    page.vport_ext = Size { cx: 2, cy: 3 };
+    page.wnd_org = Point { x: 1, y: 2 };
+    owner.load_page(dc, page).unwrap();
+    assert_eq!(owner.dc_attr(dc).unwrap().lp_to_dp(Point { x: 3, y: 4 }), Point { x: 4, y: 6 });
+}

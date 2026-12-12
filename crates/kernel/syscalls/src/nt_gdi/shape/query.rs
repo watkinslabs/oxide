@@ -36,10 +36,10 @@ pub(crate) fn random_region(dc: u32, code: i32, mirror: bool) -> Result<Option<P
 pub(crate) fn store_region(handle: u32, region: PaintRegion) -> Result<(), u64> { with_owner(|state| state.replace_region(handle, region)) }
 
 /// # C: O(processes + DCs + region rectangles + pixels)
-pub(crate) fn fill_region(dc: u32, region: u32, brush: u32) -> Result<(), u64> { with_owner(|state| state.fill_region(dc, region, brush)) }
+pub(crate) fn fill_region(dc: u32, region: u32, brush: u32) -> Result<(), u64> { with_dc_page(dc, |state| state.fill_region(dc, region, brush)).map_err(|_| STATUS_INVALID_PARAMETER) }
 /// # C: O(processes + DCs + region operations + pixels)
 pub(crate) fn frame_region(dc: u32, region: u32, brush: u32, width: i32, height: i32) -> Result<(), u64> {
-    with_owner(|state| state.frame_region(dc, region, brush, width, height))
+    with_dc_page(dc, |state| state.frame_region(dc, region, brush, width, height)).map_err(|_| STATUS_INVALID_PARAMETER)
 }
 /// # C: O(processes + DCs + region rectangles + pixels)
-pub(crate) fn invert_region(dc: u32, region: u32) -> Result<(), u64> { with_owner(|state| state.invert_region(dc, region)) }
+pub(crate) fn invert_region(dc: u32, region: u32) -> Result<(), u64> { with_dc_page(dc, |state| state.invert_region(dc, region)).map_err(|_| STATUS_INVALID_PARAMETER) }

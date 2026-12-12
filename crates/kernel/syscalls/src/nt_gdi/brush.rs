@@ -68,24 +68,13 @@ pub(crate) fn select_brush_for_current(dc: u64, brush: u64) -> Result<u32, u64> 
 /// Paint canonical backing; presentation remains the existing EndPaint owner. # C: O(processes + DCs + brushes + pixels)
 pub(crate) fn pat_blt_for_current(dc: u64, x: i32, y: i32, width: i32, height: i32, rop: u32) -> Result<(), u64> {
     let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
-    let (_, binding) = text::snapshot_binding(dc)?;
+    let raster = super::raster_dc(dc)?;
     let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
-    // Usercopy may fault; only copied mapping identity survives the owner lock.
-    // A bound record may carry an MM_TEXT window/viewport origin; the fill
-    // lands under it as text does.
-    let fill = match binding {
-        Some(binding) => {
-            let bytes = binding.read_text_attr(dc).map_err(|_| STATUS_INVALID_PARAMETER)?;
-            Some(shared::fill(&bytes, dc).map_err(|_| STATUS_INVALID_PARAMETER)?)
-        }
-        None => None,
-    };
+    let device = raster.map.rect(ipc::win32_gdi::BltCoords { x, y, width, height }, rop)
+        .ok_or(STATUS_INVALID_PARAMETER)?;
     with_owner(|state| {
-        fill_trace(state, dc, x, y, width, height, rop, fill.map(|(colors, _)| colors.brush));
-        match fill {
-            Some((colors, origin)) => state.pat_blt_translated(dc, x, y, width, height, rop, colors, origin),
-            None => state.pat_blt(dc, x, y, width, height, rop),
-        }
+        fill_trace(state, dc, device.x, device.y, device.width, device.height, rop, Some(raster.colors.brush));
+        state.pat_blt_shared_colors(dc, device.x, device.y, device.width, device.height, rop, raster.colors)
     })
 }
 
