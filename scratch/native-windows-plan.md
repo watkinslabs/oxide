@@ -54,6 +54,19 @@ gtk-launch. The headless run used four vCPUs, 12 GiB and virtio-gpu Venus.
   `[D3D12CLEAR] PASS frames=600 pixel=ff00ff00 adapter="Virtio-GPU Venus (NVIDIA GeForce RTX 4090)"`
   through vkd3d-proton 3.0.1 (KI-1756).
 
+### B4137 editor retest
+
+The first shortcut used stale menu flags. Query the target again after
+WM_INITMENUPOPUP returns so the application can enable Copy or Paste for
+the current selection and clipboard contents. On the rebuilt kernel both
+editors accepted the first Ctrl+A, Ctrl+C, Ctrl+End, Enter, Ctrl+V sequence.
+WordPad text pasted into Notepad and the combined three lines pasted back
+into WordPad. Local evidence in `../lane-scratch/B4137b/` includes
+`nppaste.png`, `wppaste.png`, `wp-to-np.png` and `np-to-wp.png`.
+This covers plain text. Delayed rendering and the broader clipboard suite
+remain under KI-0522 and KI-2005. Retest game configuration persistence
+(KI-2373) and MIDI music (KI-2374) separately from the gameplay checks.
+
 ## 2 Identity (decided)
 
 | Rule | Meaning |

@@ -34,6 +34,30 @@ fn a_command_outside_any_menu_is_sent_directly() {
     assert_eq!(plan(7, Target { placement: MenuPlacement::NotInMenu, ..BAR }), alloc::vec![(WM_COMMAND, 0x10007, 0)]);
 }
 
+fn plan(cmd: u16, target: Target) -> alloc::vec::Vec<(u32, u64, u64)> {
+    let mut sends = alloc::vec::Vec::new();
+    dispatch(cmd, target, || Some(target), |msg, wp, lp| sends.push((msg, wp, lp)));
+    sends
+}
+
+#[test]
+fn popup_callback_controls_the_first_accelerator_dispatch() {
+    let popup = Target { placement: MenuPlacement::InPopup { owner: MenuOwner::Client, submenu: 9, position: 2 }, ..BAR };
+    for (before, after, expected) in [(MF_GRAYED, Some(0), true), (0, Some(MF_DISABLED), false), (0, None, false)] {
+        let ready = core::cell::Cell::new(false);
+        let mut commands = 0;
+        dispatch(7, Target { item_state: before, ..popup }, || {
+            assert!(ready.get());
+            after.map(|item_state| Target { item_state, ..popup })
+        }, |msg, _, _| {
+            if msg == WM_INITMENUPOPUP { ready.set(true); }
+            if msg == WM_COMMAND { commands += 1; }
+        });
+        assert!(ready.get());
+        assert_eq!(commands, u32::from(expected));
+    }
+}
+
 #[test]
 fn a_menu_command_initialises_the_menu_first_and_respects_disabled_state() {
     assert_eq!(plan(7, BAR), alloc::vec![(WM_INITMENU, 5, 0), (WM_COMMAND, 0x10007, 0)]);
