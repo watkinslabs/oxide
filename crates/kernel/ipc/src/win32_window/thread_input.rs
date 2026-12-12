@@ -42,19 +42,30 @@ impl ThreadInputs {
         if attach {
             if !has_queue(from) || !has_queue(to) { return Err(AttachError::InvalidParameter); }
             let target = self.input_of(to);
+            let previous = self.input_of(from);
+            if previous == target { return Ok(()); }
+            self.links.try_reserve(1).map_err(|_| AttachError::InvalidParameter)?;
             // Every thread already on `from`'s input follows it, so an input
             // record never splits behind the moving thread.
-            let previous = self.input_of(from);
             for (_, input) in self.links.iter_mut().filter(|(_, input)| *input == previous) { *input = target; }
-            self.links.retain(|(source, _)| *source != from);
-            self.links.try_reserve(1).map_err(|_| AttachError::InvalidParameter)?;
-            self.links.push((from, target));
+            self.links.push((previous, target));
             return Ok(());
         }
         if !has_queue(from) || !has_queue(to) { return Err(AttachError::AccessDenied); }
         if self.input_of(from) != self.input_of(to) { return Err(AttachError::AccessDenied); }
-        self.links.retain(|(source, _)| *source != from);
+        self.unlink(from);
         Ok(())
+    }
+
+    // When the representative leaves, the remaining queues keep the input.
+    fn unlink(&mut self, tid: u64) -> Option<u64> {
+        self.links.retain(|(source, _)| *source != tid);
+        let next = self.links.iter().find(|(_, key)| *key == tid)?.0;
+        self.links.retain(|(source, _)| *source != next);
+        for (_, key) in &mut self.links {
+            if *key == tid { *key = next; }
+        }
+        Some(next)
     }
 }
 
@@ -75,9 +86,30 @@ impl WindowManager {
         let has_queue = |tid: u64| queues.iter().any(|(owner, _)| *owner == tid);
         self.inputs.set(from, to, attach, has_queue)?;
         let current = self.inputs.input_of(from);
-        if attach && previous != current { self.drop_input(previous); }
-        if !attach { self.drop_input(current); }
+        if attach && previous != current {
+            self.drop_input(previous);
+            if self.active_input == previous { self.active_input = current; }
+        }
+        if !attach && previous == from { self.rename_input(from, self.inputs.input_of(to)); }
+        self.enter_input(self.inputs.input_of(self.input_thread));
         Ok(())
+    }
+    fn rename_input(&mut self, old: u64, new: u64) {
+        if self.input_key == old { self.input_key = new; }
+        if self.active_input == old { self.active_input = new; }
+        for (key, _) in &mut self.parked_inputs {
+            if *key == old { *key = new; }
+        }
+    }
+
+    /// Release the exiting queue's connection before its tid can be reused.
+    /// # C: O(N_links + N_inputs)
+    pub(super) fn forget_thread_input(&mut self, tid: u64) {
+        if let Some(next) = self.inputs.unlink(tid) { self.rename_input(tid, next); }
+        else {
+            self.drop_input(tid);
+            if self.active_input == tid { self.active_input = 0; }
+        }
     }
 }
 

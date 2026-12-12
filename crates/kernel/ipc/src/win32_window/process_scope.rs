@@ -14,7 +14,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ProcessScope { classes: Vec<WindowClass>, winprocs: Option<winproc::WinProcs>,
     active_input: u64, scroll_track: scroll::track::ScrollTracker,
-    cursors: cursor_object::CursorIcons, current_cursor: u64, cursor_count: i32,
+    cursors: cursor_object::CursorIcons,
     raw_input: rawinput::RawRegistrations, pointer_frame: u32 }
 
 impl WindowManager {
@@ -97,15 +97,14 @@ impl WindowManager {
     fn take_scope(&mut self) -> ProcessScope {
         ProcessScope { classes: core::mem::take(&mut self.classes), winprocs: Some(core::mem::replace(&mut self.winprocs, winproc::WinProcs::new())),
             active_input: core::mem::take(&mut self.active_input), scroll_track: core::mem::take(&mut self.scroll_track),
-            cursors: core::mem::take(&mut self.cursors), current_cursor: core::mem::take(&mut self.current_cursor),
-            cursor_count: core::mem::take(&mut self.cursor_count), raw_input: core::mem::take(&mut self.raw_input),
+            cursors: core::mem::take(&mut self.cursors), raw_input: core::mem::take(&mut self.raw_input),
             pointer_frame: core::mem::take(&mut self.pointer_frame) }
     }
 
     fn put_scope(&mut self, scope: ProcessScope) {
         self.classes = scope.classes; self.winprocs = scope.winprocs.unwrap_or_else(winproc::WinProcs::new);
         self.active_input = scope.active_input; self.scroll_track = scope.scroll_track;
-        self.cursors = scope.cursors; self.current_cursor = scope.current_cursor; self.cursor_count = scope.cursor_count;
+        self.cursors = scope.cursors;
         self.raw_input = scope.raw_input; self.pointer_frame = scope.pointer_frame;
     }
 }

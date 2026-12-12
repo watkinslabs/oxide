@@ -63,7 +63,16 @@ pub(crate) fn clip_cursor_rect_for_current() -> Option<WindowRect> {
 pub(crate) fn show_cursor_for_current(show: bool) -> Option<i32> { with_state_mut(|state| state.show_cursor(show)) }
 
 /// # C: O(N_nt_processes)
-pub(crate) fn cursor_showing_for_current() -> bool { with_state(|state| state.cursor_showing()).unwrap_or(false) }
+pub(crate) fn desktop_cursor_for_current() -> Option<(u64, bool, (i32, i32))> {
+    let task = sched::live::current().filter(|task| task.is_nt_personality())?;
+    let mut entries = super::super::GUI.lock();
+    let index = super::super::owner::entry_index(&mut entries, &task.thread_group);
+    let view = &entries[index].windows;
+    let foreground = entries.iter().find(|entry| entry.foreground && entry.windows.same_desktop(view));
+    let state = foreground.map_or(view, |entry| &entry.windows).lock();
+    let (cursor, showing) = foreground.map_or((0, true), |_| state.foreground_cursor());
+    Some((cursor, showing, state.cursor_pos()))
+}
 
 /// # C: O(N_nt_processes)
 pub(crate) fn cursor_history_for_current() -> Option<Vec<CursorPos>> {

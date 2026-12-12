@@ -194,9 +194,8 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         SET_CURSOR_POS if args.len() >= 2 => owner::set_cursor_pos_for_current(args[0] as i32, args[1] as i32) as u64,
         GET_CURSOR_INFO if !args.is_empty() => {
             if args[0] == 0 { return Some(FALSE); }
-            let Some(point) = owner::cursor_pos_for_current() else { return Some(FALSE); };
-            let cursor = crate::nt_window::current_cursor_for_current().unwrap_or(0);
-            let bytes = encode_cursor_info(cursor, owner::cursor_showing_for_current(), point);
+            let Some((cursor, showing, point)) = owner::desktop_cursor_for_current() else { return Some(FALSE); };
+            let bytes = encode_cursor_info(cursor, showing, point);
             uaccess::copy_to_user(args[0], &bytes).is_ok() as u64
         }
         GET_CLIP_CURSOR if !args.is_empty() => {

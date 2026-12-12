@@ -288,7 +288,7 @@ pub enum QueueError { Full }
 const MESSAGE_QUEUE_LIMIT: usize = 10_000;
 
 #[derive(Default)]
-pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage>, quit: Option<i32>, keyboard: KeyboardState, caret: CaretState, caret_generation: u64, caret_blink: CaretBlink,
+pub struct MessageQueue { cursor_count: i32, next_message_id: u64, messages: VecDeque<QueuedMessage>, quit: Option<i32>, keyboard: KeyboardState, caret: CaretState, caret_generation: u64, caret_blink: CaretBlink,
     /// Private bitmap copy a `CaretPattern::Bitmap` caret inverts with.
     caret_image: Option<CaretImage>,
     /// Monotonic nanoseconds at which the owning thread last read this queue.
@@ -387,7 +387,7 @@ pub enum WindowError { NoSuchWindow, NoSuchClass, NoMemory, InvalidParent, Inval
 
 pub struct WindowManager { next: u32, next_end: u32, classes: Vec<WindowClass>, windows: Vec<(WindowId, OwnedWindow)>, rects: Vec<(WindowId, WindowRect)>, texts: Vec<(WindowId, Vec<u16>)>, dirty: Vec<(WindowId, PaintDamage)>, painting: Vec<(WindowId, PaintSession)>, queues: Vec<(u64, MessageQueue)>, timers: Vec<WindowTimer>, focus: Option<WindowId>, capture: Option<WindowId>, cursor: (i32, i32), buttons: u16, destroying: Vec<WindowId>, keyboard: KeyboardState, active: Option<WindowId>,
     /// Cursor and icon objects, the displayed cursor and its show-count.
-    cursors: cursor_object::CursorIcons, current_cursor: u64, cursor_count: i32,
+    cursors: cursor_object::CursorIcons, current_cursor: u64, input_thread: u64,
     /// Cursor clip rectangle, its last-change tick, and the position history.
     cursor_clip: Option<WindowRect>, cursor_change: u32,
     cursor_history: [cursor_pos::CursorPos; cursor_pos::CURSOR_HISTORY], cursor_latest: usize,
