@@ -85,7 +85,37 @@ Local evidence in `../lane-scratch/B4138b/` includes `uart.log`,
 `fps-enabled.png`, `relaunch.png`, `personal-save.png`, `spent.png` and
 `personal-load.png`. GNOME cached the settings-only entry during the live
 update. The save test used gtk-launch with the final desktop entry, verified
-byte-for-byte against the built image. Recheck saves via the grid at next boot.
+byte-for-byte against the built image. B4139 checked both arguments on a fresh grid launch.
+
+### B4139 D3D11 on Venus, 2026-12-12
+
+On hosts whose virglrenderer lacks VK_KHR_load_store_op_none or
+VK_KHR_maintenance6, run `bash tools/build-venus-renderer.sh` once. It builds
+the pinned virglrenderer 1.3.0 library and render server with Meson and
+Ninja against host EGL, GLX, GBM, libdrm, epoxy and Vulkan development files.
+Both live under `~/.local/lib/oxide/venus`. Only QEMU Venus launches use
+this directory. Stage the manifest's DXVK 3.2 archive in the Windows app
+cache. Warn the operator before `make qemu-x86-games GAMES_SMP=4`.
+
+The headless GNOME run on 24794b79f9 with the B4139 host and image changes
+used four vCPUs, release runtime 1dd4808d and the RTX 4090. Evidence lives in
+`../lane-scratch/B4139b/` (UART, QEMU logs, PNGs, captured samples).
+
+- The guest reported both Vulkan extensions. On a fresh grid launch DOOM
+  Retro created a D3D11 device at 11_1 and presented without SetRotation
+  errors or a D3D9 reset. F2 saved in the account profile, Ctrl fired
+  and mouse movement turned the player. In a separate diagnostic launch
+  through the same desktop entry, F3 restored the map. `hud-load.png`
+  shows DXVK 3.2, D3D11 FL11_1 and Venus on the 4090 during play. The
+  diagnostic HUD is absent from the shipped entry. Controller Start still
+  failed (KI-2372). Display metadata lookup reported missing EDID.
+- The D3D12 grid entry passed 600 frames with pixel ff00ff00 on the same
+  adapter. vkQuake entered a map via the controller menu and keyboard,
+  moved and turned, and the trigger changed 25 rounds to 24. Captured
+  gameplay audio peaks were 7072 for Freedoom and 11579 for LibreQuake.
+- GNOME Files and WordPad ran together. WordPad opened, edited, saved and
+  reopened a formatted RTF from Documents. No Microsoft Office binaries
+  were present. Track the shared Wine scripting failure in KI-2375.
 
 ## 2 Identity (decided)
 
@@ -115,7 +145,7 @@ byte-for-byte against the built image. Recheck saves via the grid at next boot.
 |---|---|---|
 | DONE | F1680-native-pe-exec | Native PE start: kernel PE format, kernel-mapped ntdll, one door for every start. Retire the Linux helper launcher and the `.exe` binfmt rule. Closes KI-1653. |
 | DESIGN | — | Ring-0 driver support: `.sys` loader, ntoskrnl/HAL export surface, IRQL, per-device ownership policy (GPU decided: Linux). Designed with the owner before any lane. |
-| IN PROGRESS | F1682, B3957, B3958, B4137 | Finish the desktop run in section 1. Resolve DOOM Retro D3D11 presentation (KI-2371) and HID input (KI-2372), retest latency (KI-1840), then verify both games on the visible desktop with speaker playback. Warn the operator first. |
+| IN PROGRESS | F1682, B3957, B3958, B4137–B4139 | D3D11 presentation verified (KI-2371). Resolve DOOM Retro HID input (KI-2372), retest latency (KI-1840), then verify both games on the visible desktop with speaker playback. Warn the operator first. |
 | TODO | — | Second wineserver audit pass: window, queue, hook, clipboard, class, winstation, input. Then fix lanes for it. |
 | DONE | F1681-shared-image-pages | KI-1640 image map address and mapping info: per-image address from the image ranges on the image's mapping record, held by sections and views (vm_file), released with the last; pe_image_info, version, name, export name. Placement at the map address not adopted (KI-1677). |
 | DONE | B3936-nt-unify-loader-remnants (#8073) | KI-1647 (unreachable library routines and kernel LdrLoadDll), KI-1648..1651 (exec details, debugger probe). |

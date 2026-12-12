@@ -38,6 +38,34 @@ pub struct GpuPlan {
     pub machine_suffix: String,
 }
 
+/// Use the per-user renderer installed by tools/build-venus-renderer.sh
+/// only for Venus. Keep the caller's library directories after it and leave
+/// the system loader configuration alone. # C: O(library path length)
+pub fn configure_venus(cmd: &mut std::process::Command, plan: &GpuPlan) -> Result<(), u8> {
+    let Some(object) = &plan.mem_object else { return Ok(()); };
+    cmd.args(["-object", object]);
+    let Some(home) = std::env::home_dir() else { return Ok(()); };
+    let dir = home.join(".local/lib/oxide/venus");
+    if dir.join("libvirglrenderer.so.1").is_file() {
+        if !dir.join("libexec/virgl_render_server").is_file() {
+            eprintln!("xtask qemu: missing Venus render server under {}, rerun bash tools/build-venus-renderer.sh", dir.display());
+            return Err(2);
+        }
+        let inherited = std::env::var_os("LD_LIBRARY_PATH");
+        let path = renderer_path(&dir, inherited.as_deref())
+            .map_err(|err| { eprintln!("xtask qemu: Venus library path: {err}"); 2u8 })?;
+        cmd.env("LD_LIBRARY_PATH", path);
+        eprintln!("xtask qemu: Venus renderer directory {}", dir.display());
+    }
+    Ok(())
+}
+
+fn renderer_path(dir: &std::path::Path, inherited: Option<&std::ffi::OsStr>)
+    -> Result<std::ffi::OsString, std::env::JoinPathsError> {
+    let rest = inherited.filter(|value| !value.is_empty()).into_iter().flat_map(std::env::split_paths);
+    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest))
+}
+
 /// Visible Venus window: GL is required for the blob scanout, and the window
 /// is never scaled, so the absolute tablet maps 1:1 onto guest pixels.
 const VENUS_WINDOW: &str = "gtk,gl=on,zoom-to-fit=off";
@@ -102,6 +130,20 @@ fn env_dim(key: &str, dflt: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_is_scoped_to_venus_and_preserves_the_library_search_path() {
+        let dir = std::path::Path::new("/home/test user/venus");
+        assert_eq!(renderer_path(dir, None).unwrap(), dir.as_os_str());
+        assert_eq!(renderer_path(dir, Some("".as_ref())).unwrap(), dir.as_os_str());
+        assert_eq!(renderer_path(dir, Some("/one:/two".as_ref())).unwrap(), "/home/test user/venus:/one:/two");
+        let mut command = std::process::Command::new("qemu");
+        configure_venus(&mut command, &gpu_plan(GpuKind::Plain, 1, 1, true, "4G", "1G")).unwrap();
+        assert_eq!(command.get_envs().count(), 0);
+        assert_eq!(command.get_args().count(), 0);
+        configure_venus(&mut command, &gpu_plan(GpuKind::Venus, 1, 1, true, "4G", "1G")).unwrap();
+        assert_eq!(command.get_args().count(), 2);
+    }
 
     #[test]
     fn unset_keeps_the_2d_device_and_ordinary_display() {

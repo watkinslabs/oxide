@@ -205,7 +205,7 @@ pub(super) fn qemu_run_aarch64_grub(
     c.args(&pcap_args);
     c.args(&share_args);
     c.args(&pmem_args);
-    if let Some(object) = gpu.mem_object.as_ref() { c.args(["-object", object.as_str()]); }
+    super::gpu::configure_venus(&mut c, &gpu)?;
     c.args([
         "-machine", machine.as_str(),
         "-cpu", "cortex-a72",

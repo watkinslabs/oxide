@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1093** — 1072 `OPEN`, 21 `IN-PROGRESS`.
+**Live issue count: 1094** — 1073 `OPEN`, 21 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1537,3 +1537,4 @@ representation, including every subauthority.
 | KI-2371 | IN-PROGRESS B4139-windows-d3d11-venus | DEFECT | high | [CLAIMED B4139-windows-d3d11-venus 2026-12-12] SDL abandons D3D11 during DOOM Retro startup and creates a D3D9 swap chain | B4137 on bcdcd5c9a9, two app grid launches. DXVK 2.7.1 logs D3D_FEATURE_LEVEL_11_1, DxgiSwapChain::SetRotation not implemented, then D3D9DeviceEx::ResetSwapChain. SDL 2.32.10 SDL_render_d3d11.c fails renderer initialization on this result. Check identity rotation support on Venus and prove D3D11 presentation without a D3D9 reset. | windows |
 | KI-2372 | OPEN | MISSING | high | Raw Input exposes no HID gamepad device or reports to SDL in DOOM Retro | B4137 bcdcd5c9a9. Guest event6 delivered 288 bytes and vkQuake took the pad. Two DOOM Retro app grid launches missed it. With SDL_JOYSTICK_RAWINPUT=0 for diagnosis only, Start, A, right stick and trigger worked (50 to 49). SDL_xinputjoystick.c yields to active Raw Input. ipc win32_window rawinput devices lists only keyboard and mouse. Connect the live HID device, preparsed data and reports then repeat with the stock launcher. | windows |
 | KI-2374 | OPEN | MISSING | med | Freedoom sound effects play but MIDI has no synthesizer port | B4137 doom2-console.png and diagnostic launch output in uart.log. MIDI mapper reported no software synthesizer port and ALSA could not open /dev/snd/seq. Check music separately from the WASAPI effects stream. | windows |
+| KI-2375 | OPEN | DEFECT | med | VBScript cannot activate Msxml2.DOMDocument.3.0 through cscript even though direct MSXML activation passes | B4139 GNOME release 1dd4808d, cscript.exe Check.vbs. Scripting.FileSystemObject wrote a log and WScript.Shell resolved USERNAME. Ten CreateObject attempts for Msxml2.DOMDocument.3.0 returned 0x1ad. Wine reported create_ax_site IServiceProvider 80004002. Wine 11.16 vbscript/global.c set_object_site treats a missing AX site as E_OUTOFMEMORY. Stock 11.16 cscript under Xvfb reproduced all ten errors with the same interface failure, see lane-scratch/B4139/check.vbs and cscript.log. All seven native msxml3 units passed in the B4139 Wine run. Distinct from KI-2347. | windows |
