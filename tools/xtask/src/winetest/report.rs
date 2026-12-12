@@ -11,12 +11,20 @@ const RANK_ROWS: usize = 60;
 #[derive(Debug, Default)]
 pub(crate) struct Side { pub order: Vec<(String, String)>, pub units: BTreeMap<(String, String), UnitResult> }
 
-/// An empty run or a unit that executed no checks cannot prove compatibility.
-/// Report individual Wine skips separately from the per-unit verdict.
-/// # C: O(units)
-pub(crate) fn accepted(side: &Side) -> bool {
+// Wine's generated packing tests use C_ASSERT at compile time. They still
+// have to run and print a clean summary on both systems. A zero count in
+// any other unit, or a skip in place of a packing test, is not evidence.
+fn unit_passed(key: &(String, String), result: &UnitResult, base: &Side) -> bool {
+    if result.outcome != Outcome::Pass { return false; }
+    if result.counts.executed > 0 { return true; }
+    key.1 == "generated" && result.counts == Default::default() &&
+        base.units.get(key).is_some_and(|r| r.outcome == Outcome::Pass && r.counts == Default::default())
+}
+
+/// # C: O(units log units)
+pub(crate) fn accepted(side: &Side, base: &Side) -> bool {
     !side.units.is_empty() && side.units.len() == side.order.len() &&
-        side.units.values().all(|r| r.outcome == Outcome::Pass && r.counts.executed != 0)
+        side.units.iter().all(|(key, result)| unit_passed(key, result, base))
 }
 
 /// Build a side from its manifest, runner rows and a log lookup.
@@ -133,12 +141,13 @@ pub(crate) fn render(status: &str, oxide: &Side, base: &Side) -> String {
     }
     per.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
     for (m, lost, failing, units) in per { s.push_str(&format!("| {m} | {lost} | {failing} | {} |\n", units.join(" "))); }
-    s.push_str("\n## Acceptance failures\n\nIncludes failures shared with stock Wine and units with no executed checks.\n\n");
+    s.push_str("\n## Acceptance failures\n\nIncludes failures shared with stock Wine and empty runtime tests. Generated packing tests use compile-time assertions and must return clean summaries on both systems.\n\n");
     s.push_str("| Unit | Oxide | Stock Wine | Oxide checks | Skipped |\n|---|---|---|---|---|\n");
-    for ((module, unit), result) in &oxide.units {
-        if result.outcome == Outcome::Pass && result.counts.executed > 0 { continue; }
+    for (key, result) in &oxide.units {
+        if unit_passed(key, result, base) { continue; }
+        let (module, unit) = key;
         let verdict = if result.outcome == Outcome::Pass { "empty" } else { result.outcome.label() };
-        let reference = base.units.get(&(module.clone(), unit.clone())).map_or("not-run", |r| r.outcome.label());
+        let reference = base.units.get(key).map_or("not-run", |r| r.outcome.label());
         s.push_str(&format!("| {module}:{unit} | {verdict} | {reference} | {} | {} |\n", result.counts.executed, result.counts.skipped));
     }
     s

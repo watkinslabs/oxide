@@ -127,8 +127,10 @@ Use an absolute `WINETEST_OUT` to keep separate runs. The default report
 is `../lane-scratch/winetest/acceptance/report.md`.
 
 Acceptance requires an active desktop, a fresh result for every unit on
-both sides and at least one executed check with a passing verdict for
-each Oxide unit. Wine skips are counted separately. A stock failure
+both sides and a passing verdict for each Oxide unit. Each runtime test
+must execute checks. Wine's generated structure packing tests use compile-time
+assertions and require clean summaries on both systems when they report zero
+runtime checks. Wine skips are counted separately. A stock failure
 does not excuse an Oxide failure. Use `make winetest-x86` with
 `WINETEST_MODULES`, `WINETEST_UNITS` and a scratch `WINETEST_REPORT` for
 focused reproductions. Keep testing the desktop workflows above and actual
