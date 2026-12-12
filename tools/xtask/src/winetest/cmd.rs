@@ -43,8 +43,13 @@ pub(crate) fn cmd_winetest_report(rest: &[String]) -> Result<(), u8> {
     let manifest = read(&ox.join("units.tsv"));
     if manifest.is_empty() { eprintln!("xtask winetest-report: {}/units.tsv missing", ox.display()); return Err(1); }
     let status = parse_arg(rest, "--status").unwrap_or_else(|| "MEASURED.".into());
-    let md = render(&status, &load(&ox, &manifest), &load(&base, &manifest));
+    let oxide = load(&ox, &manifest);
+    let md = render(&status, &oxide, &load(&base, &manifest));
     std::fs::write(&out, md).map_err(|e| { eprintln!("xtask winetest-report: {out}: {e}"); 1u8 })?;
     println!("xtask winetest-report: wrote {out}");
+    if rest.iter().any(|arg| arg == "--require-pass") && !super::report::accepted(&oxide) {
+        eprintln!("winetest: acceptance failed, every Oxide unit must pass with executed checks");
+        return Err(1);
+    }
     Ok(())
 }

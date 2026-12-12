@@ -117,6 +117,24 @@ used four vCPUs, release runtime 1dd4808d and the RTX 4090. Evidence lives in
   reopened a formatted RTF from Documents. No Microsoft Office binaries
   were present. Track the shared Wine scripting failure in KI-2375.
 
+### Wine acceptance on x86-64
+
+Run `make winetest-acceptance-x86` from the kernel working tree. The runner
+builds Wine, inventories the generated DLL and program test lists, then
+runs the same PE tests under stock Wine on Xvfb and in a fresh GNOME guest.
+The Wine 11.16 build on this host has 886 units across 344 modules.
+Use an absolute `WINETEST_OUT` to keep separate runs. The default report
+is `../lane-scratch/winetest/acceptance/report.md`.
+
+Acceptance requires an active desktop, a fresh result for every unit on
+both sides and at least one executed check with a passing verdict for
+each Oxide unit. Wine skips are counted separately. A stock failure
+does not excuse an Oxide failure. Use `make winetest-x86` with
+`WINETEST_MODULES`, `WINETEST_UNITS` and a scratch `WINETEST_REPORT` for
+focused reproductions. Keep testing the desktop workflows above and actual
+Office applications separately. A script can fail to create a COM object
+even when every direct MSXML test passes (KI-2375).
+
 ## 2 Identity (decided)
 
 | Rule | Meaning |

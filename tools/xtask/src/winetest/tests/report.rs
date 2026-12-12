@@ -1,5 +1,20 @@
 use super::*;
 
+#[test]
+fn acceptance_requires_nonempty_passing_units_even_when_stock_wine_fails() {
+    assert!(!accepted(&Side::default()));
+    assert!(!accepted(&base()));
+    assert!(!accepted(&oxide()));
+    let manifest = "ntdll\tntdll_test.exe\tatom\n";
+    let rows = "ntdll\tatom\t0\t1\n";
+    assert!(!accepted(&build_side(manifest, "", |_, _| unreachable!())));
+    let empty = build_side(manifest, rows, |_, u| summary(u, 0, 0));
+    assert!(!accepted(&empty));
+    assert!(render("sample", &empty, &base()).contains("| ntdll:atom | empty |"));
+    assert!(!accepted(&build_side(manifest, rows, |_, _| String::new())));
+    assert!(accepted(&build_side(manifest, rows, |_, u| summary(u, 1, 0))));
+}
+
 const MANIFEST: &str = "ntdll\tntdll_test.exe\tatom\nntdll\tntdll_test.exe\tfile\nntdll\tntdll_test.exe\tpath\nversion\tversion_test.exe\tinfo\n";
 
 fn summary(unit: &str, n: u64, fails: u64) -> String {

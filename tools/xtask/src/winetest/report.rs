@@ -11,6 +11,14 @@ const RANK_ROWS: usize = 60;
 #[derive(Debug, Default)]
 pub(crate) struct Side { pub order: Vec<(String, String)>, pub units: BTreeMap<(String, String), UnitResult> }
 
+/// An empty run or a unit that executed no checks cannot prove compatibility.
+/// Report individual Wine skips separately from the per-unit verdict.
+/// # C: O(units)
+pub(crate) fn accepted(side: &Side) -> bool {
+    !side.units.is_empty() && side.units.len() == side.order.len() &&
+        side.units.values().all(|r| r.outcome == Outcome::Pass && r.counts.executed != 0)
+}
+
 /// Build a side from its manifest, runner rows and a log lookup.
 /// Units the runner never reached are `NotRun`; rows outside the manifest are ignored.
 /// # C: O(units + total log bytes)
@@ -102,6 +110,11 @@ pub(crate) fn render(status: &str, oxide: &Side, base: &Side) -> String {
     s.push_str(&format!("| **total** | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n\n", o.units, o.pass, o.fail, o.crash, o.timeout, o.not_run,
         o.failed_checks, b.pass, b.fail, b.crash, b.timeout, b.failed_checks, pct(o.pass, o.units), pct(b.pass, b.units)));
     s.push_str(&format!("Checks executed: oxide {} / baseline {}.\n\n", o.checks, b.checks));
+    for (name, side) in [("Oxide", oxide), ("Baseline", base)] {
+        let skipped: u64 = side.units.values().map(|r| r.counts.skipped).sum();
+        let empty = side.units.values().filter(|r| r.outcome == Outcome::Pass && r.counts.executed == 0).count();
+        s.push_str(&format!("{name} reported {skipped} skips and {empty} successful exits with zero checks.\n\n"));
+    }
     let regs = regressions(oxide, base);
     s.push_str(&format!("## 2\n\nOxide-only failures, ranked ({} units; lost units first, then by excess failed checks; top {RANK_ROWS}).\n\n", regs.len()));
     s.push_str("| # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |\n|---|---|---|---|---|---|---|\n");
@@ -120,6 +133,14 @@ pub(crate) fn render(status: &str, oxide: &Side, base: &Side) -> String {
     }
     per.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
     for (m, lost, failing, units) in per { s.push_str(&format!("| {m} | {lost} | {failing} | {} |\n", units.join(" "))); }
+    s.push_str("\n## Acceptance failures\n\nIncludes failures shared with stock Wine and units with no executed checks.\n\n");
+    s.push_str("| Unit | Oxide | Stock Wine | Oxide checks | Skipped |\n|---|---|---|---|---|\n");
+    for ((module, unit), result) in &oxide.units {
+        if result.outcome == Outcome::Pass && result.counts.executed > 0 { continue; }
+        let verdict = if result.outcome == Outcome::Pass { "empty" } else { result.outcome.label() };
+        let reference = base.units.get(&(module.clone(), unit.clone())).map_or("not-run", |r| r.outcome.label());
+        s.push_str(&format!("| {module}:{unit} | {verdict} | {reference} | {} | {} |\n", result.counts.executed, result.counts.skipped));
+    }
     s
 }
 

@@ -75,7 +75,7 @@ TRIM_ROOTFS_CACHE  = $(XTASK) gc --keep 1000000 --cache-keep $(ROOTFS_CACHE_KEEP
         smoke-ata-sat smoke-ata-sat-x86 smoke-ata-sat-arm \
         smoke-usb-scsi smoke-usb-scsi-x86 smoke-usb-scsi-arm \
         hosted-gate hosted-gate-affected test-build-gate test-build-gate-affected test-build-check-selftest \
-        smoke-hostshare smoke-hostshare-x86 smoke-hostshare-arm smoke-windows-notepad-x86 windows-notepad-acceptance-x86 winetest-x86 windows-nt-transition-test \
+        smoke-hostshare smoke-hostshare-x86 smoke-hostshare-arm smoke-windows-notepad-x86 windows-notepad-acceptance-x86 winetest-x86 winetest-acceptance-x86 windows-nt-transition-test \
         smoke-ping smoke-ping-x86 smoke-ping-arm smoke-network-native-pci-x86 \
         stack-gate-baseline-x86 stack-gate-baseline-arm stack-report \
         build-cache-status build-cache-seed build-cache-gc build-cache-gc-apply build-cache-selftest \
@@ -1017,6 +1017,11 @@ windows-notepad-acceptance-x86:
 # Knobs: WINETEST_BUILD, WINETEST_OUT, WINETEST_UNIT_TIMEOUT, WINETEST_PARALLEL.
 winetest-x86:
 	./tools/winetest/run.py
+
+# All Wine x64 DLL and program units. Writes WINETEST_OUT/report.md before
+# returning failure for failed, crashed, timed out, empty or missing units.
+winetest-acceptance-x86:
+	WINETEST_ACCEPTANCE=1 ./tools/winetest/run.py
 
 # Native Win32 window/message/GDI service smoke. The userspace probe is built
 # for the selected guest architecture and injected only into the disposable
