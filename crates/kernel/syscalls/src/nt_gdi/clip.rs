@@ -40,36 +40,14 @@ pub(crate) fn exclude_clip_region_for_current(dc: u64, region: &ipc::win32_windo
 /// Return region complexity, never an NTSTATUS disguised as a region value. # C: O(processes + DCs)
 pub(crate) fn intersect_clip_rect_for_current(dc: u64, rect: Rect) -> u64 {
     let Ok(dc) = u32::try_from(dc) else { return CLIP_ERROR as u64; };
-    let Ok(_gate) = lifecycle::ClientGate::acquire_current() else { return CLIP_ERROR as u64; };
-    let Some(current) = sched::live::current() else { return CLIP_ERROR as u64; };
-    let mut entries = GDI.lock();
-    let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))) else { return CLIP_ERROR as u64; };
-    entry.state.intersect_clip_rect(dc, rect).unwrap_or(CLIP_ERROR) as u64
+    dc_state::with_dc_page(dc, |state| state.intersect_clip_rect(dc, rect)).unwrap_or(CLIP_ERROR) as u64
 }
 
-/// Effective-clip snapshot in the DC's logical coordinates, the box
-/// GetClipBox answers and a default erase fills: the device box with the
-/// record's MM_TEXT translation, the one every fill lands under, taken back
-/// off. # C: O(processes + DCs)
+/// Map the effective device clip back through the current client page.
+/// # C: O(processes + DCs + region operations)
 pub(crate) fn app_clip_box_snapshot_for_current(dc: u64) -> Result<(u32, Rect), u64> {
     let handle = u32::try_from(dc).map_err(|_| CLIP_ERROR as u64)?;
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| CLIP_ERROR as u64)?;
-    let current = sched::live::current().ok_or(CLIP_ERROR as u64)?;
-    let (kind, rect) = {
-        let entries = GDI.lock();
-        let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(CLIP_ERROR as u64)?;
-        entry.state.get_app_clip_box(handle).map_err(|_| CLIP_ERROR as u64)?
-    };
-    // Usercopy of the bound record follows the owner lock's release.
-    let origin = match text::snapshot_binding(dc) {
-        Ok((_, Some(binding))) => binding.read_text_attr(handle).ok()
-            .and_then(|bytes| syscall::nt_gdi_client::decode_fill(&bytes, handle).ok()).map(|(_, _, origin)| origin),
-        _ => None,
-    };
-    let Some(origin) = origin else { return Ok((kind, rect)); };
-    let (left, top, right, bottom) = syscall::nt_gdi_client::logical_clip_box((rect.left, rect.top, rect.right, rect.bottom), origin)
-        .ok_or(CLIP_ERROR as u64)?;
-    Ok((kind, Rect { left, top, right, bottom }))
+    dc_state::with_dc_page(handle, |state| state.logical_clip_box(handle)).map_err(|_| CLIP_ERROR as u64)
 }
 
 /// Initialize the complete signed RECT from one effective-clip snapshot. # C: O(processes + DCs)

@@ -126,15 +126,18 @@ fn ext_select_clip_rgn(dc: u64, region: u64, mode: i32) -> u64 {
 }
 
 fn ext_create_region(xform: u64, count: u32, data: u64) -> u64 {
-    // A world transform on region data is a separate owner surface; refuse it rather
-    // than silently creating an untransformed region.
-    if xform != 0 || data == 0 { return NO_HANDLE; }
+    if data == 0 { return NO_HANDLE; }
+    let transform = if xform == 0 { None } else {
+        let mut raw = [0u8; ipc::win32_gdi::XFORM_BYTES];
+        if uaccess::copy_from_user(&mut raw, xform).is_err() { return NO_HANDLE; }
+        Some(ipc::win32_gdi::Xform::from_le_bytes(&raw))
+    };
     let Ok(count) = usize::try_from(count) else { return NO_HANDLE; };
     let mut bytes = alloc::vec::Vec::new();
     if bytes.try_reserve(count).is_err() { return NO_HANDLE; }
     bytes.resize(count, 0);
     if uaccess::copy_from_user(&mut bytes, data).is_err() { return NO_HANDLE; }
-    shape::create_region_from_data(bytes).map_or(NO_HANDLE, u64::from)
+    shape::create_region_from_data(bytes, transform).map_or(NO_HANDLE, u64::from)
 }
 
 fn rect_in_region(region: u64, rect: u64) -> u64 {
@@ -156,7 +159,7 @@ fn get_region_data(region: u64, count: u32, data: u64) -> u64 {
 
 fn get_random_rgn(dc: u64, region: u64, code: i32) -> u64 {
     let (Some(dc), Some(target)) = (handle(dc), handle(region)) else { return RGN_FAILED; };
-    match shape::random_region(dc, encode::region_code(code)) {
+    match shape::random_region(dc, encode::region_code(code), code as u32 & encode::RGN_MIRROR_RTL != 0) {
         Err(_) => RGN_FAILED,
         Ok(None) => RGN_ABSENT,
         Ok(Some(source)) => if shape::store_region(target, source).is_ok() { RGN_PRESENT } else { RGN_FAILED },

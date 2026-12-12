@@ -106,3 +106,17 @@ fn degenerate_rectangles_in_region_data_contribute_no_coverage() {
     let region = region_from_data(&bytes).unwrap();
     assert_eq!(bands::canonical(&region).unwrap(), [r(0, 0, 4, 4)]);
 }
+
+#[test]
+fn transformed_region_data_rounds_each_corner_and_preserves_skew() {
+    use crate::win32_gdi::Xform;
+    let image = region_data_bytes(&PaintRegion::from_rect(r(111, 222, 333, 444)).unwrap()).unwrap();
+    let scale = Xform { m11: 0.5, m22: 0.5, dx: 20.0, dy: 40.0, ..Xform::IDENTITY };
+    assert_eq!(region_from_data_mapped(&image, Some(scale)).unwrap().rects(), &[r(76, 151, 187, 262)]);
+    let image = region_data_bytes(&PaintRegion::from_rect(r(0, 0, 4, 4)).unwrap()).unwrap();
+    let skew = Xform { m21: 1.0, ..Xform::IDENTITY };
+    let region = region_from_data_mapped(&image, Some(skew)).unwrap();
+    assert!(!pt_in_region(&region, 0, 3));
+    assert!(pt_in_region(&region, 5, 3));
+    assert!(region_from_data_mapped(&image[..image.len() - 1], Some(skew)).is_err());
+}

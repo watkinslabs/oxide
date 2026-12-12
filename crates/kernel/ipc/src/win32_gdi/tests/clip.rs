@@ -124,3 +124,23 @@ fn bitblt_honors_destination_clip_but_does_not_apply_source_dc_clip() {
     owner.bitblt(dst, 0, 0, src, 0, 0, 3, 1).unwrap();
     assert_eq!(owner.pixels(dst).unwrap(), &[0, 2, 0]);
 }
+
+#[test]
+fn changing_layout_keeps_the_physical_clip_and_mirrors_offsets() {
+    use crate::win32_gdi::LAYOUT_RTL;
+    let mut owner = GdiManager::new();
+    let dc = owner.create_dc(100, 100).unwrap();
+    let mut page = owner.page_attr(dc).unwrap();
+    page.layout = LAYOUT_RTL;
+    owner.load_page(dc, page).unwrap();
+    owner.intersect_clip_rect(dc, rect(10, 10, 20, 20)).unwrap();
+    assert_eq!(owner.get_app_clip_box(dc), Ok((SIMPLE_REGION, rect(80, 10, 90, 20))));
+    assert_eq!(owner.logical_clip_box(dc), Ok((SIMPLE_REGION, rect(10, 10, 20, 20))));
+    let snapshot = owner.clip_snapshot(dc, RGN_CODE_CLIP, true).unwrap().unwrap();
+    assert_eq!(snapshot.rects()[0].left, 10);
+    assert_eq!(owner.clip_snapshot(dc, RGN_CODE_CLIP, false).unwrap().unwrap().rects()[0].left, 80);
+    owner.offset_clip_rgn(dc, 5, 5).unwrap();
+    page.layout = 0;
+    owner.load_page(dc, page).unwrap();
+    assert_eq!(owner.get_app_clip_box(dc), Ok((SIMPLE_REGION, rect(75, 15, 85, 25))));
+}
