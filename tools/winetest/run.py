@@ -429,6 +429,9 @@ def drive(qemu, uart_p, uart_log, share):
     log(f"runner started: {units} units, budget {budget}s")
     last = -1
     while not (share / "out/DONE").exists():
+        error = share / "out/ERROR"
+        if error.exists():
+            die(f"guest runner failed: {error.read_text().strip()}. See {share / 'out/guest-run.log'}")
         if qemu.poll() is not None:
             log("guest exited before the runner finished")
             return read
