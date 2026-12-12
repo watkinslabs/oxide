@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1093** — 1074 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 1094** — 1075 `OPEN`, 19 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1537,3 +1537,4 @@ representation, including every subauthority.
 | KI-2374 | OPEN | MISSING | med | Freedoom sound effects play but MIDI has no synthesizer port | B4137 doom2-console.png and diagnostic launch output in uart.log. MIDI mapper reported no software synthesizer port and ALSA could not open /dev/snd/seq. Check music separately from the WASAPI effects stream. | windows |
 | KI-2375 | OPEN | DEFECT | med | VBScript cannot activate Msxml2.DOMDocument.3.0 through cscript even though direct MSXML activation passes | B4139 GNOME release 1dd4808d, cscript.exe Check.vbs. Scripting.FileSystemObject wrote a log and WScript.Shell resolved USERNAME. Ten CreateObject attempts for Msxml2.DOMDocument.3.0 returned 0x1ad. Wine reported create_ax_site IServiceProvider 80004002. Wine 11.16 vbscript/global.c set_object_site treats a missing AX site as E_OUTOFMEMORY. Stock 11.16 cscript under Xvfb reproduced all ten errors with the same interface failure, see lane-scratch/B4139/check.vbs and cscript.log. All seven native msxml3 units passed in the B4139 Wine run. Distinct from KI-2347. | windows |
 | KI-2376 | OPEN | DEFECT | med | GNOME x86_64 guest cp faults while staging the full Wine test inventory from 9p | B4140 first full boot on 5dda10c1c0, /home/nd/oxide/lane-scratch/B4140/full/share/out/guest-run.log. cp /mnt/wt/bin/*.exe /windows/c/winetest/ (345 files, 328 MiB) segfaulted before the first test. Determine whether argument length, 9p or the copy itself triggered it. | exec |
+| KI-2377 | OPEN | DEFECT | med | DXVK reports submission timeouts on llvmpipe even after Wine D3D10 device and effect units report pass | B4140 GNOME x64 headless default graphics path. See /home/nd/oxide/lane-scratch/B4140/retry/share/out/logs/d3d10/{device,effect}.log. 218 and 5041 checks, zero failures, followed in combined logs by DxvkSubmissionQueue GPU likely hung. d2d1 timed out. Compare isolated llvmpipe and Venus before assigning cause. | windows |

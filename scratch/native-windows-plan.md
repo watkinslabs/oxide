@@ -124,13 +124,20 @@ builds Wine, inventories the generated DLL and program test lists, then
 runs the same PE tests under stock Wine on Xvfb and in a fresh GNOME guest.
 The Wine 11.16 build on this host has 886 units across 344 modules.
 Use an absolute `WINETEST_OUT` to keep separate runs. The default report
-is `../lane-scratch/winetest/acceptance/report.md`.
+is `../lane-scratch/winetest/acceptance/report.md`. Run one VM at a time.
+The full command finishes the guest before starting the host comparison.
+On a busy Linux workstation with systemd, a user scope can bound the job,
+for example `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 make winetest-acceptance-x86 WINETEST_PARALLEL=1`.
+Check available memory first. A limit exceeded during the run invalidates
+the result. Serial execution also isolates desktop input tests (KI-2059).
 
 Acceptance requires an active desktop, a fresh result for every unit on
 both sides and a passing verdict for each Oxide unit. Each runtime test
 must execute checks. Wine's generated structure packing tests use compile-time
 assertions and require clean summaries on both systems when they report zero
-runtime checks. Wine skips are counted separately. A stock failure
+runtime checks. Wine skips are counted separately. Interactive-only units
+such as `cryptext:cryptext` leave acceptance incomplete in headless mode.
+Record manual coverage separately. A stock failure
 does not excuse an Oxide failure. Use `make winetest-x86` with
 `WINETEST_MODULES`, `WINETEST_UNITS` and a scratch `WINETEST_REPORT` for
 focused reproductions. Keep testing the desktop workflows above and actual
