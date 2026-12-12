@@ -100,3 +100,13 @@ fn a_null_request_and_a_created_pen_reach_the_object_owner() {
     assert_eq!(gdi.pen_description(stock, 0).unwrap().style, PS_NULL);
     assert_eq!(gdi.create_ext_pen(COSMETIC_SOLID, 4, BS_SOLID, 0, &[]), Err(GdiError::InvalidDimensions));
 }
+
+#[test]
+fn geometric_pen_admits_only_defined_kernel_brush_styles() {
+    for style in [BS_SOLID, BS_NULL, super::super::super::brush::BS_HATCHED, BS_PATTERN, BS_DIBPATTERNPT] {
+        assert!(admit_ext_pen(GEOMETRIC_SOLID, 3, style, 0, &[]).is_ok());
+    }
+    for style in [4, 5, 7, 8, 9, 10, u32::MAX] {
+        assert_eq!(admit_ext_pen(GEOMETRIC_SOLID, 3, style, 0, &[]), Err(GdiError::InvalidDimensions));
+    }
+}

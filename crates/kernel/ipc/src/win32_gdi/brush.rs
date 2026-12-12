@@ -9,7 +9,7 @@ pub use pattern::{SharedDcColors, Fill, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OP
 mod logical;
 #[path = "brush/dither.rs"]
 mod dither;
-pub use logical::{LogBrush, LOGBRUSH_BYTES, BS_DIBPATTERN, BS_PATTERN, xrgb_colorref};
+pub use logical::{LogBrush, LOGBRUSH_BYTES, BS_HATCHED, BS_DIBPATTERN, BS_PATTERN, xrgb_colorref};
 
 pub const TYPE_BRUSH: u32 = 0x10_0000;
 const WHITE_BRUSH: u32 = 0;
