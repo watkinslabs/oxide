@@ -64,8 +64,12 @@ struct Object {
 }
 
 /// Per-process cursor and icon object table.
-#[derive(Default)]
 pub struct CursorIcons { objects: Vec<Object>, next: u64 }
+
+// A fresh process scope must reserve NULL just like the initial desktop.
+impl Default for CursorIcons {
+    fn default() -> Self { Self::new() }
+}
 
 /// What `NtUserGetIconInfo` answers about one object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
