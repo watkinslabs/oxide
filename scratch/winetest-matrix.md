@@ -1,5 +1,47 @@
 # Wine conformance matrix
 
+## B4146 Mapped drawing and extended pens, 2026-12-12
+
+The second x64 GNOME boot passed 10 of 12 units. Both runtimes ran
+2,383,735 checks. Stock Wine passed all 12 units. The first boot covered
+11 units and 41 drawing checks. The second added gdi32:dib, excluded
+invalid pixel reads from glyph detection and checked mirrored PaintRgn.
+
+Repeat B4145 with `WINETEST_PROBES=draw_map,clip_map,blit_map` and append
+`gdi32:pen,gdi32:dib` to the unit list. Reports and logs are in
+`../lane-scratch/B4146/{result.md,result2.md,vm,guest2}`.
+
+| Unit | First failures | Final failures | Stock failures | Final Oxide checks |
+|---|---:|---:|---:|---:|
+| windowscodecs:bitmap | 0 | 0 | 0 | 659 |
+| user32:cursoricon | 0 | 0 | 0 | 5225 |
+| user32:dialog | 0 | 0 | 0 | 1006 |
+| oleaut32:olepicture | 0 | 0 | 0 | 3907 |
+| gdi32:clipping | 2 | 2 | 0 | 129 |
+| gdi32:dib | unrun | 266 | 0 | 2369703 |
+| gdi32:mapping | 0 | 0 | 0 | 477 |
+| gdi32:palette | 0 | 0 | 0 | 1618 |
+| gdi32:pen | 69 | 0 | 0 | 907 |
+| probe:draw_map | 0 | 0 | 0 | 45 |
+| probe:clip_map | 0 | 0 | 0 | 18 |
+| probe:blit_map | 0 | 0 | 0 | 24 |
+
+The pen failures were invalid request handling and undefined brush styles
+(KI-2384). The drawing probe checks scaled fills, strokes, current position,
+glyph presence, opaque backgrounds, mirrored regions and world transforms
+(KI-2004, KI-2168). Advanced glyph transforms remain in KI-2385.
+
+Compared with B4083 boot 1, dib.c:1426 bounds failures fell from 16 to
+zero. RTL hash failures fell from 14 to one on r10g10b10. That case is
+among 209 remaining drawing hashes at line 1462 (KI-2167). There are
+50 text comparisons (KI-2386), five flood fill failures and two unexpected
+successes in flood fill todo blocks (KI-2387). The two clipping counts
+are unchanged unexpected successes at clipping.c:229 and 271. The short
+header last error remains open in KI-2383.
+
+Hosted tests passed for 621 GDI, 39 client ABI, 82 syscall and 91
+Windows call surface checks. This run did not launch Office or games.
+
 ## B4145 GDI clipping and region transforms, 2026-12-12
 
 The x64 GNOME guest ran native Wine 11.16 PE units and probes. Stock Wine

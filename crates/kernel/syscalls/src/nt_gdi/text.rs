@@ -42,15 +42,24 @@ fn with_dc<R>(dc: u64, action: impl FnOnce(&mut GdiManager, u32) -> Result<R, Gd
 /// No GDI lock or borrowed surface crosses the native callback boundary.
 /// # C: O(processes + DCs + fonts)
 pub(crate) fn text_snapshot_for_current(dc: u64) -> Result<TextState, u64> {
+    mapped_text_snapshot(dc).map(|(state, _)| state)
+}
+
+/// Keep the text fields and page from one client record. # C: O(processes + DCs)
+pub(crate) fn mapped_text_snapshot(dc: u64) -> Result<(TextState, ipc::win32_gdi::DcAttr), u64> {
     let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let (mut state, binding) = snapshot_binding(dc)?;
+    let mut attr = with_dc(dc, |gdi, handle| gdi.dc_attr(handle))?;
     if let Some(binding) = binding {
-        let (shared, origin) = binding.text_snapshot(dc as u32).map_err(|_| STATUS_INVALID_PARAMETER)?;
-        state.origin = origin;
+        let (shared, page) = binding.text_snapshot(dc as u32).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        attr.page = page;
+        attr.update_xforms();
+        state.origin = (i64::from(page.vport_org.x) - i64::from(page.wnd_org.x),
+            i64::from(page.vport_org.y) - i64::from(page.wnd_org.y));
         state.attributes = ipc::win32_gdi::TextAttributes { foreground: shared.foreground, background: shared.background,
             background_mode: shared.background_mode, alignment: shared.alignment, current_position: shared.current_position };
     }
-    Ok(state)
+    Ok((state, attr))
 }
 
 pub(super) fn snapshot_binding(dc: u64) -> Result<(TextState, Option<client::ClientBinding>), u64> {

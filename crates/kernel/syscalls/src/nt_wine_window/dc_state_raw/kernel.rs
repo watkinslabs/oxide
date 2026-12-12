@@ -13,10 +13,10 @@ const FLOAT_BYTES: usize = 4;
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     let count = argument_count(ordinal)?;
     let Some(full) = crate::nt_wine_window::raw_gather::gather(args, count) else { return Some(failure(ordinal)); };
-    super::route(ordinal, &full[..count.min(MAX_ARGUMENTS)], |call| execute(ordinal, call))
+    super::route(ordinal, &full[..count.min(MAX_ARGUMENTS)], execute)
 }
 
-fn execute(ordinal: u64, call: Call) -> u64 {
+fn execute(call: Call) -> u64 {
     match call {
         Call::Constant(value) => value,
         Call::SaveDc { dc } => u64::from(with_dc_page(dc, |state| state.save_dc(dc)).unwrap_or(0)),
@@ -58,16 +58,30 @@ fn execute(ordinal: u64, call: Call) -> u64 {
         // make every metafile DC unusable.
         Call::CreateMetafileDc => crate::nt_gdi::create_display_dc_for_current(0, 0, super::OPEN_METAFILE_DC).map(u64::from).unwrap_or(0),
         Call::ExtCreatePen { style, width, brush_style, color: colorref, client_hatch, style_count, style_bits } => {
+            use ipc::win32_gdi::{PS_STYLE_MASK, PS_USERSTYLE, MAX_STYLE_ENTRIES};
+            if style & PS_STYLE_MASK == PS_USERSTYLE {
+                // A nonpositive signed count preserves the caller's last error.
+                if (style_count as i32) <= 0 { return 0; }
+                if style_count as usize > MAX_STYLE_ENTRIES || style_bits == 0 { return invalid_pen(); }
+            } else if style_count != 0 || style_bits != 0 {
+                return invalid_pen();
+            }
             let Some(entries) = read_style_entries(style_bits, style_count) else { return 0; };
             let Ok(color) = syscall::nt_gdi_client::colorref_to_xrgb(colorref) else { return 0; };
             match create_object_for_current(|state| state.create_ext_pen_logged(style, width, brush_style, color, &entries, colorref, client_hatch),
                 |state, handle| state.delete_pen(handle)) {
                 Ok(handle) => u64::from(handle),
-                Err(LifecycleError::Canonical(_)) => failure(ordinal),
+                Err(LifecycleError::Canonical(ipc::win32_gdi::GdiError::InvalidDimensions)) => invalid_pen(),
                 Err(_) => 0,
             }
         }
     }
+}
+
+fn invalid_pen() -> u64 {
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    crate::nt_window::report_last_error(ERROR_INVALID_PARAMETER);
+    0
 }
 
 /// A style array is bounded by the pen owner's own limit, so a hostile count

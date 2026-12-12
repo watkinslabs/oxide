@@ -34,8 +34,8 @@ impl GdiManager {
     /// the mirror. An empty rectangle draws nothing. # C: O(DCs)
     fn device_rect(attr: &DcAttr, rect: Rect) -> Option<Rect> {
         let shift = i32::from(attr.page.layout & LAYOUT_RTL != 0);
-        let top_left = attr.lp_to_dp(Point { x: rect.left - shift, y: rect.top });
-        let bottom_right = attr.lp_to_dp(Point { x: rect.right - shift, y: rect.bottom });
+        let top_left = attr.lp_to_dp(Point { x: rect.left.saturating_sub(shift), y: rect.top });
+        let bottom_right = attr.lp_to_dp(Point { x: rect.right.saturating_sub(shift), y: rect.bottom });
         let ordered = Rect {
             left: top_left.x.min(bottom_right.x), top: top_left.y.min(bottom_right.y),
             right: top_left.x.max(bottom_right.x), bottom: top_left.y.max(bottom_right.y) };
@@ -46,8 +46,12 @@ impl GdiManager {
     /// order a cosmetic pen requires so the outline is never clipped away.
     /// # C: O(DCs + objects + clipped area)
     fn draw_run(&mut self, dc: u32, points: &[Point], close: bool, fill: bool) -> Result<(), GdiError> {
+        self.draw_run_with_pen(dc, points, close, fill, self.pen_raster_state(dc)?)
+    }
+
+    fn draw_run_with_pen(&mut self, dc: u32, points: &[Point], close: bool, fill: bool,
+        shared: crate::win32_gdi::PenRasterState) -> Result<(), GdiError> {
         if points.len() < 2 { return Ok(()); }
-        let shared = self.pen_raster_state(dc)?;
         if fill { self.brush_polygon(dc, points, WINDING, Some(shared))?; }
         let mut segments: Vec<(i32, i32)> = Vec::new();
         segments.try_reserve(points.len()).map_err(|_| GdiError::HandleLimit)?;
@@ -82,16 +86,25 @@ impl GdiManager {
     /// Draw a rectangle through the existing rectangle primitive, which owns
     /// the pen and brush interaction for straight edges. # C: O(area)
     pub fn rectangle(&mut self, dc: u32, rect: Rect) -> Result<(), GdiError> {
+        self.rectangle_with_pen(dc, rect, None)
+    }
+
+    /// Map a client rectangle once and retain its shared brush and pen colors.
+    /// # C: O(DCs + clipped area)
+    pub fn rectangle_with_pen(&mut self, dc: u32, rect: Rect,
+        shared: Option<crate::win32_gdi::PenRasterState>) -> Result<(), GdiError> {
+        if self.path_recording(dc)? { return self.pen_rectangle(dc, rect, shared); }
         let attr = self.dc_attr(dc)?;
         if attr.page.graphics_mode == GM_ADVANCED {
             // An advanced-mode rectangle is a four-point polygon, so a rotating
             // world transform rotates it instead of re-ordering its corners.
             let corners = [Point { x: rect.left, y: rect.top }, Point { x: rect.right, y: rect.top },
                 Point { x: rect.right, y: rect.bottom }, Point { x: rect.left, y: rect.bottom }];
-            return self.poly_poly_draw(dc, &corners, &[4], POLY_POLYGON);
+            return self.draw_run_with_pen(dc, &corners.map(|point| attr.lp_to_dp(point)), true, true,
+                shared.unwrap_or(self.pen_raster_state(dc)?));
         }
         let Some(device) = Self::device_rect(&attr, rect) else { return Ok(()); };
-        self.pen_rectangle(dc, device, None)
+        self.pen_rectangle(dc, device, shared)
     }
 
     /// Draw one of the four arc forms. `ARC_TO` also moves the current position

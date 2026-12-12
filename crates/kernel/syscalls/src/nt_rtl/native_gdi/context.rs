@@ -3,7 +3,7 @@ use syscall::nt_native_gdi as abi;
 
 /// Draw one PE text call through the font backend after all bounded usercopies
 /// succeed. # C: O(text units)
-pub(crate) fn begin(mut request: abi::TextRequest) -> u64 {
+pub(crate) fn begin(mut request: abi::TextRequest, attr: &ipc::win32_gdi::DcAttr) -> u64 {
     let Some(bytes) = request.payload_bytes() else { return 0; };
     let mut copy = Vec::new();
     if copy.try_reserve_exact(bytes).is_err() { return 0; }
@@ -14,6 +14,7 @@ pub(crate) fn begin(mut request: abi::TextRequest) -> u64 {
     if request.advances != 0 {
         let start = (end + 3) & !3;
         if request.count != 0 && uaccess::copy_from_user(&mut copy[start..], request.advances).is_err() { return 0; }
+        if attr.map_text_advances(&mut copy[start..], request.flags & abi::PDY != 0).is_none() { return 0; }
     }
     launch(&mut copy, |payload, copy| {
         request.text = payload + head as u64;

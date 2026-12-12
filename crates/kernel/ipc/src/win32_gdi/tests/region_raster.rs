@@ -83,3 +83,17 @@ fn unknown_region_and_empty_frame_sources_are_refused() {
     let empty = g.create_rect_region(Rect { left: 0, top: 0, right: 0, bottom: 0 }).unwrap();
     assert_eq!(g.frame_region(dc, empty, brush, 1, 1), Err(GdiError::NoSuchObject));
 }
+
+#[test]
+fn mirrored_region_uses_logical_edges_without_the_pen_border_adjustment() {
+    let (mut g, dc) = setup();
+    let region = g.create_rect_region(Rect { left: 1, top: 2, right: 3, bottom: 3 }).unwrap();
+    let brush = g.create_solid_brush(0x123456).unwrap();
+    let mut page = g.page_attr(dc).unwrap();
+    page.layout = crate::win32_gdi::LAYOUT_RTL;
+    g.load_page(dc, page).unwrap();
+    g.fill_region(dc, region, brush).unwrap();
+    assert_eq!(&g.pixels(dc).unwrap()[16..24], &[0, 0, 0, 0, 0x123456, 0x123456, 0, 0]);
+    g.invert_region(dc, region).unwrap();
+    assert_eq!(g.pixels(dc).unwrap()[20] & 0xffffff, 0xedcba9);
+}

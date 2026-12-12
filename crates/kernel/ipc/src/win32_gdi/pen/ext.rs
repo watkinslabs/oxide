@@ -79,7 +79,11 @@ pub fn admit_ext_pen(style: u32, width: u32, brush_style: u32, color: u32, style
         _ => return Err(GdiError::InvalidDimensions),
     }
     if geometric {
-        if brush_style == BS_NULL { return Ok(ExtPenRequest::Null); }
+        match brush_style {
+            BS_NULL => return Ok(ExtPenRequest::Null),
+            BS_SOLID | super::super::brush::BS_HATCHED | BS_PATTERN | BS_DIBPATTERNPT => {}
+            _ => return Err(GdiError::InvalidDimensions),
+        }
     } else {
         if width != COSMETIC_WIDTH { return Err(GdiError::InvalidDimensions); }
         if brush_style != BS_SOLID { return Err(GdiError::InvalidDimensions); }

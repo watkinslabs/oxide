@@ -29,6 +29,20 @@ impl GdiManager {
             pen_color:state.dc_pen_color,brush_color:state.dc_brush_color,
             background:text.background,opaque:text.background_mode==2})
     }
+    /// LineTo consumes logical points. Paths already record their own mapping.
+    /// Keep the current position in logical units after a successful stroke.
+    /// # C: O(DCs + pens + clipped span)
+    pub fn logical_line_to(&mut self,dc:u32,end:(i32,i32),shared:Option<PenRasterState>)->Result<(),GdiError>{
+        if self.path_recording(dc)? { return self.pen_line_to(dc,end,shared); }
+        let mut state=shared.unwrap_or(self.pen_raster_state(dc)?);
+        let map=crate::win32_gdi::RasterMap::new(self.dc_attr(dc)?,None).ok_or(GdiError::InvalidDimensions)?;
+        state.position=map.point(state.position.0,state.position.1).ok_or(GdiError::InvalidDimensions)?;
+        let device_end=map.point(end.0,end.1).ok_or(GdiError::InvalidDimensions)?;
+        self.pen_line_to(dc,device_end,Some(state))?;
+        if shared.is_none(){self.set_text_position(dc,end)?;}
+        Ok(())
+    }
+
     /// Endpoint position commits only after successful drawing; shared callers own their copyout.
     /// # C: O(DCs + pens + visible major-axis span)
     pub fn pen_line_to(&mut self,dc:u32,end:(i32,i32),shared:Option<PenRasterState>)->Result<(),GdiError>{

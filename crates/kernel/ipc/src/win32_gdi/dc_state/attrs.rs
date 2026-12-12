@@ -26,7 +26,11 @@ impl GdiManager {
     /// Take the client-visible fields from the context's client record before
     /// an operation that reads them: the record is their store. # C: O(DCs)
     pub fn load_page(&mut self, dc: u32, page: PageAttr) -> Result<(), GdiError> {
-        self.dc_attr_mut(dc)?.page = page;
+        let attr = self.dc_attr_mut(dc)?;
+        if attr.page != page {
+            attr.page = page;
+            attr.update_xforms();
+        }
         Ok(())
     }
 

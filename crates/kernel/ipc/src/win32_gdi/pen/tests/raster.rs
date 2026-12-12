@@ -129,3 +129,20 @@ fn wide_plain_pen_strokes_three_rows_and_frames_rectangles(){
     assert_eq!(at(&g,2,4),0x123456,"left edge");assert_eq!(at(&g,7,2),0x123456,"top edge");
     assert_eq!(at(&g,7,5),RGB,"interior keeps the white stock brush");assert_eq!(at(&g,14,5),0);
 }
+
+#[test]
+fn mapped_line_draws_device_pixels_but_commits_a_logical_endpoint() {
+    let mut g = GdiManager::new();
+    let dc = g.create_dc(10, 4).unwrap();
+    let pen = g.create_pen(0, 0, 0x123456).unwrap();
+    g.select_pen(dc, pen).unwrap();
+    let mut page = g.page_attr(dc).unwrap();
+    page.vport_ext = crate::win32_gdi::Size { cx: 2, cy: 2 };
+    g.load_page(dc, page).unwrap();
+    g.set_text_position(dc, (1, 1)).unwrap();
+    g.logical_line_to(dc, (4, 1), None).unwrap();
+    assert_eq!(g.text_state(dc).unwrap().attributes.current_position, (4, 1));
+    for (index, pixel) in g.pixels(dc).unwrap().iter().enumerate() {
+        assert_eq!(*pixel, if (22..28).contains(&index) { 0x123456 } else { 0 });
+    }
+}

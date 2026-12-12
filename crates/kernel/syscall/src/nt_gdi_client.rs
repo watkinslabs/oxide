@@ -202,6 +202,16 @@ pub fn logical_clip_box(device: (i32, i32, i32, i32), origin: (i64, i64)) -> Opt
     Some((back(device.0, origin.0)?, back(device.1, origin.1)?, back(device.2, origin.0)?, back(device.3, origin.1)?))
 }
 
+/// Text and pen clients that map coordinates through the imported page.
+/// Validate the record independently of the translation-only APIs. # C: O(1)
+pub fn decode_mapped_text(bytes: &[u8], expected_handle: u32) -> Result<DcText, Error> {
+    validate_dc(bytes, expected_handle)?;
+    for offset in [dc::WND_EXT, dc::WND_EXT + 4, dc::VPORT_EXT, dc::VPORT_EXT + 4] {
+        if get32(bytes, offset) == 0 { return Err(Error::UnsupportedTransform); }
+    }
+    read_text_fields(bytes)
+}
+
 /// Colour and stretch attributes. The raster owner imports PageAttr from
 /// the same snapshot before mapping logical coordinates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -209,11 +219,7 @@ pub struct RasterAttrs { pub text: DcText, pub brush: u32, pub stretch_mode: u32
 
 /// # C: O(1)
 pub fn decode_raster(bytes: &[u8], expected_handle: u32) -> Result<RasterAttrs, Error> {
-    validate_dc(bytes, expected_handle)?;
-    for offset in [dc::WND_EXT, dc::WND_EXT + 4, dc::VPORT_EXT, dc::VPORT_EXT + 4] {
-        if get32(bytes, offset) == 0 { return Err(Error::UnsupportedTransform); }
-    }
-    let text = read_text_fields(bytes)?;
+    let text = decode_mapped_text(bytes, expected_handle)?;
     let brush = colorref_to_xrgb(get32(bytes, dc::BRUSH_COLOR))?;
     Ok(RasterAttrs { text, brush, stretch_mode: u32::from(get16(bytes, dc::STRETCH_BLT_MODE)) })
 }

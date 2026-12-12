@@ -306,3 +306,21 @@ fn raster_admits_an_inverted_picture_page_without_relaxing_text_or_handle_valida
     put32(&mut bytes, dc::WND_EXT, 0);
     assert_eq!(decode_raster(&bytes, handle), Err(Error::UnsupportedTransform));
 }
+
+#[test]
+fn mapped_text_requires_a_complete_enabled_dc_and_nonzero_extents() {
+    let handle = TYPE_DC | 66;
+    let mut bytes = encode_dc_attr(handle, 8, 8, DcText::default()).unwrap();
+    put32(&mut bytes, dc::LAYOUT, 1);
+    put32(&mut bytes, dc::VPORT_EXT, 2);
+    assert_eq!(decode_mapped_text(&bytes, handle), Ok(DcText::default()));
+    assert_eq!(decode_mapped_text(&bytes[..100], handle), Err(Error::Length));
+    assert_eq!(decode_mapped_text(&bytes, handle + 1), Err(Error::Handle));
+    for offset in [dc::WND_EXT, dc::WND_EXT + 4, dc::VPORT_EXT, dc::VPORT_EXT + 4] {
+        let mut invalid = bytes;
+        put32(&mut invalid, offset, 0);
+        assert_eq!(decode_mapped_text(&invalid, handle), Err(Error::UnsupportedTransform));
+    }
+    put32(&mut bytes, dc::DISABLED, 1);
+    assert_eq!(decode_mapped_text(&bytes, handle), Err(Error::Disabled));
+}

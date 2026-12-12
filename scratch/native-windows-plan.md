@@ -117,6 +117,21 @@ used four vCPUs, release runtime 1dd4808d and the RTX 4090. Evidence lives in
   reopened a formatted RTF from Documents. No Microsoft Office binaries
   were present. Track the shared Wine scripting failure in KI-2375.
 
+### Compatibility snapshot, B4146
+
+The B4140 comparison covered 262 of the 886 Wine 11.16 units available
+on this host. Oxide passed 165, failed 65, crashed in 10 and timed out in
+22. Stock Wine passed 244 of the same 262. Keep the original counts until
+a comparable rerun. The targeted results in `scratch/winetest-matrix.md`
+cover overlapping subsets and cannot be added to that total.
+
+With the B4139 release runtime, all 91 hosted `windows_call_surface`
+checks passed on B4146. The inventory found 206 of 264 ntdll service
+numbers published and 434 of 1540 win32u ordinals admitted. These include
+274 of 747 NtUser and 160 of 543 NtGdi entries. The other 250 ordinals
+are outside both families. The counts measure routing prerequisites.
+Use guest tests to verify behavior. See `../lane-scratch/B4146/windows-service-inventory.tsv`.
+
 ### Wine acceptance on x86-64
 
 Run `make winetest-acceptance-x86` from the kernel working tree. The runner
@@ -209,7 +224,7 @@ proceed when another row is blocked.
 |---|---|---|---|
 | 1 | GDI bitmap storage and copy. Preserve palette indices, row order, stride and masks. KI-2180 and KI-2378 fixed. Isolate GetDIBits, SetDIBitsToDevice and BitBlt. | Valid GDI handles and mapped section storage | Compare pixels in both directions at 1, 4, 8 and direct color depths. Rerun windowscodecs:bitmap and gdi32:bitmap, dib and palette. |
 | 2 | USER32 desktop, station, class, window lifetime and synchronous callbacks (KI-1783, R0, R1, R6). KI-2379 fixed for invalid handle queries. Retest user32:win. | NT handles, thread identity and callback return | Run user32:winstation, class, win and msg. Verify create, show, move, focus and destroy order, invalid handles, and a responsive second window. |
-| 3 | GDI device contexts, selection, clipping, mapping, paint and invalidation (R3, R5). B4144 passes both scaled OLE raster passes. KI-2004 remains open for text, fills and pens. B4145 fixed RTL clip state (KI-2381), memory DC bounds (KI-2382) and transformed regions (KI-0494). Check short header errors (KI-2383). | 1 for memory surfaces, 2 for window surfaces | Rerun gdi32:dc, gdiobj, clipping, mapping, pen, path and metafile plus user32:dce and scroll. Resize and expose an editor without stale pixels. |
+| 3 | GDI device contexts, selection, clipping, mapping, paint and invalidation (R3, R5). B4144 passes both scaled OLE raster passes. B4146 maps text, fills, region edges and strokes (KI-2004, KI-2168). Check transformed glyph outlines under KI-2385 and KI-0515. B4145 fixed RTL clip state (KI-2381), memory DC bounds (KI-2382) and transformed regions (KI-0494). B4146 passed 907 pen checks (KI-2384). Check DIB hashes and flood fill (KI-2167, KI-2386, KI-2387) and short header errors (KI-2383). | 1 for memory surfaces, 2 for window surfaces | Rerun gdi32:dc, gdiobj, clipping, mapping, pen, path and metafile plus user32:dce and scroll. Resize and expose an editor without stale pixels. |
 | 4 | USER32 queues, hooks, focus, keyboard, mouse, clipboard and DDE (R2, KI-2005, KI-2059). | 2 and per-thread state | Run user32:input, msg, dde, clipboard and ole32:clipboard individually. Verify Alt and scan codes, capture, focus changes, and cross-process copy and paste. |
 | 5 | Text, caret, icons, cursors and display metrics (KI-1800, KI-2056, KI-2357, KI-2363). KI-2174 fixed. B4143 covers attached cursor state. Shared caret and key state remain in KI-1800. OLE icon rendering passes in B4144 (KI-2056 fixed). Compare scaled bitmap colors (KI-2380). | 1, 3 and focus from 4 | Rerun gdi32:font, user32:text, edit, cursoricon, monitor and sysparams, windowscodecs:bitmap and oleaut32:olepicture. Check legible text, toolbar icons and selection. |
 | 6 | Common controls, menus and dialogs (S6, S10). | 2–5 and activation contexts | Retest user32:dialog, combo, menu and static, all 14 failing comctl32 units starting with syslink and edit, then comdlg32:filedlg. Open, edit, save and reopen a formatted RTF from the desktop. |
