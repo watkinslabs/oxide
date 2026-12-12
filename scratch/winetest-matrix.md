@@ -1,5 +1,28 @@
 # Wine conformance matrix
 
+## B4143 USER32 thread cursors, 2026-12-12
+
+Two native x64 GNOME guest runs used Wine 11.16 PE tests and the matching
+stock Wine Xvfb baseline. The second boot includes the foreground cursor
+change and the palette test. Reports and logs are under
+`../lane-scratch/B4143/{result.md,result2.md,vm,vm2}`.
+
+| Unit | Prior failures | Final failures | Stock failures | Final main checks |
+|---|---:|---:|---:|---:|
+| user32:cursoricon | 21 | 0 | 0 | 5225 |
+| user32:dialog | 0 | 0 | 0 | 1006 |
+| windowscodecs:bitmap | 0 | 0 | 0 | 659 |
+| gdi32:palette | 0 | 0 | 0 | 1618 |
+| oleaut32:olepicture | 1 | 1 | 0 | 3907 |
+
+The main cursoricon summary has 31 Wine todos on Oxide and 25 on stock
+Wine. KI-2380 tracks the six extra bitmap scaling differences. KI-1800
+remains open for keyboard state and caret sharing. The OLE pixel at (5,5)
+is unchanged at olepicture.c line 991 (KI-2056). Check the source DC
+transform in KI-2004 before changing icon objects. All five main summaries
+report zero skips. Hosted tests passed for 800 window cases and 19 cursor
+and input syscall cases.
+
 ## B4142 USER32 icon and window handles, 2026-12-12
 
 Run `make winetest-x86 WINETEST_MODULES=windowscodecs,user32,oleaut32 WINETEST_UNITS=windowscodecs:bitmap,user32:cursoricon,user32:dialog,oleaut32:olepicture WINETEST_PROBES=icon_error,hwnd_error WINETEST_PARALLEL=1 WINETEST_REPORT=/tmp/oxide-user32.md`.
