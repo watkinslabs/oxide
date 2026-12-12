@@ -232,7 +232,7 @@ fn owner_field_carries_low_sixteen_bits_of_any_process_id() {
 /// toolbar's offset; the theme then blits with a moved viewport origin of its
 /// own. The raster decode admits both and reports the summed translation.
 #[test]
-fn raster_snapshot_admits_a_moved_viewport_origin_and_reports_the_translation() {
+fn raster_snapshot_admits_page_mapping_while_text_still_requires_translation() {
     let handle = TYPE_DC | 66;
     let mut bytes = encode_dc_attr(handle, 374, 27, DcText::default()).unwrap();
     put32(&mut bytes, dc::BRUSH_COLOR, 0x00f0f0f0);
@@ -240,11 +240,12 @@ fn raster_snapshot_admits_a_moved_viewport_origin_and_reports_the_translation() 
     put32(&mut bytes, dc::VPORT_ORG, (-2i32) as u32); put32(&mut bytes, dc::VPORT_ORG + 4, (-31i32) as u32);
     put32(&mut bytes, dc::WND_ORG, 5);
     let attrs = decode_raster(&bytes, handle).unwrap();
-    assert_eq!(attrs, RasterAttrs { text: DcText::default(), brush: 0x00f0f0f0, stretch_mode: 4, origin: (-7, -31) });
+    assert_eq!(attrs, RasterAttrs { text: DcText::default(), brush: 0x00f0f0f0, stretch_mode: 4 });
     assert_eq!(decode_text(&bytes, handle), Err(Error::UnsupportedTransform));
     for (offset, value) in [(dc::LAYOUT, 1), (dc::VPORT_EXT, 2), (dc::WND_EXT + 4, 3)] {
         let mut invalid = bytes; put32(&mut invalid, offset, value);
-        assert_eq!(decode_raster(&invalid, handle), Err(Error::UnsupportedTransform));
+        assert_eq!(decode_raster(&invalid, handle), Ok(attrs));
+        assert_eq!(decode_text_with_origin(&invalid, handle), Err(Error::UnsupportedTransform));
     }
     assert!(decode_raster(&bytes, handle + 1).is_err());
 }
@@ -287,4 +288,21 @@ fn the_brush_origin_reads_both_signed_coordinates_of_its_record_field() {
     bytes[dc::BRUSH_ORG..dc::BRUSH_ORG + 4].copy_from_slice(&(-3i32).to_le_bytes());
     bytes[dc::BRUSH_ORG + 4..dc::BRUSH_ORG + 8].copy_from_slice(&7i32.to_le_bytes());
     assert_eq!(brush_origin(&bytes), (-3, 7));
+}
+
+#[test]
+fn raster_admits_an_inverted_picture_page_without_relaxing_text_or_handle_validation() {
+    let handle = TYPE_DC | 66;
+    let mut bytes = encode_dc_attr(handle, 8, 8, DcText::default()).unwrap();
+    put32(&mut bytes, dc::MAP_MODE, 8);
+    put32(&mut bytes, dc::WND_EXT, 212);
+    put32(&mut bytes, dc::WND_EXT + 4, 212);
+    put32(&mut bytes, dc::VPORT_EXT, 8);
+    put32(&mut bytes, dc::VPORT_EXT + 4, (-8i32) as u32);
+    put32(&mut bytes, dc::VPORT_ORG + 4, 8);
+    assert!(decode_raster(&bytes, handle).is_ok());
+    assert_eq!(decode_text_with_origin(&bytes, handle), Err(Error::UnsupportedTransform));
+    assert_eq!(decode_raster(&bytes, handle + 1), Err(Error::Handle));
+    put32(&mut bytes, dc::WND_EXT, 0);
+    assert_eq!(decode_raster(&bytes, handle), Err(Error::UnsupportedTransform));
 }

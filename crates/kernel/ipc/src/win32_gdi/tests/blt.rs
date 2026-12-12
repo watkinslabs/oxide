@@ -150,3 +150,50 @@ fn a_translated_blit_lands_at_the_device_position_its_origin_names() {
         0x00ff_ffff, COLORONCOLOR).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[7, 8, 9, 0, 0, 0, 0, 0]);
 }
+
+#[test]
+fn raster_corners_map_the_picture_page_and_preserve_shared_edges() {
+    use crate::win32_gdi::{DcAttr, PageAttr, Size};
+    let mut page = PageAttr::new();
+    page.wnd_ext = Size { cx: 212, cy: 212 };
+    page.vport_ext = Size { cx: 8, cy: -8 };
+    page.vport_org.y = 8;
+    let map = RasterMap::new(DcAttr::new(), Some(page)).unwrap();
+    let picture = BltCoords { x: 0, y: 212, width: 212, height: -212 };
+    assert_eq!(map.rect(picture, SRCCOPY), Some(BltCoords { x: 0, y: 0, width: 8, height: 8 }));
+    let left = map.rect(BltCoords { width: 40, ..picture }, SRCCOPY).unwrap();
+    let right = map.rect(BltCoords { x: 40, width: 40, ..picture }, SRCCOPY).unwrap();
+    assert_eq!((left.width, right.x, right.width), (2, 2, 1));
+    assert_eq!(map.rect(BltCoords { x: i32::MAX, ..picture }, SRCCOPY), None);
+    page.wnd_ext.cx = 0;
+    assert!(RasterMap::new(DcAttr::new(), Some(page)).is_none());
+}
+
+#[test]
+fn raster_maps_world_before_page_and_preserves_bitmap_orientation_on_request() {
+    use crate::win32_gdi::{DcAttr, LAYOUT_RTL};
+    let mut attr = DcAttr::new();
+    attr.world_to_wnd.dx = 3.0;
+    attr.page.vport_ext.cx = 2;
+    assert_eq!(RasterMap::new(attr, None).unwrap().point(1, 1), Some((8, 1)));
+    attr = DcAttr::new();
+    attr.vis_rect.right = 10;
+    attr.page.layout = LAYOUT_RTL;
+    let map = RasterMap::new(attr, None).unwrap();
+    let area = BltCoords { x: 1, y: 2, width: 3, height: 2 };
+    assert_eq!(map.rect(area, SRCCOPY), Some(BltCoords { x: 8, width: -3, ..area }));
+    assert_eq!(map.rect(area, SRCCOPY | NOMIRRORBITMAP), Some(BltCoords { x: 5, ..area }));
+}
+
+#[test]
+fn mirrored_blits_include_the_origin_pixel_at_either_end() {
+    let mut gdi = GdiManager::new();
+    let src = seeded(&mut gdi, 3, 1, &[1, 2, 3]);
+    let dst = gdi.create_dc(3, 1).unwrap();
+    let forward = BltCoords { x: 0, y: 0, width: 3, height: 1 };
+    let reverse = BltCoords { x: 2, width: -3, ..forward };
+    for (to, from) in [(reverse, forward), (forward, reverse)] {
+        gdi.stretch_blt(dst, to, src, from, SRCCOPY, colors(), 0, COLORONCOLOR).unwrap();
+        assert_eq!(gdi.pixels(dst).unwrap(), &[3, 2, 1]);
+    }
+}

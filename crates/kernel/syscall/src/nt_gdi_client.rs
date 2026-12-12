@@ -202,26 +202,36 @@ pub fn logical_clip_box(device: (i32, i32, i32, i32), origin: (i64, i64)) -> Opt
     Some((back(device.0, origin.0)?, back(device.1, origin.1)?, back(device.2, origin.0)?, back(device.3, origin.1)?))
 }
 
-/// What a raster operation consumes from one record: the colours a pattern or
-/// monochrome conversion reads, the stretch mode, and the MM_TEXT translation
-/// that moves its logical coordinates onto the device.
+/// Colour and stretch attributes. The raster owner imports PageAttr from
+/// the same snapshot before mapping logical coordinates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RasterAttrs { pub text: DcText, pub brush: u32, pub stretch_mode: u32, pub origin: (i64, i64) }
+pub struct RasterAttrs { pub text: DcText, pub brush: u32, pub stretch_mode: u32 }
 
-/// A blit, pixel or device-independent transfer names logical coordinates the
-/// way a fill does: a parent drawing into its child's context through a moved
-/// window or viewport origin is admitted and reports that translation; other
-/// mapping modes refuse. # C: O(1)
+/// # C: O(1)
 pub fn decode_raster(bytes: &[u8], expected_handle: u32) -> Result<RasterAttrs, Error> {
-    let (text, brush, origin) = decode_fill(bytes, expected_handle)?;
-    Ok(RasterAttrs { text, brush, stretch_mode: u32::from(get16(bytes, dc::STRETCH_BLT_MODE)), origin })
+    validate_dc(bytes, expected_handle)?;
+    for offset in [dc::WND_EXT, dc::WND_EXT + 4, dc::VPORT_EXT, dc::VPORT_EXT + 4] {
+        if get32(bytes, offset) == 0 { return Err(Error::UnsupportedTransform); }
+    }
+    let text = read_text_fields(bytes)?;
+    let brush = colorref_to_xrgb(get32(bytes, dc::BRUSH_COLOR))?;
+    Ok(RasterAttrs { text, brush, stretch_mode: u32::from(get16(bytes, dc::STRETCH_BLT_MODE)) })
 }
 
 fn decode_text_inner(bytes: &[u8], expected_handle: u32, translated: bool) -> Result<(DcText, (i64, i64)), Error> {
+    validate_dc(bytes, expected_handle)?;
+    decode_translation(bytes, translated)
+}
+
+fn validate_dc(bytes: &[u8], expected_handle: u32) -> Result<(), Error> {
     if bytes.len() != DC_ATTR_SIZE { return Err(Error::Length); }
     if get32(bytes, dc::HDC) != expected_handle || expected_handle & SLOT_MASK == 0
         || ((expected_handle >> 16) as u8 & BASE_TYPE_MASK) != 1 { return Err(Error::Handle); }
     if get32(bytes, dc::DISABLED) != 0 { return Err(Error::Disabled); }
+    Ok(())
+}
+
+fn decode_translation(bytes: &[u8], translated: bool) -> Result<(DcText, (i64, i64)), Error> {
     // The record's logical coordinates reach the device by translation alone
     // while window and viewport extents are equal and the layout is
     // left-to-right, whatever mapping or graphics mode names that; any other
@@ -233,6 +243,13 @@ fn decode_text_inner(bytes: &[u8], expected_handle: u32, translated: bool) -> Re
     }
     if get32(bytes, dc::WND_EXT) != get32(bytes, dc::VPORT_EXT) || get32(bytes, dc::WND_EXT + 4) != get32(bytes, dc::VPORT_EXT + 4)
         || get32(bytes, dc::WND_EXT) == 0 || get32(bytes, dc::WND_EXT + 4) == 0 { return Err(Error::UnsupportedTransform); }
+    let text = read_text_fields(bytes)?;
+    let origin = (i64::from(get32(bytes, dc::VPORT_ORG) as i32) - i64::from(get32(bytes, dc::WND_ORG) as i32),
+        i64::from(get32(bytes, dc::VPORT_ORG + 4) as i32) - i64::from(get32(bytes, dc::WND_ORG + 4) as i32));
+    Ok((text, origin))
+}
+
+fn read_text_fields(bytes: &[u8]) -> Result<DcText, Error> {
     let left = get32(bytes, dc::VIS_RECT) as i32; let top = get32(bytes, dc::VIS_RECT + 4) as i32;
     let right = get32(bytes, dc::VIS_RECT + 8) as i32; let bottom = get32(bytes, dc::VIS_RECT + 12) as i32;
     size::visible_rect(left, top, right, bottom)?;
@@ -240,9 +257,7 @@ fn decode_text_inner(bytes: &[u8], expected_handle: u32, translated: bool) -> Re
         alignment: get16(bytes, dc::TEXT_ALIGN) as u32, background_mode: get16(bytes, dc::BACKGROUND_MODE) as u32,
         current_position: (get32(bytes, dc::CUR_POS) as i32, get32(bytes, dc::CUR_POS + 4) as i32) };
     validate_text(text)?;
-    let origin = (i64::from(get32(bytes, dc::VPORT_ORG) as i32) - i64::from(get32(bytes, dc::WND_ORG) as i32),
-        i64::from(get32(bytes, dc::VPORT_ORG + 4) as i32) - i64::from(get32(bytes, dc::WND_ORG + 4) as i32));
-    Ok((text, origin))
+    Ok(text)
 }
 
 fn get16(bytes: &[u8], at: usize) -> u16 { u16::from_le_bytes([bytes[at], bytes[at + 1]]) }

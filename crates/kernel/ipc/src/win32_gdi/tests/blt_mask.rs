@@ -57,3 +57,17 @@ fn a_degenerate_or_non_parallel_target_is_refused_before_any_pixel_moves() {
     assert_eq!(gdi.get_pixel(dst, 1, 1), Ok(1));
     assert_eq!(gdi.get_pixel(dst, 2, 2), Ok(4));
 }
+
+#[test]
+fn masked_copy_samples_the_source_extent_independently_of_the_destination() {
+    use super::super::BltCoords;
+    let mut gdi = GdiManager::new();
+    let src = gdi.create_dc(2, 1).unwrap();
+    let dst = gdi.create_dc(4, 1).unwrap();
+    gdi.blit_pixels(src, 0, 0, 2, 1, 2, &[1, 2]).unwrap();
+    let handle = mask(&mut gdi);
+    let area = BltCoords { x: 0, y: 0, width: 4, height: 1 };
+    gdi.mask_blt_rects(dst, area, src, BltCoords { width: 2, ..area },
+        Some(handle), 0, 0, 0xaacc_0000, colors(), 0x00ff_ffff).unwrap();
+    assert_eq!(gdi.pixels(dst).unwrap(), &[1, 1, 0, 0]);
+}

@@ -283,9 +283,9 @@ fn set_dibits_to_device(dc: u64, dst: Rect, src_x: i32, src_y: i32, start: u32, 
     let Some(source) = read_bits(bits, len) else { return 0; };
     let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
     let source_rect = ipc::win32_gdi::BltCoords { x: src_x, y: src_y, width: dst.width, height: dst.height };
-    // The destination is logical in the context; the image's own rows are not.
-    let Some(target) = ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height }
-        .translated(raster.origin) else { return 0; };
+    // SetDIBitsToDevice maps the position only. Image dimensions are in pixels.
+    let Some((x, y)) = raster.map.point(dst.x, dst.y) else { return 0; };
+    let target = ipc::win32_gdi::BltCoords { x, y, width: dst.width, height: dst.height };
     crate::nt_gdi::with_gdi(|state| state.draw_dib(handle, target, source_rect, &request.header, &request.table,
         request.masks, &source, start, lines, SRCCOPY, raster.colors, ipc::win32_gdi::COLORONCOLOR, None)).unwrap_or(0) as u64
 }
@@ -305,8 +305,7 @@ fn stretch_dibits(dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u3
     let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
     let source_rect = ipc::win32_gdi::BltCoords { x: src.x, y: src.y, width: src.width, height: src.height };
     // The destination is logical in the context; the image's own rows are not.
-    let Some(target) = ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height }
-        .translated(raster.origin) else { return 0; };
+    let Some(target) = raster.map.rect(ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height }, code) else { return 0; };
     let code = code & !ipc::win32_gdi::NOMIRRORBITMAP;
     // Only an unstretched SRCCOPY from the image origin leaves the pixels a
     // run-length stream never wrote untouched.

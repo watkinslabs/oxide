@@ -1,7 +1,7 @@
 //! Process binding for bitmap, DIB, palette and blit work; usercopy stays
 //! outside the owner lock and every raster decision belongs to the owner.
 use super::*;
-use ipc::win32_gdi::{GdiError, GdiManager, Rgb, SharedDcColors};
+use ipc::win32_gdi::{GdiError, GdiManager, PageAttr, RasterMap, Rgb, SharedDcColors};
 
 fn status(error: lifecycle::LifecycleError<GdiError>) -> u64 {
     match error {
@@ -16,28 +16,25 @@ pub(crate) fn with_gdi<R>(action: impl FnOnce(&mut GdiManager) -> Result<R, GdiE
     brush::with_owner(action)
 }
 
-/// What one raster operation reads from a device context: its colours, its
-/// stretch mode, and the MM_TEXT translation that moves the logical
-/// coordinates it names onto the device.
+/// Colours, stretch mode and device mapping for one raster operation.
 #[derive(Clone, Copy)]
-pub(crate) struct RasterDc { pub colors: SharedDcColors, pub mode: u32, pub origin: (i64, i64) }
+pub(crate) struct RasterDc { pub colors: SharedDcColors, pub mode: u32, pub map: RasterMap }
 
-/// A bound client owns these in shared memory, so they are read there and
-/// never mirrored in the owner; a record whose window or viewport origin moved
-/// is admitted under that translation, as a fill on it is. An unbound process
-/// falls back to the owner's own attributes. # C: O(processes + DCs)
+/// Import the client page from the same snapshot as the colours. The world
+/// transform and visible bounds belong to the canonical DC. # C: O(processes + DCs)
 pub(crate) fn raster_dc(dc: u64) -> Result<RasterDc, u64> {
     let (_, binding) = text::snapshot_binding(dc)?;
     let handle = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
+    let attr = with_gdi(|state| state.dc_attr(handle))?;
     let Some(binding) = binding else {
-        return Ok(RasterDc { colors: owner_colors(handle)?, mode: ipc::win32_gdi::BLACKONWHITE, origin: (0, 0) });
+        return Ok(RasterDc { colors: owner_colors(handle)?, mode: ipc::win32_gdi::BLACKONWHITE, map: RasterMap::new(attr, None).ok_or(STATUS_INVALID_PARAMETER)? });
     };
-    let bytes = binding.read_text_attr(handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    let bytes = binding.read_attr(handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let attrs = syscall::nt_gdi_client::decode_raster(&bytes, handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
     Ok(RasterDc { colors: SharedDcColors { brush: attrs.brush, text: attrs.text.foreground,
         background: attrs.text.background, background_mode: attrs.text.background_mode,
         brush_origin: syscall::nt_gdi_client::brush_origin(&bytes) },
-        mode: attrs.stretch_mode, origin: attrs.origin })
+        mode: attrs.stretch_mode, map: RasterMap::new(attr, Some(PageAttr::decode(&bytes))).ok_or(STATUS_INVALID_PARAMETER)? })
 }
 
 /// Owner-held colours for a process whose client is not bound yet. # C: O(processes + DCs)
