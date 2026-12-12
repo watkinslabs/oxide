@@ -96,3 +96,17 @@ fn bottom_up_rows_store_the_bottom_scan_line_first() {
     let down = Rows::top_down(4, 3);
     assert_eq!((down.row(0), down.row(2), down.row(3)), (Some(0), Some(8), None));
 }
+
+#[test]
+fn ten_bit_fields_align_the_byte_to_each_components_high_end() {
+    let masks = [0x3ff0_0000, 0x000f_fc00, 0x0000_03ff];
+    assert_eq!(xrgb_to_masked(0xff0000, masks), 0x3fc0_0000);
+    assert_eq!(xrgb_to_masked(0x00ff00, masks), 0x000f_f000);
+    assert_eq!(xrgb_to_masked(0x0000ff, masks), 0x0000_03fc);
+    for byte in 0..=255 {
+        let color = byte << 16 | (255 - byte) << 8 | byte;
+        let raw = xrgb_to_masked(color, masks);
+        assert_eq!(raw & 0x0030_0c03, 0);
+        assert_eq!(masked_to_xrgb(raw, masks), color);
+    }
+}

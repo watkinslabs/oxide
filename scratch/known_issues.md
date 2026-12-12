@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1092** — 1072 `OPEN`, 20 `IN-PROGRESS`.
+**Live issue count: 1093** — 1072 `OPEN`, 21 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1536,3 +1536,4 @@ representation, including every subauthority.
 | KI-2385 | OPEN | MISSING | med | Advanced text output cannot transform glyph outlines for a rotated, sheared or unequal-axis world transform | B4146 mapped the page and axis-aligned text placement in KI-2004. DcAttr::font_space rejects nonzero m12/m21 or unequal m11/m22 under GM_ADVANCED. map_text_run propagates that refusal for runs with glyphs. See KI-0515 for the outline backend. Verify glyph orientation, advances, clipping and current position in a native PE test. | win32u |
 | KI-2386 | OPEN | DEFECT | med | DIB text output differs from the GetGlyphOutline and SetPixel reconstruction | B4146 guest2 gdi32:dib at dib.c:3118 and 3128, 25 hash mismatches each. The second comparison reuses the same reference after a rejected ExtTextOutA. The same counts appear in B4083 boot1. Stock Wine passes. Compare glyph coverage and color conversion with KI-2167. | win32u |
 | KI-2387 | IN-PROGRESS B4147-gdi-palette-colors | DEFECT | med | [CLAIMED B4147-gdi-palette-colors 2026-12-12] ExtFloodFill returns FALSE on five DIB surface flood cases | B4146 guest2 gdi32:dib at dib.c:2941 and B4083 boot1 both report five failures with a clip exclusion. Two DDB cases at line 2939 also succeed inside Wine todo blocks. Distinguish the return value from the pixel hashes in KI-2167. | win32u |
+| KI-2388 | IN-PROGRESS B4147-gdi-palette-colors | DEFECT | med | [CLAIMED B4147-gdi-palette-colors 2026-12-12] GDI bitfields wider than eight bits store RGB in the low end of each component | B4147 boot 1 produced 64 r10g10b10 mismatches at dib.c:1462. bitmap/pixels.rs xrgb_to_masked shifts a byte to the field base without aligning its high bit. Test the stored word independently of round-trip conversion. | win32u |
