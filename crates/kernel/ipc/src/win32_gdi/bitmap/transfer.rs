@@ -16,6 +16,14 @@ impl<'a> DibImage<'a> {
         Self { header, table, masks, bits }
     }
 
+    /// Identical indexed formats transfer the index itself. Resolving through
+    /// RGB loses information whenever two palette entries have the same color.
+    /// # C: O(table)
+    fn shares_indices(&self, bitmap: &super::Bitmap) -> bool {
+        pixels::is_indexed(bitmap.bpp) && bitmap.bpp == u32::from(self.header.bit_count)
+            && bitmap.color_table() == self.table
+    }
+
     /// XRGB colour at one display position, where row zero is the top row
     /// whichever way the image stores its rows. # C: O(1)
     pub fn pixel(&self, x: i32, y: i32) -> Option<u32> {
@@ -98,10 +106,17 @@ impl GdiManager {
         let (offset, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
         let bitmap = self.bitmap_mut(handle)?;
         let (width, object_height) = (bitmap.width.min(header.width), bitmap.height);
+        let index_rows = if image.shares_indices(bitmap) { header.rows() } else { None };
         for row in top..bottom {
             let Some(target) = row.checked_add(offset) else { continue; };
             if target < 0 || target >= object_height { continue; }
             for column in 0..width {
+                if let Some(rows) = index_rows {
+                    if let Some(index) = pixels::raw_pixel(bits, rows, bitmap.bpp, column, row) {
+                        pixels::put_raw_pixel(&mut bitmap.bits, bitmap.rows, bitmap.bpp, column, target, index);
+                    }
+                    continue;
+                }
                 let Some(color) = image.pixel(column, row) else { continue; };
                 bitmap.put_pixel(column, target, color);
             }
@@ -118,10 +133,17 @@ impl GdiManager {
         let (offset, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
         let bitmap = self.bitmap(handle)?;
         let width = bitmap.width.min(header.width);
+        let index_rows = if image.shares_indices(bitmap) { header.rows() } else { None };
         for row in top..bottom {
             let Some(source) = row.checked_add(offset) else { continue; };
             if source < 0 || source >= bitmap.height { continue; }
             for column in 0..width {
+                if let Some(rows) = index_rows {
+                    if let Some(index) = pixels::raw_pixel(bitmap.bits(), bitmap.rows, bitmap.bpp, column, source) {
+                        pixels::put_raw_pixel(out, rows, bitmap.bpp, column, row, index);
+                    }
+                    continue;
+                }
                 let Some(color) = bitmap.pixel(column, source) else { continue; };
                 image.put_pixel(out, column, row, color);
             }

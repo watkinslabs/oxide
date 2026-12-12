@@ -13,6 +13,46 @@ fn header(width: i32, height: i32, bit_count: u16) -> DibHeader {
     DibHeader::parse(&bytes).unwrap()
 }
 
+#[test]
+fn matching_indexed_tables_preserve_indices_even_for_duplicate_colours() {
+    let mut gdi = GdiManager::new();
+    for (depth, a, b) in [(1, 0xa0, 0x40), (4, 0xf1, 0x2e), (8, 0xf0, 0x0f)] {
+        let table = alloc::vec![Rgb { red: 0, green: 0, blue: 0 }; 1 << depth];
+        let head = header(3, -2, depth);
+        let handle = gdi.create_dib_section(head, super::super::DIB_RGB_COLORS, &table, [0; 3]).unwrap();
+        let mut bits = [a, 0, 0, 0, b, 0, 0, 0];
+        if depth == 8 { bits[2] = 0xff; }
+        gdi.bitmap_mut(handle).unwrap().storage_mut().0[..8].copy_from_slice(&bits);
+        let mut out = [0; 8];
+        assert_eq!(gdi.take_dib_rows(handle, &head, &table, [0; 3], &mut out, 0, 2), Ok(2));
+        assert_eq!(out, bits, "depth {depth}");
+        let flipped = header(3, 2, depth);
+        gdi.take_dib_rows(handle, &flipped, &table, [0; 3], &mut out, 0, 2).unwrap();
+        assert_eq!(&out[..4], &bits[4..]);
+        assert_eq!(&out[4..], &bits[..4]);
+        out.fill(0);
+        gdi.put_dib_rows(handle, &head, &table, [0; 3], &out, 0, 2).unwrap();
+        assert_eq!(&gdi.bitmap(handle).unwrap().bits()[..8], &out);
+        gdi.put_dib_rows(handle, &head, &table, [0; 3], &bits, 0, 2).unwrap();
+        assert_eq!(&gdi.bitmap(handle).unwrap().bits()[..8], &bits);
+    }
+}
+
+#[test]
+fn reordered_palettes_still_convert_colours_in_both_directions() {
+    let mut gdi = GdiManager::new();
+    let black = Rgb { red: 0, green: 0, blue: 0 };
+    let white = Rgb { red: 255, green: 255, blue: 255 };
+    let head = header(2, -1, 1);
+    let handle = gdi.create_dib_section(head, super::super::DIB_RGB_COLORS, &[black, white], [0; 3]).unwrap();
+    let bits = [0x80, 0, 0, 0];
+    gdi.put_dib_rows(handle, &head, &[white, black], [0; 3], &bits, 0, 1).unwrap();
+    assert_eq!(gdi.bitmap(handle).unwrap().bits()[0], 0x40);
+    let mut out = [0; 4];
+    gdi.take_dib_rows(handle, &head, &[white, black], [0; 3], &mut out, 0, 1).unwrap();
+    assert_eq!(out, bits);
+}
+
 fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 #[test]
