@@ -10,6 +10,23 @@ use alloc::vec::Vec;
 use crate::nt_wine_raw_args_contract as raw_args;
 use crate::nt_wine_unclaimed_contract as unclaimed;
 
+#[test]
+fn typed_routes_match_the_shipped_service_names() {
+    use crate::hosted_contracts::nt_wine_chain_contract::tail::{Keyboard, Legacy};
+    let bytes = shipped_image();
+    let shipped = shipped_services(&bytes);
+    let legacy = Legacy::EXPORTS.iter().map(|(op, name)| (*op as u64, *name));
+    let keyboard = Keyboard::EXPORTS.iter().map(|(op, name)| (*op as u64, *name));
+    for (ordinal, name) in legacy.chain(keyboard).chain([
+        (crate::nt_dc_raw::GET_DC, "NtUserGetDC"),
+        (crate::nt_dc_raw::GET_DC_EX, "NtUserGetDCEx"),
+        (crate::nt_dc_raw::RELEASE_DC, "NtUserReleaseDC"),
+    ]) {
+        let actual = shipped.iter().find(|(_, export)| *export == name.as_bytes());
+        assert_eq!(actual.map(|(number, _)| u64::from(*number)), Some(ordinal), "{name}");
+    }
+}
+
 /// The staged module the guest actually runs.
 fn shipped_image() -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

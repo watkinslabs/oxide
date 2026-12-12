@@ -34,7 +34,7 @@ fn normalize(_ordinal: u64, linux: SyscallArgs) -> raw_args::Normalized {
 #[cfg(target_os = "oxide-kernel")]
 pub fn dispatch_raw_linux(ordinal: u64, linux: SyscallArgs) -> Option<u64> {
     #[cfg(feature = "debug-wintrace")]
-    if ordinal == WINE_GET_CLASS_INFO_EX || ordinal == WINE_GET_CLASS_NAME {
+    if matches!(chain::tail::Legacy::decode(ordinal), Some(chain::tail::Legacy::GetClassInfoEx | chain::tail::Legacy::GetClassName)) {
         klog::write_raw(b"[WINDOWS-PE-WINE-RAW-CLASS-ROUTE] ordinal=");
         klog::write_hex_u64(ordinal); klog::write_raw(b"\n");
     }
