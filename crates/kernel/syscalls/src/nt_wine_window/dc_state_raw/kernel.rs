@@ -13,10 +13,10 @@ const FLOAT_BYTES: usize = 4;
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     let count = argument_count(ordinal)?;
     let Some(full) = crate::nt_wine_window::raw_gather::gather(args, count) else { return Some(failure(ordinal)); };
-    super::route(ordinal, &full[..count.min(MAX_ARGUMENTS)], |call| execute(ordinal, call))
+    super::route(ordinal, &full[..count.min(MAX_ARGUMENTS)], execute)
 }
 
-fn execute(ordinal: u64, call: Call) -> u64 {
+fn execute(call: Call) -> u64 {
     match call {
         Call::Constant(value) => value,
         Call::SaveDc { dc } => u64::from(with_dc_page(dc, |state| state.save_dc(dc)).unwrap_or(0)),
@@ -79,7 +79,8 @@ fn execute(ordinal: u64, call: Call) -> u64 {
 }
 
 fn invalid_pen() -> u64 {
-    crate::nt_window::report_last_error(super::super::object_raw::ERROR_INVALID_PARAMETER);
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    crate::nt_window::report_last_error(ERROR_INVALID_PARAMETER);
     0
 }
 
