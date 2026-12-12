@@ -152,7 +152,7 @@ impl NtCompletionPort {
         let mut alerted = false;
         // SAFETY: forwarded contract; the predicate takes only the remover's
         // own slot lock and the APC queue lock, neither held by a waker.
-        let outcome = unsafe { crate::live::wait_event_interruptible_until(&self.removers, deadline_ns, &now, || {
+        let outcome = unsafe { crate::live::wait_event::wait_nt(&self.removers, crate::WaitState::Interruptible, apc.is_some(), deadline_ns, &now, || {
             alerted = apc.is_some_and(|queue| queue.alertable_pending(now()));
             remover.filled() || self.abandoned_since(epoch) || alerted
         }) };

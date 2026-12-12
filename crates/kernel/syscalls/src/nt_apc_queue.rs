@@ -59,14 +59,8 @@ fn queue(call: NtCall) -> u64 {
     if routine == 0 { return STATUS_INVALID_PARAMETER; }
     if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
     let apc = sched::nt_apc::Apc { routine, argument1, argument2, argument3, flags };
-    let queued = match binding {
-        Some(binding) => target.nt_apc_queue.push_reserved(apc, binding),
-        None => target.nt_apc_queue.push(apc),
-    };
-    if queued.is_err() { return STATUS_NO_MEMORY; }
-    // Queueing an APC is also a scheduler wakeup event for an alertable
-    // target. Delivery itself belongs to the architecture-specific
-    // user-return path and consumes the retained record there.
-    sched::live::wake_if_sleeping(&target);
+    if !sched::nt_apc::ApcThread::new(target).queue_with_reserve(apc, binding) {
+        return STATUS_NO_MEMORY;
+    }
     STATUS_SUCCESS
 }

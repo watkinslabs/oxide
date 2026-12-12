@@ -98,6 +98,8 @@ pub enum WaitState {
 }
 
 impl WaitState {
+    // Independent of signal policy and load accounting. Published with Sleeping.
+    pub(crate) const NT_ALERTABLE_BIT: u8 = 0x80;
     const STATE_MASK: u8 = 0x30;
     const UNINTERRUPTIBLE_BIT: u8 = 0x00;
     const INTERRUPTIBLE_BIT: u8 = 0x10;

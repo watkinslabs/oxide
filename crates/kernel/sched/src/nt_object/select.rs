@@ -189,7 +189,7 @@ impl Select {
             let (this, op) = (&*self, self.op);
             // SAFETY: forwarded contract; the predicate only reads the objects,
             // the slot and the APC queue, none of which a waker holds locked.
-            let outcome = unsafe { crate::live::wait_event_interruptible_until(list, park, &now, || {
+            let outcome = unsafe { crate::live::wait_event::wait_nt(list, crate::WaitState::Interruptible, apc.is_some(), park, &now, || {
                 let at = now();
                 let slot_ready = slot.as_mut().is_some_and(|slot| slot.ready(at));
                 let objects = match (op, slot.is_some()) { (SelectOp::All, true) => slot_ready && this.ready(at), (SelectOp::All, false) => this.ready(at), (SelectOp::Any, _) => this.ready(at) || slot_ready };

@@ -97,7 +97,7 @@ impl NtKeyedEvent {
         // takes only the parked-list lock, which no waker holds across a wake.
         let mut alerted = false;
         let outcome = unsafe {
-            crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, &now, || {
+            crate::live::wait_event::wait_nt(&self.waiters, crate::WaitState::Interruptible, apc.is_some(), deadline_ns, &now, || {
                 if self.parked.lock().iter().any(|entry| entry.seq == seq && entry.matched) { return true; }
                 alerted = apc.is_some_and(|queue| queue.alertable_pending(now()));
                 alerted
