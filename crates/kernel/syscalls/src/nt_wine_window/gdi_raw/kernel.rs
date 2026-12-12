@@ -11,8 +11,8 @@ use syscall::{nt::{NtCall, NtService}, nt_native_gdi::{self as text_abi, TextReq
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const DEFAULT_DC_WIDTH: i32 = 800;
-const DEFAULT_DC_HEIGHT: i32 = 600;
+// A memory DC initially selects the stock monochrome bitmap.
+const DEFAULT_BITMAP_EXTENT: u64 = 1;
 const TEB_LAST_ERROR_OFFSET: u64 = 0x68;
 
 /// Execute one admitted raw operation against canonical owners.
@@ -42,12 +42,11 @@ fn handle_result(status: u64) -> u64 {
 }
 
 fn create_dc(source: u64) -> u64 {
-    let (width, height) = if source == 0 { (DEFAULT_DC_WIDTH, DEFAULT_DC_HEIGHT) } else {
+    if source != 0 {
         let Ok(source) = u32::try_from(source) else { return 0; };
-        let Ok(state) = crate::nt_gdi::text_snapshot_for_current(source as u64) else { return 0; };
-        (state.width, state.height)
-    };
-    handle_result(native(NtService::CreateCompatibleDc, [width as u64, height as u64, 0, 0, 0, 0]))
+        if crate::nt_gdi::with_gdi(|state| state.dc_attr(source)).is_err() { return 0; }
+    }
+    handle_result(native(NtService::CreateCompatibleDc, [DEFAULT_BITMAP_EXTENT, DEFAULT_BITMAP_EXTENT, 0, 0, 0, 0]))
 }
 
 fn create_font(logfont: u64, size: u32, font_type: u32, flags: u32, data: u64) -> u64 {

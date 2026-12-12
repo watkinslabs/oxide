@@ -53,8 +53,11 @@ pub(crate) fn create_round_rect_region(rect: Rect, ellipse_width: i32, ellipse_h
     region::create_with(move |state| state.create_round_rect_region(rect, ellipse_width, ellipse_height))
 }
 /// # C: O(processes + N_rects²)
-pub(crate) fn create_region_from_data(bytes: alloc::vec::Vec<u8>) -> Result<u32, u64> {
-    region::create_with(move |state| state.create_region_from_data(&bytes))
+pub(crate) fn create_region_from_data(bytes: alloc::vec::Vec<u8>, transform: Option<ipc::win32_gdi::Xform>) -> Result<u32, u64> {
+    // Scan conversion may allocate and must finish before taking the owner lock.
+    let region = ipc::win32_gdi::region::query::region_from_data_mapped(&bytes, transform)
+        .map_err(|_| STATUS_INVALID_PARAMETER)?;
+    create_region(region)
 }
 /// # C: O(processes + region rectangles)
 pub(crate) fn create_region(region_value: PaintRegion) -> Result<u32, u64> {

@@ -80,6 +80,13 @@ pub fn region_data_bytes(region: &PaintRegion) -> Result<Vec<u8>, GdiError> {
 
 /// Rebuild a region from the rectangle array of an RGNDATA image. # C: O(N_rects²)
 pub fn region_from_data(bytes: &[u8]) -> Result<PaintRegion, GdiError> {
+    region_from_data_mapped(bytes, None)
+}
+
+/// Transform each source rectangle independently before union. Four corners
+/// preserve skew and rotation that a bounding box would discard.
+/// # C: O(rectangles + scan conversion + region unions)
+pub fn region_from_data_mapped(bytes: &[u8], transform: Option<crate::win32_gdi::Xform>) -> Result<PaintRegion, GdiError> {
     if bytes.len() < RGNDATAHEADER_BYTES { return Err(GdiError::InvalidDimensions); }
     let word = |offset: usize| u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
     let value = |offset: usize| word(offset) as i32;
@@ -94,7 +101,21 @@ pub fn region_from_data(bytes: &[u8]) -> Result<PaintRegion, GdiError> {
         let rect = WindowRect { left: value(base), top: value(base + 4), right: value(base + 8), bottom: value(base + 12) };
         if rect.left < rect.right && rect.top < rect.bottom { rects.push(rect); }
     }
-    PaintRegion::from_rects(&rects).map_err(|_| GdiError::HandleLimit)
+    let Some(transform) = transform else {
+        return PaintRegion::from_rects(&rects).map_err(|_| GdiError::HandleLimit);
+    };
+    let mut region = PaintRegion::default();
+    for rect in rects {
+        let point = |x, y| {
+            let mapped = transform.apply(crate::win32_gdi::Point { x, y });
+            super::scan::Point { x: mapped.x, y: mapped.y }
+        };
+        let corners = [point(rect.left, rect.top), point(rect.right, rect.top),
+            point(rect.right, rect.bottom), point(rect.left, rect.bottom)];
+        let polygon = super::scan::poly_polygon_region(&corners, &[4], super::scan::WINDING)?;
+        region.union(&polygon).map_err(|_| GdiError::HandleLimit)?;
+    }
+    Ok(region)
 }
 
 #[cfg(test)]

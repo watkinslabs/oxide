@@ -57,6 +57,11 @@ impl GdiManager {
             state.clip = None; return Ok(SIMPLE_REGION);
         };
         if state.clip.is_none() { state.clip = Some(region_of(surface)?); }
+        let mirrored;
+        let region = if state.attr.page.layout & crate::win32_gdi::LAYOUT_RTL != 0 {
+            mirrored = query::mirror_region(region, state.attr.vis_rect.right.saturating_sub(state.attr.vis_rect.left))?;
+            &mirrored
+        } else { region };
         let target = state.clip.as_mut().ok_or(GdiError::NoSuchObject)?;
         combine(target, region, mode)?;
         Ok(complexity_of(target).0)
@@ -66,6 +71,10 @@ impl GdiManager {
     pub fn offset_clip_rgn(&mut self, dc: u32, x: i32, y: i32) -> Result<u32, GdiError> {
         let state = self.dc_mut(dc)?;
         let Some(clip) = state.clip.as_ref() else { return Ok(NULL_REGION); };
+        let page = state.attr.page;
+        let x = crate::win32_gdi::muldiv(x, page.vport_ext.cx, page.wnd_ext.cx);
+        let y = crate::win32_gdi::muldiv(y, page.vport_ext.cy, page.wnd_ext.cy);
+        let x = if page.layout & crate::win32_gdi::LAYOUT_RTL != 0 { x.checked_neg().ok_or(GdiError::InvalidDimensions)? } else { x };
         let moved = query::offset_region(clip, x, y)?;
         let kind = complexity_of(&moved).0;
         state.clip = Some(moved);
@@ -82,6 +91,17 @@ impl GdiManager {
             }
         }
         Ok(state.meta_clip.as_ref().map_or(CLIP_ERROR, |meta| complexity_of(meta).0))
+    }
+
+    /// GetClipRgn requests mirroring while GetRandomRgn can read the raw
+    /// device region. # C: O(DCs + region operations)
+    pub fn clip_snapshot(&self, dc: u32, code: i32, mirror: bool) -> Result<Option<PaintRegion>, GdiError> {
+        let Some(region) = self.get_random_rgn(dc, code)? else { return Ok(None); };
+        let attr = self.dc_attr(dc)?;
+        if mirror && attr.page.layout & crate::win32_gdi::LAYOUT_RTL != 0 {
+            return query::mirror_region(&region, attr.vis_rect.right.saturating_sub(attr.vis_rect.left)).map(Some);
+        }
+        Ok(Some(region))
     }
 
     /// Copy one selected DC region; absence is reported apart from failure. # C: O(DCs + region rectangles)
