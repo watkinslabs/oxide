@@ -78,6 +78,32 @@ fn a_new_profile_receives_the_template_once_owned_by_its_account() {
 }
 
 #[test]
+fn application_defaults_survive_setup_and_keep_account_edits_private() {
+    let base = base("application");
+    let users = base.join("users");
+    let apps = base.join("application-profile");
+    let source = setup_profile(&base);
+    let (uid, gid) = me();
+    let file = "AppData/Local/game/game.cfg";
+    fs::create_dir_all(apps.join("AppData/Local/game")).unwrap();
+    fs::write(apps.join(file), b"initial").unwrap();
+    let login = |name| {
+        crate::profile::ensure_profile(&users, uid, name, uid, gid).unwrap();
+        copy_into(&template(&users), &users, name, uid, gid).unwrap();
+        copy_into(&apps, &users, name, uid, gid).unwrap()
+    };
+    publish(&source, &users).unwrap();
+    assert_eq!(login("alice").files, 1);
+    fs::write(users.join("alice").join(file), b"edited").unwrap();
+    publish(&source, &users).unwrap();
+    assert_eq!(login("alice"), Copied::default());
+    assert_eq!(login("bob").files, 1);
+    assert_eq!(fs::read(users.join("alice").join(file)).unwrap(), b"edited");
+    assert_eq!(fs::read(users.join("bob").join(file)).unwrap(), b"initial");
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn an_account_link_in_its_profile_is_never_followed() {
     let base = base("link");
     publish(&setup_profile(&base), &base.join("users")).unwrap();

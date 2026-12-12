@@ -159,9 +159,9 @@ pub(super) fn desktop_entry(app: &App, entry: &Entry) -> (String, String) {
     let file = format!("oxide-{}-{}{DESKTOP_SUFFIX}", app.id, stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
     let directory = drive_path(&app.install).unwrap_or_default();
     // The entry runs the program's own file: a PE is a native executable.
-    let args: String = entry.args.iter().map(|arg| format!(" {arg}")).collect();
-    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} on the Oxide NT kernel\nExec=\"{directory}/{}\"{args}\nPath={directory}\nTerminal=false\nCategories={}\n",
-        entry.name, app.name, app.version, entry.program, entry.categories);
+    let command = super::app_config::command(app, entry, &format!("{directory}/{}", entry.program));
+    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} on the Oxide NT kernel\nExec={command}\nPath={directory}\nTerminal=false\nCategories={}\n",
+        entry.name, app.name, app.version, entry.categories);
     (file, text)
 }
 

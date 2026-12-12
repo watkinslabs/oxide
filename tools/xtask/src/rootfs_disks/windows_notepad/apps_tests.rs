@@ -30,7 +30,7 @@ fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
     let freedoom = apps.iter().find(|app| app.id == "freedoom").unwrap();
     let doom = apps.iter().find(|app| app.id == "doomretro").unwrap();
     assert_eq!((freedoom.root.as_deref(), freedoom.install.as_str()), (Some("freedoom-0.13.0"), doom.install.as_str()));
-    assert_eq!(doom.entries[0].args, ["-iwad", "freedoom2.wad", "-config", "oxide.cfg"]);
+    assert_eq!(doom.entries[0].args, ["-iwad", "freedoom2.wad", "-config", "oxide.cfg", "-savedir", "freedoom2"]);
     assert!(apps.iter().filter(|app| app.id != "doomretro").all(|app| app.entries.iter().all(|entry| entry.args.is_empty())));
     // Notepad++ is staged as installed: settings in the account's %APPDATA%.
     let npp = &apps[0];
@@ -86,11 +86,12 @@ fn desktop_entries_exec_the_installed_program_file() {
         for entry in &app.entries {
             let (file, text) = desktop_entry(&app, entry);
             let exec = text.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap();
-            // The program's own file, quoted (install paths hold spaces), then the row's arguments.
-            let (program, args) = exec.strip_prefix('"').and_then(|rest| rest.split_once('"')).unwrap();
-            assert_eq!(program, format!("{}/{}", drive_path(&app.install).unwrap(), entry.program));
-            assert_eq!(args, entry.args.iter().map(|arg| format!(" {arg}")).collect::<String>(), "{exec}");
-            assert!(!exec.contains("windows-notepad-smoke") && !exec.contains('\\'), "{exec}");
+            let path = format!("{}/{}", drive_path(&app.install).unwrap(), entry.program);
+            if app.id == "doomretro" {
+                assert_eq!(exec, format!(r#"env -S "\\"{path}\\" -iwad freedoom2.wad -config C:/users/\\${{USER}}/AppData/Local/doomretro/oxide.cfg -savedir C:/users/\\${{USER}}/AppData/Local/doomretro/freedoom2""#));
+            } else {
+                assert_eq!(exec, format!("\"{path}\""));
+            }
             assert!(text.contains(&format!("\nName={}\n", entry.name)) && text.contains("\nTerminal=false\n"), "{text}");
             assert!(text.contains(&format!("\nPath={}\n", drive_path(&app.install).unwrap())), "{text}");
             files.push(file);
@@ -102,7 +103,7 @@ fn desktop_entries_exec_the_installed_program_file() {
     let doom = parse(MANIFEST).unwrap().into_iter().find(|app| app.id == "doomretro").unwrap();
     let (file, text) = desktop_entry(&doom, &doom.entries[0]);
     assert_eq!(file, "oxide-doomretro-doomretro.desktop");
-    assert!(text.contains("\nExec=\"/windows/c/Program Files/DOOM Retro/doomretro.exe\" -iwad freedoom2.wad -config oxide.cfg\n"), "{text}");
+    assert!(text.contains("\nPath=/windows/c/Program Files/DOOM Retro\n"), "{text}");
 }
 
 /// A host icon theme beside the fixture with one application size.
