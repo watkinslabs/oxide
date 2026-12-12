@@ -36,6 +36,45 @@ const RGB_MASK: u32 = 0x00ff_ffff;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BltCoords { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
 
+/// Device geometry for a raster operation, derived from the same client
+/// page as its colours and the DC owner's world transform.
+#[derive(Clone, Copy)]
+pub struct RasterMap { transform: super::Xform, translation: Option<(i64, i64)>, layout: u32 }
+
+impl RasterMap {
+    /// # C: O(1)
+    pub fn new(mut attr: super::DcAttr, page: Option<super::PageAttr>) -> Option<Self> {
+        if let Some(page) = page { attr.page = page; }
+        let page = attr.page;
+        if [page.wnd_ext.cx, page.wnd_ext.cy, page.vport_ext.cx, page.vport_ext.cy].contains(&0) { return None; }
+        // Preserve integer precision and checked addition for MM_TEXT.
+        let translation = (page.is_translation() && attr.world_to_wnd == super::Xform::IDENTITY).then(|| (
+            i64::from(page.vport_org.x) - i64::from(page.wnd_org.x),
+            i64::from(page.vport_org.y) - i64::from(page.wnd_org.y)));
+        let transform = super::Xform::combine(&attr.world_to_wnd, &attr.window_to_viewport());
+        Some(Self { transform, translation, layout: page.layout })
+    }
+
+    /// # C: O(1)
+    pub fn point(self, x: i32, y: i32) -> Option<(i32, i32)> {
+        if let Some(origin) = self.translation { return translate_point(x, y, origin); }
+        let p = self.transform.apply(super::Point { x, y });
+        Some((p.x, p.y))
+    }
+
+    /// Round both corners before subtracting so adjacent blits meet, even
+    /// with a fractional scale or a negative viewport extent. # C: O(1)
+    pub fn rect(self, rect: BltCoords, code: u32) -> Option<BltCoords> {
+        const PRESERVE_BITMAP: u32 = 8;
+        let (mut x, y) = self.point(rect.x, rect.y)?;
+        let (mut right, bottom) = self.point(rect.x.checked_add(rect.width)?, rect.y.checked_add(rect.height)?)?;
+        if self.layout & super::LAYOUT_RTL != 0 && (self.layout & PRESERVE_BITMAP != 0 || code & NOMIRRORBITMAP != 0) {
+            core::mem::swap(&mut x, &mut right);
+        }
+        Some(BltCoords { x, y, width: right.checked_sub(x)?, height: bottom.checked_sub(y)? })
+    }
+}
+
 impl BltCoords {
     /// Logical coordinates moved onto the device by a context's MM_TEXT
     /// translation; extents are unchanged. A position the translation carries

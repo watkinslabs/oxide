@@ -42,10 +42,10 @@ fn draw_icon_ex(hdc: u64, x0: i32, y0: i32, icon: u64, width: i32, height: i32,
     let Some(mem_dc) = compatible_dc(hdc) else { return FALSE; };
     let width = raw::draw_extent(width, flags, frame.width, metric(raw::SM_CXICON));
     let height = raw::draw_extent(height, flags, frame.height, metric(raw::SM_CYICON));
-    // The position is logical in the caller's context; the scratch contexts
-    // this draw creates have no translation of their own.
-    let Some((raster, (x0, y0))) = crate::nt_gdi::raster_dc(hdc).ok()
-        .and_then(|raster| Some((raster, ipc::win32_gdi::translate_point(x0, y0, raster.origin)?))) else {
+    // The temporary contexts take device pixels, so map the caller's rectangle once.
+    let logical = BltCoords { x: x0, y: y0, width, height };
+    let Some((raster, BltCoords { x: x0, y: y0, width, height })) = crate::nt_gdi::raster_dc(hdc).ok()
+        .and_then(|raster| Some((raster, raster.map.rect(logical, 0)?))) else {
         let _ = crate::nt_gdi::delete_paint_dc_current(mem_dc);
         return FALSE;
     };

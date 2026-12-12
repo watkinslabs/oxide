@@ -1,5 +1,36 @@
 # Wine conformance matrix
 
+## B4144 GDI raster mapping, 2026-12-12
+
+Two native x64 GNOME boots compared Wine 11.16 PE tests with stock Wine
+under Xvfb. See `../lane-scratch/B4144/{vm,vm2,result.md,result2.md}`.
+The final run used `WINETEST_PROBES=blit_map` and
+`WINETEST_UNITS=windowscodecs:bitmap,user32:cursoricon,user32:dialog,oleaut32:olepicture,gdi32:palette,gdi32:mapping,gdi32:clipping`.
+
+| Unit | First failures | Final failures | Final stock failures | Final Oxide checks |
+|---|---:|---:|---:|---:|
+| oleaut32:olepicture | 1 | 0 | 0 | 3907 |
+| probe:blit_map | 10* | 0 | 0 | 24 |
+| user32:cursoricon | 0 | 0 | 0 | 5225 |
+| user32:dialog | 0 | 0 | 0 | 1006 |
+| windowscodecs:bitmap | 0 | 0 | 0 | 659 |
+| gdi32:palette | 0 | 0 | 0 | 1618 |
+| gdi32:mapping | unrun | 8 | 0 | 477 |
+| gdi32:clipping | unrun | 5 | 0 | 122 |
+
+The initial probe reversed red and blue in one expected untouched pixel.
+Both systems failed that assertion. The other nine failures were specific
+to Oxide. Both systems passed the corrected probe. The unchanged upstream
+OLE test now renders the icon at (5,5), closing KI-2056. The cursor unit
+retains six extra bitmap color todos (KI-2380).
+
+All eight mapping failures concern RTL clip state (KI-2381). Clipping
+includes two unexpected successes inside Wine todos, two failed region
+checks around ExtCreateRegion (KI-0494), and incorrect default memory DC
+bounds (KI-2382). Stock clipping executed 129 checks. All final main
+summaries reported zero skips. Hosted checks passed for 613 GDI cases,
+22 client cases including pinned C headers, and 30 syscall cases.
+
 ## B4143 USER32 thread cursors, 2026-12-12
 
 Two native x64 GNOME guest runs used Wine 11.16 PE tests and the matching

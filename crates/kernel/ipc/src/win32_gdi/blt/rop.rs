@@ -68,11 +68,16 @@ impl Sampler<'_> {
     /// Source range one destination column or row maps to, in source units.
     /// A destination extent never maps to an empty source range. # C: O(1)
     fn span(destination: i32, origin: i32, extent: i32, source_origin: i32, source_extent: i32) -> (i32, i32) {
-        let offset = i64::from(destination) - i64::from(origin);
-        let scale = |value: i64| i64::from(source_origin) + value * i64::from(source_extent) / i64::from(extent);
-        let (first, last) = (scale(offset), scale(offset + 1));
-        let (low, high) = if first <= last { (first, last) } else { (last, first) };
-        (low as i32, (high.max(low + 1)) as i32)
+        // Negative extents include the origin and advance toward lower
+        // coordinates. Scale the pixel index before applying source direction.
+        let offset = (i64::from(destination) - i64::from(origin)) * i64::from(extent.signum());
+        let scale = |index: i64| index * i64::from(source_extent).abs() / i64::from(extent).abs();
+        let first = scale(offset);
+        let end = scale(offset + 1).max(first + 1);
+        let base = i64::from(source_origin);
+        let (low, high) = if source_extent < 0 { (base + 1 - end, base + 1 - first) } else { (base + first, base + end) };
+        let bound = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        (bound(low), bound(high))
     }
 
     /// Sample the source rectangle covering one destination pixel. Equal
@@ -89,7 +94,7 @@ impl Sampler<'_> {
         if self.mode == COLORONCOLOR || unstretched { return self.pixel(left, top); }
         let mut merged: Option<u32> = None;
         let (mut sum, mut count) = ([0u64; 3], 0u64);
-        for row in top..bottom { for column in left..right {
+        for row in top.max(0)..bottom.min(self.height) { for column in left.max(0)..right.min(self.width) {
             let Some(pixel) = self.pixel(column, row) else { continue; };
             count += 1;
             sum[0] += u64::from((pixel >> 16) & 0xff); sum[1] += u64::from((pixel >> 8) & 0xff); sum[2] += u64::from(pixel & 0xff);

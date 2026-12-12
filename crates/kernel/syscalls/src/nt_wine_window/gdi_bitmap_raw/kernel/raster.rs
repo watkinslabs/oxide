@@ -1,6 +1,6 @@
 //! Blits, single pixels and gradients through the canonical raster owner.
 use alloc::vec::Vec;
-use ipc::win32_gdi::{translate_point, BlendFunction, BltCoords, CLR_INVALID, GradientMode, TriVertex};
+use ipc::win32_gdi::{RasterMap, BlendFunction, BltCoords, CLR_INVALID, GradientMode, TriVertex};
 use super::super::{Operation, Rect};
 
 /// A gradient vertex is six fields: two device coordinates then four
@@ -23,44 +23,44 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
     match operation {
         Operation::BitBlt { dst, dst_rect, src, src_x, src_y, code } => {
             let source = BltCoords { x: src_x, y: src_y, width: dst_rect.width, height: dst_rect.height };
-            let Some(p) = pair(dst, coords(dst_rect), src, source) else { return 0; };
-            u64::from(crate::nt_gdi::with_gdi(|state| state.bit_blt(p.dst, p.dst_rect.x, p.dst_rect.y, p.dst_rect.width,
-                p.dst_rect.height, p.src, p.src_rect.x, p.src_rect.y, code, p.colors, p.source_background)).is_ok())
+            let Some(p) = pair(dst, coords(dst_rect), src, source, code) else { return 0; };
+            u64::from(crate::nt_gdi::with_gdi(|state| state.stretch_blt(p.dst, p.dst_rect, p.src, p.src_rect,
+                code, p.colors, p.source_background, p.mode)).is_ok())
         }
         Operation::StretchBlt { dst, dst_rect, src, src_rect, code } => {
-            let Some(p) = pair(dst, coords(dst_rect), src, coords(src_rect)) else { return 0; };
+            let Some(p) = pair(dst, coords(dst_rect), src, coords(src_rect), code) else { return 0; };
             u64::from(crate::nt_gdi::with_gdi(|state| state.stretch_blt(p.dst, p.dst_rect, p.src, p.src_rect,
                 code, p.colors, p.source_background, p.mode)).is_ok())
         }
         Operation::MaskBlt { dst, dst_rect, src, src_x, src_y, mask, mask_x, mask_y, code } => {
             let source = BltCoords { x: src_x, y: src_y, width: dst_rect.width, height: dst_rect.height };
-            let Some(p) = pair(dst, coords(dst_rect), src, source) else { return 0; };
+            let Some(p) = pair(dst, coords(dst_rect), src, source, 0) else { return 0; };
             let mask = if mask == 0 { None } else { Some(u32::try_from(mask).ok()).flatten() };
-            u64::from(crate::nt_gdi::with_gdi(|state| state.mask_blt(p.dst, p.dst_rect.x, p.dst_rect.y, p.dst_rect.width,
-                p.dst_rect.height, p.src, p.src_rect.x, p.src_rect.y, mask, mask_x, mask_y, code, p.colors,
+            u64::from(crate::nt_gdi::with_gdi(|state| state.mask_blt_rects(p.dst, p.dst_rect, p.src, p.src_rect,
+                mask, mask_x, mask_y, code, p.colors,
                 p.source_background)).is_ok())
         }
         Operation::PlgBlt { dst, points, src, src_x, src_y, width, height, mask, mask_x, mask_y } => {
             let whole = BltCoords { x: 0, y: 0, width, height };
-            let Some(p) = pair(dst, whole, src, BltCoords { x: src_x, y: src_y, width, height }) else { return 0; };
+            let Some(p) = pair(dst, whole, src, BltCoords { x: src_x, y: src_y, width, height }, 0) else { return 0; };
             let Some(points) = read_points(points) else { return 0; };
             // The corners are logical points of the destination.
             let mut device = [(0, 0); PLG_POINTS];
             for (slot, (x, y)) in device.iter_mut().zip(points) {
-                let Some(point) = translate_point(x, y, p.dst_origin) else { return 0; };
+                let Some(point) = p.dst_map.point(x, y) else { return 0; };
                 *slot = point;
             }
             let mask = if mask == 0 { None } else { Some(u32::try_from(mask).ok()).flatten() };
             u64::from(crate::nt_gdi::with_gdi(|state| state.plg_blt(p.dst, device, p.src, p.src_rect.x, p.src_rect.y,
-                width, height, mask, mask_x, mask_y, p.colors, p.source_background)).is_ok())
+                p.src_rect.width, p.src_rect.height, mask, mask_x, mask_y, p.colors, p.source_background)).is_ok())
         }
         Operation::TransparentBlt { dst, dst_rect, src, src_rect, transparent } => {
-            let Some(p) = pair(dst, coords(dst_rect), src, coords(src_rect)) else { return 0; };
+            let Some(p) = pair(dst, coords(dst_rect), src, coords(src_rect), 0) else { return 0; };
             u64::from(crate::nt_gdi::with_gdi(|state| state.transparent_blt(p.dst, p.dst_rect, p.src,
                 p.src_rect, colorref_xrgb(transparent))).is_ok())
         }
         Operation::AlphaBlend { dst, dst_rect, src, src_rect, blend } => {
-            let Some(p) = pair(dst, coords(dst_rect), src, coords(src_rect)) else { return 0; };
+            let Some(p) = pair(dst, coords(dst_rect), src, coords(src_rect), 0) else { return 0; };
             let blend = BlendFunction::from_dword(blend);
             u64::from(crate::nt_gdi::with_gdi(|state| state.alpha_blend(p.dst, p.dst_rect, p.src, p.src_rect, blend)).is_ok())
         }
@@ -81,7 +81,7 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
         Operation::ExtFloodFill { dc, x, y, color, kind } => {
             let Ok(handle) = u32::try_from(dc) else { return 0; };
             let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
-            let Some((x, y)) = translate_point(x, y, raster.origin) else { return 0; };
+            let Some((x, y)) = raster.map.point(x, y) else { return 0; };
             u64::from(crate::nt_gdi::with_gdi(|state| state.ext_flood_fill(handle, x, y, colorref_xrgb(color), kind, raster.colors)).is_ok())
         }
         _ => 0,
@@ -96,19 +96,16 @@ fn xrgb_colorref(color: u32) -> u32 { if color == CLR_INVALID { color } else { c
 /// Both contexts of one blit with their rectangles already on the device, the
 /// destination's colours and stretch mode, and the source's background colour
 /// a monochrome destination keys on.
-struct Pair { dst: u32, src: u32, dst_rect: BltCoords, src_rect: BltCoords, dst_origin: (i64, i64),
+struct Pair { dst: u32, src: u32, dst_rect: BltCoords, src_rect: BltCoords, dst_map: RasterMap,
     colors: ipc::win32_gdi::SharedDcColors, mode: u32, source_background: u32 }
 
-/// Resolve both contexts from the client's own records, never a mirror. Each
-/// rectangle is logical in its own context and moves by that context's
-/// translation, so a parent drawing into its child through a moved origin
-/// lands where it names. # C: O(processes + DCs)
-fn pair(dst: u64, dst_rect: BltCoords, src: u64, src_rect: BltCoords) -> Option<Pair> {
+/// Map each rectangle through its own DC. # C: O(processes + DCs)
+fn pair(dst: u64, dst_rect: BltCoords, src: u64, src_rect: BltCoords, code: u32) -> Option<Pair> {
     let (dst_handle, src_handle) = (u32::try_from(dst).ok()?, u32::try_from(src).ok()?);
     let target = crate::nt_gdi::raster_dc(dst).ok()?;
-    let source = crate::nt_gdi::raster_dc(src).ok()?;
-    Some(Pair { dst: dst_handle, src: src_handle, dst_rect: dst_rect.translated(target.origin)?,
-        src_rect: src_rect.translated(source.origin)?, dst_origin: target.origin, colors: target.colors, mode: target.mode,
+    let source = if src == dst { target } else { crate::nt_gdi::raster_dc(src).ok()? };
+    Some(Pair { dst: dst_handle, src: src_handle, dst_rect: target.map.rect(dst_rect, code)?,
+        src_rect: source.map.rect(src_rect, code)?, dst_map: target.map, colors: target.colors, mode: target.mode,
         source_background: source.colors.background })
 }
 
@@ -116,7 +113,7 @@ fn pair(dst: u64, dst_rect: BltCoords, src: u64, src_rect: BltCoords) -> Option<
 fn device_point(dc: u64, x: i32, y: i32) -> Option<(u32, i32, i32)> {
     let handle = u32::try_from(dc).ok()?;
     let raster = crate::nt_gdi::raster_dc(dc).ok()?;
-    let (x, y) = translate_point(x, y, raster.origin)?;
+    let (x, y) = raster.map.point(x, y)?;
     Some((handle, x, y))
 }
 
@@ -135,7 +132,7 @@ fn gradient(dc: u64, vertices: u64, vertex_count: u32, indexes: u64, shape_count
     // Vertices are logical points of the context.
     let Ok(raster) = crate::nt_gdi::raster_dc(u64::from(dc)) else { return 0; };
     for vertex in vertices.iter_mut() {
-        let Some((x, y)) = translate_point(vertex.x, vertex.y, raster.origin) else { return 0; };
+        let Some((x, y)) = raster.map.point(vertex.x, vertex.y) else { return 0; };
         vertex.x = x; vertex.y = y;
     }
     let stride = if mode == ipc::win32_gdi::GRADIENT_FILL_TRIANGLE { 3 } else { 2 };
