@@ -18,7 +18,7 @@ pub(crate) fn with_gdi<R>(action: impl FnOnce(&mut GdiManager) -> Result<R, GdiE
 
 /// Colours, stretch mode and device mapping for one raster operation.
 #[derive(Clone, Copy)]
-pub(crate) struct RasterDc { pub colors: SharedDcColors, pub mode: u32, pub map: RasterMap }
+pub(crate) struct RasterDc { pub colors: SharedDcColors, pub mode: u32, pub rop: u16, pub map: RasterMap }
 
 /// Import the client page from the same snapshot as the colours. The world
 /// transform and visible bounds belong to the canonical DC. # C: O(processes + DCs)
@@ -27,14 +27,15 @@ pub(crate) fn raster_dc(dc: u64) -> Result<RasterDc, u64> {
     let handle = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
     let attr = with_gdi(|state| state.dc_attr(handle))?;
     let Some(binding) = binding else {
-        return Ok(RasterDc { colors: owner_colors(handle)?, mode: ipc::win32_gdi::BLACKONWHITE, map: RasterMap::new(attr, None).ok_or(STATUS_INVALID_PARAMETER)? });
+        return Ok(RasterDc { rop: attr.page.rop_mode as u16, colors: owner_colors(handle)?, mode: ipc::win32_gdi::BLACKONWHITE, map: RasterMap::new(attr, None).ok_or(STATUS_INVALID_PARAMETER)? });
     };
     let bytes = binding.read_attr(handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let attrs = syscall::nt_gdi_client::decode_raster(&bytes, handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
-    Ok(RasterDc { colors: SharedDcColors { brush: attrs.brush, text: attrs.text.foreground,
+    let page = PageAttr::decode(&bytes);
+    Ok(RasterDc { rop: page.rop_mode as u16, colors: SharedDcColors { brush: attrs.brush, text: attrs.text.foreground,
         background: attrs.text.background, background_mode: attrs.text.background_mode,
         brush_origin: syscall::nt_gdi_client::brush_origin(&bytes) },
-        mode: attrs.stretch_mode, map: RasterMap::new(attr, Some(PageAttr::decode(&bytes))).ok_or(STATUS_INVALID_PARAMETER)? })
+        mode: attrs.stretch_mode, map: RasterMap::new(attr, Some(page)).ok_or(STATUS_INVALID_PARAMETER)? })
 }
 
 /// Owner-held colours for a process whose client is not bound yet. # C: O(processes + DCs)
@@ -82,7 +83,7 @@ pub(crate) fn create_dib_section_over_for_current(header: ipc::win32_gdi::DibHea
 /// # C: O(processes)
 pub(crate) fn create_hatch_brush_for_current(style: u32, color: u32) -> Result<u32, u64> {
     lifecycle::create_object_for_current(
-        |state| state.create_hatch_brush(style, color),
+        |state| state.create_hatch_brush_colorref(style, color),
         |state, handle| state.delete_brush(handle)).map_err(status)
 }
 

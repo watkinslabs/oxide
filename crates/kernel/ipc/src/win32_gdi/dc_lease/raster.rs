@@ -84,6 +84,13 @@ impl DcRaster<'_> {
     }
     /// Whether the exact logical clip admits one position. # C: O(region rectangles)
     pub fn covers(&self, x: i32, y: i32) -> bool { contains(&self.clip,x,y) }
+    /// Stored pixel at an admitted position, preserving palette indices.
+    /// # C: O(region rectangles)
+    pub fn read_stored(&self, x: i32, y: i32) -> Option<u32> {
+        let (dx, dy) = self.admit(x, y)?;
+        Some(self.target.get_raw(dx, dy))
+    }
+
     /// XRGB colour a clipped position currently holds. # C: O(region rectangles)
     pub fn read(&self, x: i32, y: i32) -> Option<u32> {
         let (dx,dy)=(x.checked_add(self.origin.0)?,y.checked_add(self.origin.1)?);

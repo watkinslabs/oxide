@@ -41,7 +41,7 @@ impl GdiManager {
         for row in bounds.top.max(clip.top)..bounds.bottom.min(clip.bottom) {
             for column in bounds.left.max(clip.left)..bounds.right.min(clip.right) {
                 let source_pixel = sample.at(dst_rect, src_rect, column, row).unwrap_or(0);
-                let Some(brush) = fill.color(column, row) else { continue; };
+                let Some(brush) = fill.pixel(&target, column, row) else { continue; };
                 // A mask cell outside the mask bitmap selects the background
                 // code, which is what an unset monochrome bit does.
                 // A monochrome pattern resolves index zero to the first colour
@@ -51,7 +51,6 @@ impl GdiManager {
                 let set = pattern.pixel(mask_column, mask_row, 0, 1) == Some(1);
                 let table = if set { foreground } else { background };
                 let source_pixel = if is_stored { source_pixel } else { target.pixel_value(source_pixel) };
-                let brush = target.pixel_value(brush);
                 target.update_stored(column, row, |old| rop3(table, brush, source_pixel, old));
             }
         }

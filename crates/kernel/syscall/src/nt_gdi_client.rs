@@ -220,7 +220,7 @@ pub struct RasterAttrs { pub text: DcText, pub brush: u32, pub stretch_mode: u32
 /// # C: O(1)
 pub fn decode_raster(bytes: &[u8], expected_handle: u32) -> Result<RasterAttrs, Error> {
     let text = decode_mapped_text(bytes, expected_handle)?;
-    let brush = colorref_to_xrgb(get32(bytes, dc::BRUSH_COLOR))?;
+    let brush = get32(bytes, dc::BRUSH_COLOR);
     Ok(RasterAttrs { text, brush, stretch_mode: u32::from(get16(bytes, dc::STRETCH_BLT_MODE)) })
 }
 

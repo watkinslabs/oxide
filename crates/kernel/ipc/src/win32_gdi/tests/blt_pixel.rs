@@ -48,7 +48,7 @@ fn a_border_fill_spreads_until_it_meets_the_border_colour() {
     gdi.blit_pixels(dc, 0, 0, 4, 1, 4, &[0, 0x0011_1111, 0x00ff_0000, 0]).unwrap();
     let brush = gdi.create_solid_brush(0x0000_00ff).unwrap();
     gdi.select_brush(dc, brush).unwrap();
-    gdi.ext_flood_fill(dc, 0, 0, 0x00ff_0000, FLOODFILLBORDER, colors()).unwrap();
+    gdi.ext_flood_fill(dc, 0, 0, 0x0000_00ff, FLOODFILLBORDER, colors()).unwrap();
     assert_eq!(gdi.pixels(dc).unwrap(), &[0xff, 0xff, 0x00ff_0000, 0]);
 }
 
@@ -62,7 +62,7 @@ fn a_seed_that_does_not_admit_the_fill_or_an_unknown_type_paints_nothing() {
     // A surface fill needs the seed to already hold the named colour.
     assert_eq!(gdi.ext_flood_fill(dc, 0, 0, 0, FLOODFILLSURFACE, colors()), Err(GdiError::InvalidDimensions));
     // A border fill needs the seed not to be the border colour.
-    assert_eq!(gdi.ext_flood_fill(dc, 0, 0, 0x00ff_0000, FLOODFILLBORDER, colors()), Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.ext_flood_fill(dc, 0, 0, 0x0000_00ff, FLOODFILLBORDER, colors()), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.ext_flood_fill(dc, 0, 0, 0, 9, colors()), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.ext_flood_fill(dc, 9, 9, 0, FLOODFILLSURFACE, colors()), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.pixels(dc).unwrap(), &[0x00ff_0000, 0x00ff_0000]);
@@ -81,4 +81,17 @@ fn a_set_pixel_combines_the_stored_value_through_the_binary_raster_mode() {
     gdi.set_rop2(dc, R2_NOT).unwrap();
     gdi.set_pixel(dc, 1, 0, 0).unwrap();
     assert_eq!(gdi.pixels(dc).unwrap(), &[0x00ee_ddcc, 0xffee_ddcc]);
+}
+
+#[test]
+fn client_pixel_mode_overrides_the_owner_without_mutating_it() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1, 1).unwrap();
+    let copy = gdi.dc_attr(dc).unwrap().page.rop_mode;
+    const R2_XORPEN: u16 = 7;
+    gdi.set_pixel(dc, 0, 0, 0x332211).unwrap();
+    assert_eq!(gdi.set_pixel_rop(dc, 0, 0, 0xffffff, R2_XORPEN), Ok(0xffffff));
+    assert!(gdi.set_pixel_rop(dc, 0, 0, 0, 0).is_err());
+    assert_eq!(gdi.get_pixel(dc, 0, 0), Ok(0xeeddcc));
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.rop_mode, copy);
 }

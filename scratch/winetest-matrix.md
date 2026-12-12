@@ -1,5 +1,51 @@
 # Wine conformance matrix
 
+## B4147 Palette colors and bitmap storage, 2026-12-12
+
+Repeat B4146 with `WINETEST_PROBES=palette_draw,draw_map,clip_map,blit_map`
+and the same nine Wine units. Logs and reports live in
+`../lane-scratch/B4147/{vm,vm2,result.md,result2.md}`. Both x64 GNOME boots
+passed 11/13 units. Stock Wine passed 13/13. The final run executed
+2,383,769 checks on Oxide and 2,383,770 on stock Wine. The table uses
+parent summaries. The cursoricon child counted 8 versus 9 checks (KI-2389).
+
+| Unit | B4146 failures | First failures | Final failures | Stock failures | Final Oxide checks |
+|---|---:|---:|---:|---:|---:|
+| windowscodecs:bitmap | 0 | 0 | 0 | 0 | 659 |
+| user32:cursoricon | 0 | 0 | 0 | 0 | 5225 |
+| user32:dialog | 0 | 0 | 0 | 0 | 1006 |
+| oleaut32:olepicture | 0 | 0 | 0 | 0 | 3907 |
+| gdi32:clipping | 2 | 2 | 2 | 0 | 129 |
+| gdi32:dib | 266 | 236 | 150 | 0 | 2369703 |
+| gdi32:mapping | 0 | 0 | 0 | 0 | 477 |
+| gdi32:palette | 0 | 0 | 0 | 0 | 1618 |
+| gdi32:pen | 0 | 0 | 0 | 0 | 907 |
+| probe:palette_draw | unrun | 0 | 0 | 0 | 35 |
+| probe:draw_map | 0 | 0 | 0 | 0 | 45 |
+| probe:clip_map | 0 | 0 | 0 | 0 | 18 |
+| probe:blit_map | 0 | 0 | 0 | 0 | 24 |
+
+The first boot verified 23 palette checks. The second added 12 for
+SetPixel with XOR and hatched brushes. Selected pens and brushes follow
+palette changes, including DC stock objects (KI-2169). All five flood fill
+return failures and two unexpected DDB successes cleared (KI-2387).
+The packed 10-bit channel encoding fix (KI-2388) aligned the stored byte
+to the high end of the mask. Across both changes r10g10b10 hash failures
+fell from 64 to 5. No new failing format and operation pair appeared.
+
+DIB failures fell from 266 to 236 to 150 with the same 2,369,703 checks.
+SetPixel (16), PALETTEINDEX (13), flood fill (12) and RTL (1) hashes
+all cleared. Colors fell from 14 to one on the 1-bit DIB. The remaining
+100 drawing hashes include 26 wide brushed pen cases (KI-2140), 16
+gradients and 12 monochrome destination blits (KI-2167). Check gradient
+channel precision before quantization and alpha handling. The other 50
+failures compare text pixels (KI-2386). Clipping still reports two
+unexpected successes. Track the short header last error under KI-2383.
+
+Hosted runs passed 1,979 IPC tests, 1,877 syscall tests filtered by
+`nt_`, 40 client ABI tests, 9 pen integration checks and 91 Windows
+call surface tests. No Office or gameplay run in this change.
+
 ## B4146 Mapped drawing and extended pens, 2026-12-12
 
 The second x64 GNOME boot passed 10 of 12 units. Both runtimes ran

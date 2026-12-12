@@ -122,7 +122,13 @@ pub fn xrgb_to_masked(color: u32, masks: [u32; 3]) -> u32 {
         let (shift, width) = field(*mask);
         if width == 0 { continue; }
         let channel = (color >> (16 - 8 * index as u32)) & 0xff;
-        out |= ((channel >> (BITS_PER_BYTE - width.min(BITS_PER_BYTE))) << shift) & mask;
+        // Align the most significant bits. Wider fields have zero low bits.
+        let field = if width >= BITS_PER_BYTE {
+            channel << (width - BITS_PER_BYTE)
+        } else {
+            channel >> (BITS_PER_BYTE - width)
+        };
+        out |= (field << shift) & mask;
     }
     out
 }

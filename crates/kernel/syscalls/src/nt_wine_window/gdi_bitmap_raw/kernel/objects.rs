@@ -29,7 +29,7 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
             crate::nt_gdi::create_compatible_bitmap_for_current(dc, width, height, device.0, device.1).unwrap_or(0) as u64
         }
         Operation::CreateHatchBrush { style, color } =>
-            u64::from(crate::nt_gdi::create_hatch_brush_for_current(style, colorref_xrgb(color)).unwrap_or(0)),
+            u64::from(crate::nt_gdi::create_hatch_brush_for_current(style, color).unwrap_or(0)),
         Operation::CreatePalette { logpalette, count } => create_palette(logpalette, count),
         Operation::CreateHalftonePalette => u64::from(crate::nt_gdi::create_halftone_palette_for_current().unwrap_or(0)),
         Operation::SelectBitmap { dc, bitmap } => u64::from(crate::nt_gdi::select_bitmap_for_current(dc, bitmap).unwrap_or(0)),
@@ -86,7 +86,6 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
     }
 }
 
-fn colorref_xrgb(color: u32) -> u32 { ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff) }
 
 fn write_size(address: u64, x: i32, y: i32) -> bool {
     let mut bytes = [0u8; 8];

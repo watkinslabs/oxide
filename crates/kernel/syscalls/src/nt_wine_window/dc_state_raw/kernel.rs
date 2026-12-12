@@ -67,7 +67,7 @@ fn execute(call: Call) -> u64 {
                 return invalid_pen();
             }
             let Some(entries) = read_style_entries(style_bits, style_count) else { return 0; };
-            let Ok(color) = syscall::nt_gdi_client::colorref_to_xrgb(colorref) else { return 0; };
+            let color = ipc::win32_gdi::colorref_xrgb(colorref);
             match create_object_for_current(|state| state.create_ext_pen_logged(style, width, brush_style, color, &entries, colorref, client_hatch),
                 |state, handle| state.delete_pen(handle)) {
                 Ok(handle) => u64::from(handle),

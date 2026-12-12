@@ -11,7 +11,6 @@ pub(crate) use raster::{pen_line_for_current,pen_rectangle_for_current};
 pub(crate) fn create_pen_for_current(style:i32,width:i32,colorref:u32)->u64 {
     let Ok(gate)=lifecycle::ClientGate::acquire_current() else {return 0;};
     if style==PS_NULL {return ipc::win32_gdi::stock_object(8).map_or(0,|p|u64::from(p.handle));}
-    let Ok(color)=syscall::nt_gdi_client::colorref_to_xrgb(colorref) else {return 0;};
     let Some(current)=sched::live::current() else {return 0;};
     let group=Arc::clone(&current.thread_group);
     let bound={let mut entries=GDI.lock();
@@ -19,7 +18,7 @@ pub(crate) fn create_pen_for_current(style:i32,width:i32,colorref:u32)->u64 {
     let pid=if bound {let Ok(pid)=client::current_process_id() else {return 0;};Some(pid)}else{None};
     let (binding,handle)={
         let mut entries=GDI.lock();let Ok(index)=lifecycle::entry_for_current(&mut entries,&group) else {return 0;};
-        let Ok(handle)=entries[index].state.create_pen(style,width,color) else {return 0;};
+        let Ok(handle)=entries[index].state.create_pen_colorref(style,width,colorref) else {return 0;};
         (entries[index].client,handle)
     };
     if let (Some(binding),Some(pid))=(binding,pid) {
@@ -54,7 +53,6 @@ pub(crate) fn select_pen_for_current(dc:u64,pen:u64)->u64 {
 pub(crate) fn set_dc_pen_color_for_current(dc:u64,color:u32)->Result<u32,u64> {
     use syscall::nt_gdi_client as abi;
     let dc=u32::try_from(dc).map_err(|_|STATUS_INVALID_HANDLE)?;
-    abi::colorref_to_xrgb(color).map_err(|_|STATUS_INVALID_PARAMETER)?;
     let _gate=lifecycle::ClientGate::acquire_current().map_err(|_|STATUS_INVALID_HANDLE)?;
     let current=sched::live::current().ok_or(STATUS_INVALID_HANDLE)?;
     let group=Arc::downgrade(&current.thread_group);
@@ -66,8 +64,7 @@ pub(crate) fn set_dc_pen_color_for_current(dc:u64,color:u32)->Result<u32,u64> {
             return Ok(old);
         }
     }
-    let xrgb=|value:u32|((value&0xff)<<16)|(value&0xff00)|((value>>16)&0xff);
     let mut entries=GDI.lock();
     let entry=entries.iter_mut().find(|e|e.group.ptr_eq(&group)).ok_or(STATUS_INVALID_HANDLE)?;
-    entry.state.set_dc_pen_color(dc,xrgb(color)).map(xrgb).map_err(|_|STATUS_INVALID_HANDLE)
+    entry.state.set_dc_pen_color(dc,color).map_err(|_|STATUS_INVALID_HANDLE)
 }

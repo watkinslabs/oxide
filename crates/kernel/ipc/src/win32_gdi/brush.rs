@@ -39,11 +39,19 @@ impl GdiManager {
     /// interface range: it becomes a solid brush of the requested colour.
     /// Anything beyond that range names no brush at all. # C: O(1)
     pub fn create_hatch_brush(&mut self, style: u32, color: u32) -> Result<u32, GdiError> {
+        self.create_hatch_brush_colorref(style, xrgb_colorref(color))
+    }
+
+    /// Keep hatch foregrounds logical until brush realization. # C: O(1)
+    pub fn create_hatch_brush_colorref(&mut self, style: u32, color: u32) -> Result<u32, GdiError> {
         if style > HS_DIAGCROSS {
             if style >= HS_API_MAX { return Err(GdiError::InvalidDimensions); }
-            return self.create_solid_brush(color);
+            return self.create_solid_brush_colorref(color);
         }
-        self.create_brush(BrushStyle::Hatch { style, color: color & RGB_MASK })
+        self.push_brush(Brush {
+            style: BrushStyle::Hatch { style, color: super::colorref_xrgb(color) },
+            pattern: None, log: LogBrush { style: BS_HATCHED, color, hatch: u64::from(style) }, deleted: false,
+        })
     }
 
     /// The brush a device context paints with, defaulting to the stock white
@@ -141,9 +149,14 @@ impl GdiManager {
 
     /// DC_BRUSH color belongs to the DC, not to the immutable stock object. # C: O(DCs)
     pub fn set_dc_brush_color(&mut self, dc: u32, color: u32) -> Result<u32, GdiError> {
+        self.set_dc_brush_colorref(dc, xrgb_colorref(color)).map(xrgb_colorref)
+    }
+
+    /// Keep the logical DC brush across palette changes. # C: O(DCs)
+    pub fn set_dc_brush_colorref(&mut self, dc: u32, color: u32) -> Result<u32, GdiError> {
         let state = &mut self.dcs.iter_mut().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
         state.ensure_active()?;
-        Ok(core::mem::replace(&mut state.dc_brush_color, color & RGB_MASK))
+        Ok(core::mem::replace(&mut state.dc_brush_color, color))
     }
 
     /// Apply all source-independent ROP3 truth tables to clipped canonical pixels. # C: O(DCs + brushes + clipped pixels)
@@ -151,7 +164,7 @@ impl GdiManager {
         self.pat_blt_color(dc, x, y, width, height, rop, None)
     }
 
-    /// Bound DC_BRUSH reads use a fresh shared XRGB snapshot, never a private color mirror.
+    /// Bound DC_BRUSH reads use a fresh shared COLORREF snapshot, never a private color mirror.
     /// # C: O(DCs + brushes + clipped pixels)
     pub fn pat_blt_shared_colors(&mut self, dc: u32, x: i32, y: i32, width: i32, height: i32, rop: u32, colors: SharedDcColors) -> Result<(), GdiError> {
         self.pat_blt_color(dc, x, y, width, height, rop, Some(colors))
@@ -168,6 +181,16 @@ impl GdiManager {
         self.pat_blt_color(dc, shift(x, origin.0)?, shift(y, origin.1)?, width, height, rop, Some(colors))
     }
 
+    /// A selected solid brush follows the palette on each draw.
+    /// # C: O(brushes + DCs + palettes)
+    pub(super) fn solid_color(&self, dc: u32, handle: u32, dc_brush: u32) -> Result<super::DcColor, GdiError> {
+        let colorref = match self.stock_description(handle) {
+            Some(StockDescription::Brush(stock)) if stock.dc_color => dc_brush,
+            _ => self.log_brush(handle)?.color,
+        };
+        Ok(self.dc_colorref(dc, colorref))
+    }
+
     /// Realize one brush for one destination. A monochrome destination maps
     /// solid and hatch colours through the foreground rule and the hatch gaps
     /// through the background rule; a monochrome device-dependent pattern
@@ -177,6 +200,15 @@ impl GdiManager {
     /// than black or white on a table-less one, are dithered (`brush/dither.rs`).
     /// # C: O(DCs + bitmaps + pattern pixels)
     pub(super) fn realize_brush(&self, dc: u32, handle: u32, style: BrushStyle, colors: SharedDcColors) -> Result<pattern::Fill, GdiError> {
+        let style = match style {
+            BrushStyle::Solid(_) => match self.solid_color(dc, handle, colors.brush)? {
+                super::DcColor::Rgb(rgb) => BrushStyle::Solid(rgb),
+                pixel @ super::DcColor::Pixel(raw) => return Ok(pattern::Fill::Stored {
+                    raw, color: self.dc_resolved_xrgb(dc, pixel),
+                }),
+            },
+            other => other,
+        };
         let mut colors = colors;
         (colors.text, colors.background) = (self.dc_rgb(dc, colors.text), self.dc_rgb(dc, colors.background));
         let mono = self.dc_mono_table(dc);
@@ -188,7 +220,8 @@ impl GdiManager {
         }
         let style = match style {
             BrushStyle::Solid(color) => BrushStyle::Solid(self.dc_foreground(dc, color, colors.background)),
-            BrushStyle::Hatch { style, color } => {
+            BrushStyle::Hatch { style, .. } => {
+                let color = self.dc_rgb(dc, self.log_brush(handle)?.color);
                 let foreground = self.dc_foreground(dc, color, colors.background);
                 colors.background = self.dc_background(dc, color, colors.background);
                 BrushStyle::Hatch { style, color: foreground }
@@ -230,8 +263,7 @@ impl GdiManager {
         let (left, right) = super::blt::signed_span(x, width, clip.left, clip.right);
         let (top, bottom) = super::blt::signed_span(y, height, clip.top, clip.bottom);
         for row in top..bottom { for col in left..right {
-            let Some(cell) = fill.color(col, row) else { continue; };
-            let cell = target.pixel_value(cell);
+            let Some(cell) = fill.pixel(&target, col, row) else { continue; };
             target.update_stored(col, row, |old| super::blt::rop3(table, cell, 0, old));
         } }
         Ok(())
