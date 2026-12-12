@@ -156,3 +156,67 @@ fn a_palette_index_background_resolves_through_the_context_palette() {
     assert_eq!(gdi.dc_rgb(dc, 0x10ff_0001), WHITE);
     assert_eq!(gdi.dc_rgb(dc, 0x0056_3412), xrgb(0x12, 0x34, 0x56));
 }
+
+#[test]
+fn selected_brush_tracks_palette_changes_without_recreation() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(2, 1).unwrap();
+    let brush = gdi.create_solid_brush_colorref(0x0100_0001).unwrap();
+    gdi.select_brush(dc, brush).unwrap();
+    for (x, red) in [(0, 17), (1, 52)] {
+        let entry = PaletteEntry { red, green: 37, blue: 61, flags: 0 };
+        let palette = gdi.create_palette(PALETTE_VERSION, &[entry, entry]).unwrap();
+        gdi.select_palette(dc, palette, false).unwrap();
+        gdi.pat_blt(dc, x, 0, 1, 1, PATCOPY).unwrap();
+    }
+    assert_eq!(gdi.pixels(dc).unwrap(), &[0x11253d, 0x34253d]);
+    assert_eq!(gdi.log_brush(brush).unwrap().color, 0x0100_0001);
+}
+
+#[test]
+fn a_dib_index_preserves_duplicate_table_entries() {
+    let mut gdi = GdiManager::new();
+    let bitmap = mono_section(&mut gdi, [MONO[0], MONO[0]]);
+    let dc = gdi.create_dc(1, 1).unwrap();
+    gdi.select_bitmap(dc, bitmap).unwrap();
+    let brush = gdi.create_solid_brush_colorref(0x10ff_0001).unwrap();
+    gdi.select_brush(dc, brush).unwrap();
+    gdi.pat_blt(dc, 0, 0, 1, 1, PATCOPY).unwrap();
+    let mut bits = [0; 16];
+    gdi.get_bitmap_bits(gdi.dc_bitmap(dc).unwrap(), 16, &mut bits).unwrap();
+    assert_eq!(bits[0] & 0x80, 0x80);
+}
+
+#[test]
+fn a_pen_keeps_the_index_and_follows_palette_entry_mutation() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(4, 1).unwrap();
+    let entry = |red| PaletteEntry { red, green: 25, blue: 9, flags: 0 };
+    let palette = gdi.create_palette(PALETTE_VERSION, &[entry(0), entry(1)]).unwrap();
+    gdi.select_palette(dc, palette, false).unwrap();
+    let pen = gdi.create_pen_colorref(0, 1, 0x0100_0001).unwrap();
+    gdi.select_pen(dc, pen).unwrap();
+    gdi.pen_line_to(dc, (2, 0), None).unwrap();
+    gdi.set_palette_entries(palette, 1, 1, &[entry(2)]);
+    gdi.pen_line_to(dc, (4, 0), None).unwrap();
+    assert_eq!(gdi.pixels(dc).unwrap(), &[0x011909, 0x011909, 0x021909, 0x021909]);
+    assert_eq!(gdi.pen_log(pen).unwrap().color, 0x0100_0001);
+}
+
+#[test]
+fn surface_flood_compares_stored_pixels_and_stops_at_the_clipped_gap() {
+    use crate::win32_gdi::{FLOODFILLSURFACE, Rect};
+    let mut gdi = GdiManager::new();
+    let bitmap = mono_section(&mut gdi, MONO);
+    let dc = gdi.create_dc(1, 1).unwrap();
+    gdi.select_bitmap(dc, bitmap).unwrap();
+    gdi.pat_blt(dc, 0, 0, 16, 8, PATCOPY).unwrap();
+    gdi.exclude_clip_rect(dc, Rect { left: 2, top: 0, right: 3, bottom: 8 }).unwrap();
+    let brush = gdi.create_solid_brush(BLACK).unwrap();
+    gdi.select_brush(dc, brush).unwrap();
+    let colors = SharedDcColors { brush: 0, text: 0, background: WHITE, background_mode: 2, brush_origin: (0, 0) };
+    gdi.ext_flood_fill(dc, 0, 0, 0xfefefe, FLOODFILLSURFACE, colors).unwrap();
+    assert_eq!(gdi.get_pixel(dc, 1, 7), Ok(BLACK));
+    assert_eq!(gdi.get_pixel(dc, 3, 7), Ok(WHITE));
+    assert!(gdi.ext_flood_fill(dc, 2, 3, WHITE, FLOODFILLSURFACE, colors).is_err());
+}

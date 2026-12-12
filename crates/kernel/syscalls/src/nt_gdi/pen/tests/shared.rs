@@ -7,7 +7,7 @@ fn shared_stroke_snapshot_uses_real_colorref_position_and_rop_fields(){
     bytes[abi::dc::PEN_COLOR..abi::dc::PEN_COLOR+4].copy_from_slice(&0x00123456u32.to_le_bytes());
     bytes[abi::dc::ROP_MODE..abi::dc::ROP_MODE+2].copy_from_slice(&7u16.to_le_bytes());
     bytes[abi::dc::ARC_DIRECTION..abi::dc::ARC_DIRECTION+4].copy_from_slice(&2u32.to_le_bytes());
-    let state=decode(&bytes,dc).unwrap();assert_eq!(state.position,(-7,9));assert_eq!(state.pen_color,0x563412);
+    let state=decode(&bytes,dc).unwrap();assert_eq!(state.position,(-7,9));assert_eq!(state.pen_color,0x123456);
     assert_eq!(state.background,0x123456);assert_eq!(state.rop,7);assert!(state.clockwise);assert!(!state.opaque);
     bytes[abi::dc::ROP_MODE..abi::dc::ROP_MODE+2].copy_from_slice(&17u16.to_le_bytes());assert!(decode(&bytes,dc).is_err());
     bytes[abi::dc::ROP_MODE..abi::dc::ROP_MODE+2].copy_from_slice(&13u16.to_le_bytes());

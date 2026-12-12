@@ -147,9 +147,8 @@ impl GdiManager {
         let (top, bottom) = rop::signed_span(dst_rect.y, dst_rect.height, clip.top, clip.bottom);
         for y in top..bottom { for x in left..right {
             let Some(source_pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
-            let Some(pattern) = fill.color(x, y) else { continue; };
+            let Some(pattern) = fill.pixel(&target, x, y) else { continue; };
             let source_pixel = if stored { source_pixel } else { target.pixel_value(source_pixel) };
-            let pattern = target.pixel_value(pattern);
             target.update_stored(x, y, |old| rop3(table, pattern, source_pixel, old));
         } }
         Ok(())

@@ -62,9 +62,16 @@ pub struct Pen {pub style:u32,pub width:u32,pub color:u32,pub pattern:DashPatter
 impl GdiManager {
     /// Null creation returns its immutable stock identity. # C: O(1) amortized
     pub fn create_pen(&mut self,style:i32,width:i32,color:u32)->Result<u32,GdiError> {
+        if style!=PS_NULL as i32 && color>0xffffff {return Err(GdiError::InvalidDimensions);}
+        self.create_pen_colorref(style,width,super::brush::xrgb_colorref(color))
+    }
+
+    /// Preserve the logical colour even when the palette changes. # C: O(1) amortized
+    pub fn create_pen_colorref(&mut self,style:i32,width:i32,colorref:u32)->Result<u32,GdiError> {
+        let color=super::colorref_xrgb(colorref);
         if style==PS_NULL as i32 {return Ok(stock_object(8).ok_or(GdiError::NoSuchObject)?.handle);}
         if !(0..=PS_INSIDEFRAME as i32).contains(&style) {return Err(GdiError::InvalidDimensions);}
-        let log=PenLog::plain(style as u32,width.unsigned_abs(),color);
+        let log=PenLog { color:colorref, ..PenLog::plain(style as u32,width.unsigned_abs(),color) };
         self.create_pen_pattern(style as u32,width,color,DashPattern::default(),log,TYPE_PEN)
     }
 
@@ -104,7 +111,7 @@ impl GdiManager {
     pub fn set_dc_pen_color(&mut self,dc:u32,color:u32)->Result<u32,GdiError> {
         let state=&mut self.dcs.iter_mut().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         state.ensure_active()?;
-        Ok(core::mem::replace(&mut state.dc_pen_color,color&0x00ff_ffff))
+        Ok(core::mem::replace(&mut state.dc_pen_color,color))
     }
     /// Snapshot selected logical pen from the canonical DC. # C: O(DCs + pens)
     pub fn selected_pen(&self,dc:u32)->Result<Pen,GdiError> {

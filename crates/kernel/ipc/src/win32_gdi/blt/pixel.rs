@@ -42,13 +42,14 @@ impl GdiManager {
     pub fn ext_flood_fill(&mut self, dc: u32, x: i32, y: i32, color: u32, fill_type: u32,
         colors: super::super::SharedDcColors) -> Result<(), GdiError> {
         if fill_type != FLOODFILLBORDER && fill_type != FLOODFILLSURFACE { return Err(GdiError::InvalidDimensions); }
-        let color = color & RGB_MASK;
+        let color = self.dc_colorref(dc, color);
         let fill = self.realized_brush_fill(dc, colors)?;
         let mut target = self.raster_dc(dc)?;
         let clip = target.bounds();
-        let Some(seed) = target.read(x, y) else { return Err(GdiError::InvalidDimensions); };
+        let color = match color { DcColor::Rgb(rgb) => target.pixel_value(rgb), DcColor::Pixel(raw) => raw };
+        let Some(seed) = target.read_stored(x, y) else { return Err(GdiError::InvalidDimensions); };
         let admits = |candidate: u32| if fill_type == FLOODFILLBORDER { candidate != color } else { candidate == color };
-        if !admits(seed & RGB_MASK) { return Err(GdiError::InvalidDimensions); }
+        if !admits(seed) { return Err(GdiError::InvalidDimensions); }
         let (span, rows) = ((clip.right - clip.left).max(0) as usize, (clip.bottom - clip.top).max(0) as usize);
         let cells = span.checked_mul(rows).ok_or(GdiError::InvalidDimensions)?;
         let mut visited = Vec::new();
@@ -63,12 +64,13 @@ impl GdiManager {
             let slot = (y - clip.top) as usize * span + (x - clip.left) as usize;
             if visited[slot] { continue; }
             visited[slot] = true;
-            let Some(current) = target.read(x, y) else { continue; };
-            if !admits(current & RGB_MASK) { continue; }
+            let Some(current) = target.read_stored(x, y) else { continue; };
+            if !admits(current) { continue; }
             // The filled area counts toward the bounds whatever the brush paints there.
             super::super::add_bounds_rect(&mut filled, &Rect { left: x, top: y, right: x + 1, bottom: y + 1 });
-            let Some(paint) = fill.color(x, y) else { continue; };
-            target.update(x, y, |_| paint);
+            if let Some(paint) = fill.pixel(&target, x, y) {
+                target.update_stored(x, y, |_| paint);
+            }
             pending.try_reserve(4).map_err(|_| GdiError::HandleLimit)?;
             for step in [(1, 0), (-1, 0), (0, 1), (0, -1)] { pending.push((x + step.0, y + step.1)); }
         }

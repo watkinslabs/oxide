@@ -82,7 +82,7 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
             let Ok(handle) = u32::try_from(dc) else { return 0; };
             let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
             let Some((x, y)) = raster.map.point(x, y) else { return 0; };
-            u64::from(crate::nt_gdi::with_gdi(|state| state.ext_flood_fill(handle, x, y, colorref_xrgb(color), kind, raster.colors)).is_ok())
+            u64::from(crate::nt_gdi::with_gdi(|state| state.ext_flood_fill(handle, x, y, color, kind, raster.colors)).is_ok())
         }
         _ => 0,
     }

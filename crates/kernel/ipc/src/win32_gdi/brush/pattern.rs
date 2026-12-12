@@ -6,8 +6,7 @@ use super::BrushStyle;
 
 /// The DC attributes a brush can consume: three colours, the background mode
 /// and the brush origin, the device point a pattern's first cell sits on.
-/// `text` and `background` are the context's COLORREFs, resolved by each
-/// consumer against the context (`GdiManager::dc_rgb`); `brush` is XRGB.
+/// All three are COLORREFs resolved against the DC when drawing.
 /// A bound client mirrors them in shared memory, so the caller supplies them
 /// rather than the owner reading a private copy that the client may already
 /// have replaced.
@@ -42,13 +41,22 @@ pub fn hatch_rows(style: u32) -> Option<[u8; 8]> {
 /// Realized brush pixels. A pattern is expanded once per operation because a
 /// monochrome device-dependent pattern resolves against the destination DC's
 /// text and background colors, which change between operations.
-pub enum Fill { Uniform(u32), Tiled { width: i32, height: i32, cells: Vec<u32>, origin: (i32, i32) },
+pub enum Fill { Uniform(u32), Stored { raw: u32, color: u32 }, Tiled { width: i32, height: i32, cells: Vec<u32>, origin: (i32, i32) },
     /// Eight rows of eight one-bit cells: a set bit takes the brush colour, a
     /// clear one the background, or nothing at all when the destination's
     /// background mode is transparent.
     Hatch { rows: [u8; 8], color: u32, background: Option<u32>, origin: (i32, i32) } }
 
 impl Fill {
+    /// A DIB index must survive duplicate RGB entries in the table.
+    /// # C: O(colour table)
+    pub(crate) fn pixel(&self, target: &super::super::dc_lease::DcRaster<'_>, x: i32, y: i32) -> Option<u32> {
+        match self {
+            Self::Stored { raw, .. } => Some(*raw),
+            _ => self.color(x, y).map(|color| target.pixel_value(color)),
+        }
+    }
+
     /// A tile repeats on its own extent from the brush origin: device pixel
     /// `(x, y)` takes the cell at `(x - origin.x, y - origin.y)` modulo the
     /// extent. # C: O(1)
@@ -57,7 +65,7 @@ impl Fill {
             (i64::from(x) - i64::from(origin.0)).rem_euclid(i64::from(width)) as usize,
             (i64::from(y) - i64::from(origin.1)).rem_euclid(i64::from(height)) as usize);
         match self {
-            Self::Uniform(color) => Some(*color),
+            Self::Uniform(color) | Self::Stored { color, .. } => Some(*color),
             Self::Tiled { width, height, cells, origin } => {
                 let (column, row) = cell(*origin, *width, *height);
                 Some(cells.get(row * (*width as usize) + column).copied().unwrap_or(0))

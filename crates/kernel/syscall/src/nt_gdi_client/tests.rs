@@ -324,3 +324,13 @@ fn mapped_text_requires_a_complete_enabled_dc_and_nonzero_extents() {
     put32(&mut bytes, dc::DISABLED, 1);
     assert_eq!(decode_mapped_text(&bytes, handle), Err(Error::Disabled));
 }
+
+#[test]
+fn raster_preserves_logical_brush_colors_until_the_destination_is_known() {
+    let handle = TYPE_DC | 66;
+    let mut bytes = encode_dc_attr(handle, 8, 8, DcText::default()).unwrap();
+    for color in [0x00123456, 0x01000003, 0x10ff0002, 0x02030201] {
+        put32(&mut bytes, dc::BRUSH_COLOR, color);
+        assert_eq!(decode_raster(&bytes, handle).unwrap().brush, color);
+    }
+}

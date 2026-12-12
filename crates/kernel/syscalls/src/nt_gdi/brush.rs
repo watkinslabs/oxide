@@ -21,7 +21,7 @@ pub(super) fn with_owner<R>(action: impl FnOnce(&mut GdiManager) -> Result<R, Gd
     })
 }
 
-/// COLORREF input becomes XRGB at the ABI boundary. # C: O(processes)
+/// Keep the logical COLORREF until a brush is used. # C: O(processes)
 pub(crate) fn create_solid_brush_for_current(color: u32) -> Result<u32, u64> {
     let gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let cur = sched::live::current().ok_or(STATUS_INVALID_HANDLE)?;
@@ -122,13 +122,11 @@ pub(crate) fn set_dc_brush_color_for_current(dc: u64, color: u32) -> Result<u32,
     if let Some(binding) = binding {
         // Only BRUSH_COLOR is written, so a translated record is admitted.
         let bytes = binding.read_text_attr(dc).map_err(|_| STATUS_INVALID_PARAMETER)?;
-        let (old, encoded) = shared::replacement(&bytes, color).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let (old, encoded) = shared::replacement(&bytes, color);
         let address = binding.dc_attr_address(dc).map_err(|_| STATUS_INVALID_PARAMETER)?
             .checked_add(syscall::nt_gdi_client::dc::BRUSH_COLOR as u64).ok_or(STATUS_INVALID_PARAMETER)?;
         uaccess::copy_to_user(address, &encoded).map_err(|_| STATUS_INVALID_PARAMETER)?;
         return Ok(old);
     }
-    with_owner(|state| state.set_dc_brush_color(dc, colorref_xrgb(color))).map(colorref_xrgb)
+    with_owner(|state| state.set_dc_brush_colorref(dc, color))
 }
-
-fn colorref_xrgb(color: u32) -> u32 { ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff) }

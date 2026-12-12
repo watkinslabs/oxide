@@ -8,3 +8,5 @@ mod raw;
 mod shared;
 #[path="nt_pen_coverage/joined.rs"]
 mod joined;
+#[path="../src/nt_gdi/brush/shared.rs"]
+mod brush_shared;

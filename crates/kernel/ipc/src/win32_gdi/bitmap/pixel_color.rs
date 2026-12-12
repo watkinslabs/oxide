@@ -112,6 +112,16 @@ impl GdiManager {
         }
     }
 
+    /// Resolve a drawing foreground once, before the stroke takes the
+    /// destination mutably. Raw DIB indices bypass RGB quantization.
+    /// # C: O(DCs + bitmaps + colour table)
+    pub(crate) fn foreground_pixel(&self, dc: u32, color: DcColor, background: u32) -> u32 {
+        let rgb = match color { DcColor::Pixel(value) => return value, DcColor::Rgb(rgb) => rgb };
+        let Some(bitmap) = self.dc_bitmap(dc).and_then(|handle| self.bitmap(handle).ok()) else { return rgb; };
+        if let Some(table) = self.dc_mono_table(dc) { return mono_foreground_index(&table, rgb, background); }
+        encode(bitmap.bpp, rgb, bitmap.color_table(), bitmap.masks())
+    }
+
     /// A drawing foreground on this context's destination, XRGB in and out: a
     /// monochrome destination applies the foreground rule, every other one
     /// answers the colour unchanged. # C: O(DCs + bitmaps)
