@@ -542,8 +542,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 };
                 if routine == 0 { return STATUS_INVALID_PARAMETER; }
                 let apc = sched::nt_apc::Apc { routine, argument1, argument2, argument3, flags };
-                if target.nt_apc_queue.push(apc).is_err() { return STATUS_NO_MEMORY; }
-                sched::live::wake_if_sleeping(&target);
+                if !sched::nt_apc::ApcThread::new(target).queue(apc) { return STATUS_NO_MEMORY; }
                 STATUS_SUCCESS
             }
             NtObjectCall::CreateEvent { handle, desired_access, attributes, event_type, initial_state } => {

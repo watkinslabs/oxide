@@ -108,7 +108,13 @@ impl Task {
     /// observe a sleeping task with a stale mask.
     /// # C: O(1)
     pub fn set_sleep_state(&self, state: WaitState) {
-        self.publish_wait_state(TaskState::Sleeping as u8 | state.state_bits());
+        self.set_sleep_state_for(state, false);
+    }
+
+    /// Publish APC eligibility before the waiter rechecks its queue. # C: O(1)
+    pub(crate) fn set_sleep_state_for(&self, state: WaitState, alertable: bool) {
+        let mask = if alertable && state != WaitState::Uninterruptible { WaitState::NT_ALERTABLE_BIT } else { 0 };
+        self.publish_wait_state(TaskState::Sleeping as u8 | state.state_bits() | mask);
         // A sleep publication must order before the waiter's subsequent
         // condition recheck.  A release store alone permits Store->Load
         // reordering on weakly ordered SMP CPUs, letting both sides miss the

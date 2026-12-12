@@ -232,10 +232,16 @@ impl WaitList {
     /// # SAFETY: see [`park`].
     /// # C: O(N armed)
     pub(crate) unsafe fn park_with_wait_state(&self, deadline_ns: u64, state: WaitState) {
+        // SAFETY: same publication contract, ordinary wake sources.
+        unsafe { self.park_for(deadline_ns, state, false); }
+    }
+
+    /// # SAFETY: see [`park`]. # C: O(N armed)
+    pub(crate) unsafe fn park_for(&self, deadline_ns: u64, state: WaitState, alertable: bool) {
         let slack = super::schedule::current()
             .map(crate::hrtimeout::task_slack_ns).unwrap_or(0);
-        // SAFETY: forwards the publication contract with the selected signal mask.
-        unsafe { self.park_with_wait_state_range(deadline_ns, slack, state); }
+        // SAFETY: forwards the publication contract with the selected wake mask.
+        unsafe { self.park_range_for(deadline_ns, slack, state, alertable); }
     }
 
     /// Timed publication with an explicit signal wake mask.
@@ -243,6 +249,12 @@ impl WaitList {
     /// # C: O(N armed)
     pub(crate) unsafe fn park_with_wait_state_range(&self, deadline_ns: u64, slack_ns: u64,
                                                     state: WaitState) {
+        // SAFETY: same publication contract, ordinary wake sources.
+        unsafe { self.park_range_for(deadline_ns, slack_ns, state, false); }
+    }
+
+    /// # SAFETY: see [`park`]. # C: O(N armed)
+    unsafe fn park_range_for(&self, deadline_ns: u64, slack_ns: u64, state: WaitState, alertable: bool) {
         let rq = match super::runqueue::global() { Some(r) => r, None => return };
         let raw = rq.current.load(Ordering::Acquire);
         if raw.is_null() { return; }
@@ -286,7 +298,7 @@ impl WaitList {
         let cur = raw as *const Task;
         g.retain(|a| Arc::as_ptr(a) != cur);
         g.push_back(arc);
-        timer_arc.set_sleep_state(state);
+        timer_arc.set_sleep_state_for(state, alertable);
         drop(g);
         // Timer setup follows publication because its lock ranks below the
         // wait-list lock. A wake can win in this small interval, before an

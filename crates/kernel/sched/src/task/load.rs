@@ -10,10 +10,16 @@ impl Task {
     /// Claim a sleeping task for wake placement while retaining whether its
     /// completed block contributes to load. # C: O(1)
     pub fn claim_wake(&self) -> bool {
+        self.claim_wake_for(false)
+    }
+
+    /// Match the wake source against the exact sleep claimed by the CAS. # C: O(1)
+    pub(crate) fn claim_wake_for(&self, user_apc: bool) -> bool {
         self.debug_check_canary("claim_wake");
         let mut seen = self.state.load(Ordering::Acquire);
         loop {
             if TaskState::from_u8(seen) != Some(TaskState::Sleeping) { return false; }
+            if user_apc && seen & WaitState::NT_ALERTABLE_BIT == 0 { return false; }
             // An NT-suspended sleeper stays asleep, except for a fatal
             // signal: Linux wakes a stopped task to be killed.
             if self.nt_suspend_requested() && !self.nt_fatal_signal_pending() {

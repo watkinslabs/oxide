@@ -109,7 +109,7 @@ pub(in super::super) unsafe fn wait_retired_on(waiters: &crate::live::WaitList, 
     let mut alerted = false;
     // SAFETY: the caller is process context holding no pipe or mailslot
     // lock; retirement wakes `waiters` after its lock is released.
-    let outcome = unsafe { crate::live::wait_event(waiters, crate::WaitState::Killable, deadline_ns, timekeeper::monotonic_ns, || {
+    let outcome = unsafe { crate::live::wait_event::wait_nt(waiters, crate::WaitState::Killable, apc.is_some(), deadline_ns, timekeeper::monotonic_ns, || {
         if done() { return true; }
         alerted = apc.is_some_and(|queue| queue.alertable_pending(timekeeper::monotonic_ns()));
         alerted

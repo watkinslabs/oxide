@@ -176,13 +176,13 @@ pub fn sched_ttwu_pending(cpu: u32, current: *mut Task, rq: &Runqueue) -> bool {
 /// # SAFETY: caller is a wake site (process/IRQ ctx); the Arc keeps `task`
 /// alive; preempt discipline per the wake path.
 /// # C: O(N_cpus + log N)
-unsafe fn ttwu_inner(task: Arc<Task>, force_defer: bool) -> bool {
+unsafe fn ttwu_inner(task: Arc<Task>, force_defer: bool, user_apc: bool) -> bool {
     // Serialize wake state, affinity, and CPU selection with the task-side
     // lock. An affinity writer cannot land between this claim and the enqueue
     // selected from the mask. IRQ-save prevents a same-task hardirq wake from
     // spinning on interrupted process context holding this lock.
     let _wake = task.pi_lock.lock_irqsave::<RqIrq>();
-    if !task.claim_wake() {
+    if !task.claim_wake_for(user_apc) {
         // The Sleeping -> Waking transition is the exclusive placement
         // claim. A winner may not have reached `on_rq` yet, so treating
         // Runnable && !on_cpu && !on_rq as repairable lets a second waker put
@@ -427,7 +427,13 @@ pub unsafe fn try_to_wake_up(task: Arc<Task>) -> bool {
     // ordinary WaitList path and need the same deferral.
     let irq_context = wake_context_requires_defer();
     // SAFETY: wake-site context; the Arc keeps `task` alive across placement.
-    unsafe { ttwu_inner(task, irq_context) }
+    unsafe { ttwu_inner(task, irq_context, false) }
+}
+
+/// An APC can only claim an alertable sleep. # C: O(N_cpus + log N)
+pub(crate) fn wake_user_apc(task: Arc<Task>) {
+    // SAFETY: the producer pins the target and defers placement in IRQ context.
+    unsafe { ttwu_inner(task, wake_context_requires_defer(), true); }
 }
 
 /// Wake a task released from the final native NT suspend depth. # C: O(N_cpus + log N)
@@ -459,7 +465,7 @@ fn wake_context_requires_defer() -> bool {
 /// # C: O(N_cpus)
 pub unsafe fn ttwu_deferred(task: Arc<Task>) -> bool {
     // SAFETY: see try_to_wake_up; force_defer avoids any rq-lock acquire here.
-    unsafe { ttwu_inner(task, true) }
+    unsafe { ttwu_inner(task, true, false) }
 }
 
 #[cfg(test)]

@@ -55,13 +55,23 @@ pub unsafe fn wait_event(wq: &WaitList, state: WaitState, deadline_ns: u64,
                          now: impl Fn() -> u64, cond: impl FnMut() -> bool) -> WaitOutcome {
     // SAFETY: forwards this function's contract to the shared loop unchanged;
     // only the recorded wait site is added.
-    unsafe { wait_event_at(Location::caller(), wq, state, deadline_ns, now, cond) }
+    unsafe { wait_event_at(Location::caller(), wq, state, false, deadline_ns, now, cond) }
+}
+
+/// Publish APC eligibility only for a condition that checks the APC queue.
+/// # SAFETY: see [`wait_event`]. # C: O(N_wakeups) condition evaluations
+#[track_caller]
+pub(crate) unsafe fn wait_nt(wq: &WaitList, state: WaitState, alertable: bool,
+                            deadline_ns: u64, now: impl Fn() -> u64,
+                            cond: impl FnMut() -> bool) -> WaitOutcome {
+    // SAFETY: caller forwards the wait_event contract.
+    unsafe { wait_event_at(Location::caller(), wq, state, alertable, deadline_ns, now, cond) }
 }
 
 /// [`wait_event`] with the wait site supplied by the caller, so a named wrapper
 /// records the SUBSYSTEM's line rather than its own. # SAFETY: see [`wait_event`].
 /// # C: O(N_wakeups) condition evaluations
-unsafe fn wait_event_at(site: &'static Location<'static>, wq: &WaitList, state: WaitState,
+unsafe fn wait_event_at(site: &'static Location<'static>, wq: &WaitList, state: WaitState, alertable: bool,
                         deadline_ns: u64, now: impl Fn() -> u64,
                         mut cond: impl FnMut() -> bool) -> WaitOutcome {
     let timed = deadline_ns != 0;
@@ -76,7 +86,7 @@ unsafe fn wait_event_at(site: &'static Location<'static>, wq: &WaitList, state: 
         // this waiter instead of losing the event.
         // SAFETY: forwarded fn-level contract — process context, runqueue
         // installed, no waker-held lock owned by this caller.
-        unsafe { wq.park_with_wait_state(deadline_ns, state); }
+        unsafe { wq.park_for(deadline_ns, state, alertable); }
         if cond() { break; }
         if signal_pending_state_current(state) {
             // Dequeue, THEN report the restart, so an
@@ -107,7 +117,7 @@ unsafe fn wait_event_at(site: &'static Location<'static>, wq: &WaitList, state: 
 #[track_caller]
 pub unsafe fn wait_event_interruptible(wq: &WaitList, cond: impl FnMut() -> bool) -> WaitOutcome {
     // SAFETY: forwarded contract; untimed, so the clock is never consulted.
-    unsafe { wait_event_at(Location::caller(), wq, WaitState::Interruptible, 0, || 0, cond) }
+    unsafe { wait_event_at(Location::caller(), wq, WaitState::Interruptible, false, 0, || 0, cond) }
 }
 
 /// Event-driven kernel-worker idle wait. # SAFETY: see [`wait_event`].
@@ -116,7 +126,7 @@ pub unsafe fn wait_event_interruptible(wq: &WaitList, cond: impl FnMut() -> bool
 pub unsafe fn wait_event_worker(wq: &WaitList, cond: impl FnMut() -> bool) -> WaitOutcome {
     // SAFETY: forwarded contract; the named policy keeps ordinary worker idle
     // time outside the uninterruptible hung-task candidate set.
-    unsafe { wait_event_at(Location::caller(), wq, crate::wait_policy::event_worker(), 0, || 0, cond) }
+    unsafe { wait_event_at(Location::caller(), wq, crate::wait_policy::event_worker(), false, 0, || 0, cond) }
 }
 
 /// Linux `wait_event(wq, cond)` for a wait which deliberately ignores signals.
@@ -287,7 +297,7 @@ pub unsafe fn wait_event_interruptible_until(wq: &WaitList, deadline_ns: u64,
                                              cond: impl FnMut() -> bool) -> WaitOutcome {
     // SAFETY: this fn is itself `unsafe` and forwards `wait_event`'s contract
     // unchanged — sleepable context, `wq` outliving the wait.
-    unsafe { wait_event_at(Location::caller(), wq, WaitState::Interruptible, deadline_ns, now, cond) }
+    unsafe { wait_event_at(Location::caller(), wq, WaitState::Interruptible, false, deadline_ns, now, cond) }
 }
 
 /// Alertable native-NT wait loop. APC pending is checked independently of
@@ -311,7 +321,7 @@ pub unsafe fn wait_event_interruptible_until_user_apc(
     loop {
         // SAFETY: forwarded fn-level contract; the caller is process context
         // and holds no lock owned by a waker.
-        unsafe { wq.park_with_wait_state(deadline_ns, WaitState::Interruptible); }
+        unsafe { wq.park_for(deadline_ns, WaitState::Interruptible, true); }
         if cond() { break; }
         if apc() { wq.cancel_current_park(); return NtWaitOutcome::UserApc; }
         if signal_pending_state_current(WaitState::Interruptible) {
@@ -361,7 +371,7 @@ impl From<WaitOutcome> for NtWaitOutcome {
 #[track_caller]
 pub unsafe fn wait_event_killable(wq: &WaitList, cond: impl FnMut() -> bool) -> WaitOutcome {
     // SAFETY: forwarded contract; untimed, so the clock is never consulted.
-    unsafe { wait_event_at(Location::caller(), wq, WaitState::Killable, 0, || 0, cond) }
+    unsafe { wait_event_at(Location::caller(), wq, WaitState::Killable, false, 0, || 0, cond) }
 }
 
 #[cfg(test)]

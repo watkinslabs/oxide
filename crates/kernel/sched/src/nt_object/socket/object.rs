@@ -257,7 +257,7 @@ impl NtSocket {
         let mut alerted = false;
         // SAFETY: the caller is process context holding no socket lock;
         // retirement wakes `waiters` after its locks are released.
-        let outcome = unsafe { crate::live::wait_event(&self.waiters, crate::WaitState::Killable, deadline_ns, timekeeper::monotonic_ns, || {
+        let outcome = unsafe { crate::live::wait_event::wait_nt(&self.waiters, crate::WaitState::Killable, apc.is_some(), deadline_ns, timekeeper::monotonic_ns, || {
             if done() { return true; }
             alerted = apc.is_some_and(|queue| queue.alertable_pending(timekeeper::monotonic_ns()));
             alerted

@@ -216,12 +216,22 @@ impl ApcThread {
     /// Pin `task` as the APC target. # C: O(1)
     pub fn new(task: alloc::sync::Arc<crate::Task>) -> Self { Self(task) }
 
-    /// Queue `apc` on the pinned thread and wake it when it sleeps; `false`
+    /// Queue `apc` on the pinned thread and wake an alertable wait; `false`
     /// when its queue is full. # C: O(1)
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub fn queue(&self, apc: Apc) -> bool {
-        if self.0.nt_apc_queue.push(apc).is_err() { return false; }
-        crate::live::wake_if_sleeping(&self.0);
+        self.queue_with_reserve(apc, None)
+    }
+
+    /// Publish the callback before trying to claim its target's wait. # C: O(N_cpus + log N)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub fn queue_with_reserve(&self, apc: Apc, binding: Option<ReserveBinding>) -> bool {
+        let result = match binding {
+            Some(binding) => self.0.nt_apc_queue.push_reserved(apc, binding),
+            None => self.0.nt_apc_queue.push(apc),
+        };
+        if result.is_err() { return false; }
+        crate::live::ttwu::wake_user_apc(self.0.clone());
         true
     }
 }

@@ -37,6 +37,64 @@ mod nt_wine_gdi_shape { pub(crate) use super::gdi_shape_ordinals as ordinals; }
 #[path = "windows_call_surface/user_mode_ntdll.rs"] mod user_mode_ntdll;
 #[path = "windows_call_surface/win32u.rs"] mod win32u;
 
+/// Inventory all decoded stubs, including those outside Notepad's imports.
+/// Publication and argument admission are necessary for dispatch. Behavior
+/// still needs conformance tests for each service.
+#[test]
+fn inventory_all_stubs() {
+    let Some(root) = catalog::root() else { return };
+    let decoded = ntdll_services::decode(&root).expect("decode ntdll service stubs");
+    let mut nt = BTreeMap::new();
+    for service in decoded.iter().filter(|s| s.name.starts_with("Nt")) {
+        let served = elf_load::nt_ordinals::service_for_stub_name(service.name.as_bytes()).is_some();
+        assert!(nt.insert(service.ordinal, (&service.name, served)).is_none());
+    }
+    let bytes = catalog::read(&root, WIN32U).expect("read win32u");
+    let image = pe::parse(&bytes).unwrap();
+    let exports = image.exports().unwrap().unwrap();
+    let mut gui = BTreeMap::new();
+    for i in 0..exports.name_count {
+        let pointer = image.rva_range(exports.names_rva + i * 4, 4).unwrap();
+        let rva = u32::from_le_bytes(pointer.try_into().unwrap());
+        let name = ntdll_services::read_c_string(&image, rva).unwrap();
+        if let Some(ord) = win32u::ordinal_of(&image, name.as_bytes()) {
+            gui.entry(ord).or_insert((name, raw_args::argument_count(ord).is_some()));
+        }
+    }
+    let mut report = String::from("module\tordinal\tname\tstatus\n");
+    for (ord, (name, served)) in &nt {
+        let status = if *served { "published" } else { "unpublished" };
+        report.push_str(&format!("ntdll\t{ord:#x}\t{name}\t{status}\n"));
+    }
+    for (ord, (name, admitted)) in &gui {
+        let status = if *admitted { "admitted" } else { "unadmitted" };
+        report.push_str(&format!("win32u\t{ord:#x}\t{name}\t{status}\n"));
+    }
+    let dir = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("windows-service-inventory.tsv");
+    std::fs::write(&path, report).unwrap();
+    let published = nt.values().filter(|(_, yes)| *yes).count();
+    let admitted = gui.values().filter(|(_, yes)| *yes).count();
+    eprintln!("{} ntdll {published}/{} win32u {admitted}/{}", path.display(), nt.len(), gui.len());
+    // Floors from the shipped x64 catalog. Reject a truncated decode or a
+    // reduction in coverage even when the import closure never calls it.
+    assert!(nt.len() >= 264 && published >= 204);
+    // KI-0731. A newly served ordinal cannot compensate for losing one
+    // that the runtime itself used during the loader handover.
+    for required in [
+        "NtAlertMultipleThreadByThreadId", "NtAlertThreadByThreadId", "NtAreMappedFilesTheSame",
+        "NtContinueEx", "NtCreateDebugObject", "NtDebugActiveProcess", "NtDebugContinue",
+        "NtGetCurrentProcessorNumber", "NtGetNextThread", "NtInitializeNlsFiles",
+        "NtReleaseKeyedEvent", "NtRemoveProcessDebug", "NtWaitForAlertByThreadId",
+        "NtWaitForDebugEvent", "NtWaitForKeyedEvent",
+    ] {
+        assert!(nt.values().any(|(name, served)| *served && name.as_str() == required), "{required}");
+    }
+    assert!(gui.len() >= 1540 && admitted >= 434);
+}
+
 const WIN32U: &str = "win32u.dll";
 const MODULE_BASE_STRIDE: u64 = 0x1000_0000;
 const FIRST_MODULE_BASE: u64 = 0x1_0000_0000;
