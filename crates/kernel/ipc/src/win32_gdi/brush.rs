@@ -39,11 +39,19 @@ impl GdiManager {
     /// interface range: it becomes a solid brush of the requested colour.
     /// Anything beyond that range names no brush at all. # C: O(1)
     pub fn create_hatch_brush(&mut self, style: u32, color: u32) -> Result<u32, GdiError> {
+        self.create_hatch_brush_colorref(style, xrgb_colorref(color))
+    }
+
+    /// Keep hatch foregrounds logical until brush realization. # C: O(1)
+    pub fn create_hatch_brush_colorref(&mut self, style: u32, color: u32) -> Result<u32, GdiError> {
         if style > HS_DIAGCROSS {
             if style >= HS_API_MAX { return Err(GdiError::InvalidDimensions); }
-            return self.create_solid_brush(color);
+            return self.create_solid_brush_colorref(color);
         }
-        self.create_brush(BrushStyle::Hatch { style, color: color & RGB_MASK })
+        self.push_brush(Brush {
+            style: BrushStyle::Hatch { style, color: super::colorref_xrgb(color) },
+            pattern: None, log: LogBrush { style: BS_HATCHED, color, hatch: u64::from(style) }, deleted: false,
+        })
     }
 
     /// The brush a device context paints with, defaulting to the stock white
@@ -212,7 +220,8 @@ impl GdiManager {
         }
         let style = match style {
             BrushStyle::Solid(color) => BrushStyle::Solid(self.dc_foreground(dc, color, colors.background)),
-            BrushStyle::Hatch { style, color } => {
+            BrushStyle::Hatch { style, .. } => {
+                let color = self.dc_rgb(dc, self.log_brush(handle)?.color);
                 let foreground = self.dc_foreground(dc, color, colors.background);
                 colors.background = self.dc_background(dc, color, colors.background);
                 BrushStyle::Hatch { style, color: foreground }

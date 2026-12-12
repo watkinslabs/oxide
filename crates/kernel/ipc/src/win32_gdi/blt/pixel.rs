@@ -23,6 +23,13 @@ impl GdiManager {
     /// admits the position. # C: O(DCs + region rectangles + palette)
     pub fn set_pixel(&mut self, dc: u32, x: i32, y: i32, colorref: u32) -> Result<u32, GdiError> {
         let rop = self.dc_attr(dc)?.page.rop_mode as u16;
+        self.set_pixel_rop(dc, x, y, colorref, rop)
+    }
+
+    /// A bound client sets ROP2 in the same page as the drawing coordinates.
+    /// # C: O(DCs + region rectangles + palette)
+    pub fn set_pixel_rop(&mut self, dc: u32, x: i32, y: i32, colorref: u32, rop: u16) -> Result<u32, GdiError> {
+        if !(1..=16).contains(&rop) { return Err(GdiError::InvalidDimensions); }
         // A raw value lands unconverted only in a bitmap's own storage.
         let resolved = self.dc_colorref(dc, colorref);
         let raw = match resolved { DcColor::Pixel(raw) if self.dc_bitmap(dc).is_some() => Some(raw), _ => None };

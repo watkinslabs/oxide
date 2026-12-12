@@ -67,14 +67,14 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
         Operation::GradientFill { dc, vertices, vertex_count, indexes, shape_count, mode } =>
             gradient(dc, vertices, vertex_count, indexes, shape_count, mode),
         Operation::GetPixel { dc, x, y } => {
-            let Some((handle, x, y)) = device_point(dc, x, y) else { return u64::from(CLR_INVALID); };
+            let Some((handle, x, y, _)) = device_point(dc, x, y) else { return u64::from(CLR_INVALID); };
             match crate::nt_gdi::with_gdi(|state| state.get_pixel(handle, x, y)) {
                 Ok(color) => u64::from(xrgb_colorref(color)), Err(_) => u64::from(CLR_INVALID),
             }
         }
         Operation::SetPixel { dc, x, y, color } => {
-            let Some((handle, x, y)) = device_point(dc, x, y) else { return u64::from(CLR_INVALID); };
-            match crate::nt_gdi::with_gdi(|state| state.set_pixel(handle, x, y, color)) {
+            let Some((handle, x, y, rop)) = device_point(dc, x, y) else { return u64::from(CLR_INVALID); };
+            match crate::nt_gdi::with_gdi(|state| state.set_pixel_rop(handle, x, y, color, rop)) {
                 Ok(stored) => u64::from(xrgb_colorref(stored)), Err(_) => u64::from(CLR_INVALID),
             }
         }
@@ -110,11 +110,11 @@ fn pair(dst: u64, dst_rect: BltCoords, src: u64, src_rect: BltCoords, code: u32)
 }
 
 /// One logical point of a context on its device. # C: O(processes + DCs)
-fn device_point(dc: u64, x: i32, y: i32) -> Option<(u32, i32, i32)> {
+fn device_point(dc: u64, x: i32, y: i32) -> Option<(u32, i32, i32, u16)> {
     let handle = u32::try_from(dc).ok()?;
     let raster = crate::nt_gdi::raster_dc(dc).ok()?;
     let (x, y) = raster.map.point(x, y)?;
-    Some((handle, x, y))
+    Some((handle, x, y, raster.rop))
 }
 
 fn read_points(address: u64) -> Option<[(i32, i32); PLG_POINTS]> {

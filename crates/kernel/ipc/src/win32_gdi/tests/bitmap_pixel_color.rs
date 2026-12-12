@@ -220,3 +220,19 @@ fn surface_flood_compares_stored_pixels_and_stops_at_the_clipped_gap() {
     assert_eq!(gdi.get_pixel(dc, 3, 7), Ok(WHITE));
     assert!(gdi.ext_flood_fill(dc, 2, 3, WHITE, FLOODFILLSURFACE, colors).is_err());
 }
+
+#[test]
+fn hatch_foreground_follows_an_edited_palette_entry() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(2, 4).unwrap();
+    let entry = |red| PaletteEntry { red, green: 25, blue: 9, flags: 0 };
+    let palette = gdi.create_palette(PALETTE_VERSION, &[entry(0), entry(1)]).unwrap();
+    gdi.select_palette(dc, palette, false).unwrap();
+    let brush = gdi.create_hatch_brush_colorref(0, 0x0100_0001).unwrap();
+    gdi.select_brush(dc, brush).unwrap();
+    gdi.pat_blt(dc, 0, 3, 1, 1, PATCOPY).unwrap();
+    gdi.set_palette_entries(palette, 1, 1, &[entry(2)]);
+    gdi.pat_blt(dc, 1, 3, 1, 1, PATCOPY).unwrap();
+    assert_eq!(&gdi.pixels(dc).unwrap()[6..], &[0x011909, 0x021909]);
+    assert_eq!(gdi.log_brush(brush).unwrap().color, 0x0100_0001);
+}
