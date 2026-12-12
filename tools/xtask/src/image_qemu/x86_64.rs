@@ -355,9 +355,7 @@ pub(super) fn qemu_run_grub_x86_64(
         "-no-reboot",
     ]);
     if let Some(vnc) = super::gpu::vnc_args_from_env() { c.args(&vnc); }
-    if let Some(object) = gpu.mem_object.as_ref().filter(|_| display.primary_virtio_gpu) {
-        c.args(["-object", object.as_str()]);
-    }
+    if display.primary_virtio_gpu { super::gpu::configure_venus(&mut c, &gpu)?; }
     for device in profile.input_devices() {
         c.args(["-device", device]);
     }

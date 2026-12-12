@@ -14,7 +14,7 @@ fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
         assert_eq!(app.entries.is_empty(), ["dxvk", "vkd3d-proton", "librequake", "freedoom"].contains(&app.id.as_str()), "{} program entries", app.id);
     }
     let dxvk = apps.iter().find(|app| app.id == "dxvk").unwrap();
-    assert_eq!(dxvk.root.as_deref(), Some("dxvk-2.7.1/x64"));
+    assert_eq!(dxvk.root.as_deref(), Some("dxvk-3.2/x64"));
     // DXVK's modules load instead of the builtin Direct3D modules, as its installer records.
     assert_eq!(dxvk.load_order.as_deref(), Some("native"));
     // vkd3d-proton's 64-bit Direct3D 12 modules, recorded native as its installer does.
