@@ -1,5 +1,32 @@
 # Wine conformance matrix
 
+## B4145 GDI clipping and region transforms, 2026-12-12
+
+The x64 GNOME guest ran native Wine 11.16 PE units and probes. Stock Wine
+ran the same binaries under Xvfb. The report and raw logs are under
+`../lane-scratch/B4145/{result.md,vm}`. Repeat B4144 with
+`WINETEST_PROBES=clip_map,blit_map` and the same seven Wine units.
+
+| Unit | B4144 failures | Final failures | Stock failures | Final Oxide checks |
+|---|---:|---:|---:|---:|
+| gdi32:mapping | 8 | 0 | 0 | 477 |
+| gdi32:clipping | 5 | 2 | 0 | 129 |
+| probe:clip_map | unrun | 0 | 0 | 18 |
+| probe:blit_map | 0 | 0 | 0 | 24 |
+| gdi32:palette | 0 | 0 | 0 | 1618 |
+| oleaut32:olepicture | 0 | 0 | 0 | 3907 |
+| user32:cursoricon | 0 | 0 | 0 | 5225 |
+| user32:dialog | 0 | 0 | 0 | 1006 |
+| windowscodecs:bitmap | 0 | 0 | 0 | 659 |
+
+The clipping unit exited 2. Both counted failures were successful assertions
+in Wine todo blocks at clipping.c lines 229 and 271. Oxide rejected a short
+header and a short rectangle array. Keep those bounds checks. The header
+case at line 231 still leaves last error unchanged (KI-2383). The transformed
+region now runs the seven additional checks that stock Wine runs. All main
+summaries reported zero skips. Hosted runs passed 615 GDI and 53 syscall
+tests. KI-2381, KI-2382 and KI-0494 are fixed by 2bd07537f.
+
 ## B4144 GDI raster mapping, 2026-12-12
 
 Two native x64 GNOME boots compared Wine 11.16 PE tests with stock Wine
