@@ -291,6 +291,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if call.service == syscall::nt::NtService::NtTestAlert {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+        if cur.nt_apc_queue.take_user_alert() { return crate::nt_alert::STATUS_ALERTED; }
         // The return-to-user path observes the owned queue immediately after
         // this success, builds the APC frame, and transfers control to it.
         cur.nt_apc_queue.request_delivery();
@@ -497,6 +498,26 @@ fn dispatch_service(call: NtCall) -> u64 {
         };
         if let Some(count) = count {
             if uaccess::put_user_u32(count.as_u64(), previous).is_err() { return STATUS_INVALID_PARAMETER; }
+        }
+        return STATUS_SUCCESS;
+    }
+    if matches!(call.service, nt::NtService::NtAlertThread | nt::NtService::NtAlertResumeThread) {
+        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+        let resume = call.service == nt::NtService::NtAlertResumeThread;
+        let count = if resume { call.args.a1 } else { 0 };
+        if count != 0 && crate::userbuf::validate_user_buf_writable(count, 4, 4).is_err() {
+            return crate::nt_alert::STATUS_ACCESS_VIOLATION;
+        }
+        let table = cur.thread_group.nt_handles();
+        let target = match resolve_thread_target(&cur, call.args.a0, &table, THREAD_SUSPEND_RESUME) {
+            Ok(target) => target, Err(error) => return error,
+        };
+        let thread = sched::nt_apc::ApcThread::new(target);
+        if !resume { thread.alert(); return STATUS_SUCCESS; }
+        let previous = thread.alert_resume();
+        if count != 0 && uaccess::put_user_u32(count, previous).is_err() {
+            return crate::nt_alert::STATUS_ACCESS_VIOLATION;
         }
         return STATUS_SUCCESS;
     }

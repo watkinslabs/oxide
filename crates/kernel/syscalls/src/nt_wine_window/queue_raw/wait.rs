@@ -71,6 +71,7 @@ pub(crate) const fn select_result(outcome: sched::nt_object::SelectOutcome, coun
         Outcome::Satisfied(done) if done.index as u32 >= count => Some(queue_result(count)),
         Outcome::Satisfied(done) if done.abandoned => Some(WAIT_ABANDONED_0 + done.index as u32),
         Outcome::Satisfied(done) => Some(object_result(done.index as u32)),
+        Outcome::Alerted => Some(0x101),
         Outcome::UserApc => Some(WAIT_IO_COMPLETION),
         Outcome::TimedOut => Some(WAIT_TIMEOUT),
         Outcome::Interrupted => None,

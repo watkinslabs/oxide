@@ -290,6 +290,10 @@ pub enum NtService {
     NtAllocateReserveObject = 636,
     /// Queue a user APC, flags in the reserve handle's low bits `(thread, reserve, routine, arg1, arg2, arg3)`.
     NtQueueApcThreadEx = 637,
+    /// Alert a thread by handle.
+    NtAlertThread = 638,
+    /// Alert and resume one suspension level, returning the previous depth.
+    NtAlertResumeThread = 639,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -720,6 +724,8 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 634 { return Some(NtCall { service: NtService::NtSetEventBoostPriority, args }); }
     if service == 635 { return Some(NtCall { service: NtService::NtAlpcCreatePort, args }); }
     if service == 636 { return Some(NtCall { service: NtService::NtAllocateReserveObject, args }); }
+    if service == 638 { return Some(NtCall { service: NtService::NtAlertThread, args }); }
+    if service == 639 { return Some(NtCall { service: NtService::NtAlertResumeThread, args }); }
     if service == 637 { return Some(NtCall { service: NtService::NtQueueApcThreadEx, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
@@ -859,7 +865,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         NtService::NtLoadKey => Err(Errno::Enosys),
         NtService::TerminateProcess => Err(Errno::Enosys),
         NtService::CallbackReturn | NtService::OpenDirectoryObject => Err(Errno::Enosys),
-        NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys), NtService::NtOpenIoCompletion | NtService::NtQueryIoCompletion => Err(Errno::Enosys), NtService::NtOpenProcessTokenEx | NtService::NtOpenThreadTokenEx | NtService::NtSuspendProcess | NtService::NtResumeProcess | NtService::NtGetNextProcess | NtService::NtCreateDirectoryObject | NtService::NtNotifyChangeMultipleKeys | NtService::NtLoadKey2 | NtService::NtLoadKeyEx | NtService::NtQueryMultipleValueKey | NtService::NtSetInformationKey | NtService::NtReplaceKey | NtService::NtRestoreKey | NtService::NtCreateKeyTransacted | NtService::NtOpenKeyTransacted | NtService::NtOpenKeyTransactedEx | NtService::NtCreateDebugObject | NtService::NtDebugActiveProcess | NtService::NtRemoveProcessDebug | NtService::NtWaitForDebugEvent | NtService::NtDebugContinue => Err(Errno::Enosys), NtService::NtQueryEvent | NtService::NtClearEvent | NtService::NtQuerySemaphore | NtService::NtQueryTimer => Err(Errno::Enosys), NtService::NtQueryTimerResolution | NtService::NtSetTimerResolution | NtService::NtSetEventBoostPriority | NtService::NtAlpcCreatePort | NtService::NtAllocateReserveObject | NtService::NtQueueApcThreadEx => Err(Errno::Enosys),
+        NtService::NtAlertThread | NtService::NtAlertResumeThread | NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys), NtService::NtOpenIoCompletion | NtService::NtQueryIoCompletion => Err(Errno::Enosys), NtService::NtOpenProcessTokenEx | NtService::NtOpenThreadTokenEx | NtService::NtSuspendProcess | NtService::NtResumeProcess | NtService::NtGetNextProcess | NtService::NtCreateDirectoryObject | NtService::NtNotifyChangeMultipleKeys | NtService::NtLoadKey2 | NtService::NtLoadKeyEx | NtService::NtQueryMultipleValueKey | NtService::NtSetInformationKey | NtService::NtReplaceKey | NtService::NtRestoreKey | NtService::NtCreateKeyTransacted | NtService::NtOpenKeyTransacted | NtService::NtOpenKeyTransactedEx | NtService::NtCreateDebugObject | NtService::NtDebugActiveProcess | NtService::NtRemoveProcessDebug | NtService::NtWaitForDebugEvent | NtService::NtDebugContinue => Err(Errno::Enosys), NtService::NtQueryEvent | NtService::NtClearEvent | NtService::NtQuerySemaphore | NtService::NtQueryTimer => Err(Errno::Enosys), NtService::NtQueryTimerResolution | NtService::NtSetTimerResolution | NtService::NtSetEventBoostPriority | NtService::NtAlpcCreatePort | NtService::NtAllocateReserveObject | NtService::NtQueueApcThreadEx => Err(Errno::Enosys),
         NtService::AddAtom | NtService::AssignProcessToJobObject | NtService::CreateJobObject | NtService::CreateMailslotFile | NtService::DeleteAtom | NtService::DeviceIoControlFile | NtService::FindAtom | NtService::FsControlFile | NtService::OpenJobObject | NtService::PowerInformation | NtService::QueryInformationAtom | NtService::QueryInformationJobObject | NtService::QuerySection | NtService::QuerySystemInformation | NtService::QuerySystemTime => Err(Errno::Enosys),
         NtService::SetInformationDebugObject | NtService::SetInformationJobObject | NtService::SetInformationProcess | NtService::SetInformationThread | NtService::SetThreadExecutionState | NtService::TerminateJobObject => Err(Errno::Enosys),
         NtService::CreateEvent | NtService::Close | NtService::SetEvent | NtService::ResetEvent

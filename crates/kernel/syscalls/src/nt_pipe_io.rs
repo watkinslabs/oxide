@@ -69,6 +69,7 @@ pub(crate) fn issue<T: NtIoIssuer>(cur: &sched::Task, object: &Arc<sched::nt_obj
                         None => u64::from(retired.lock().unwrap_or(deadline.status)),
                     }
                 }
+                NtPipeRetirement::Alerted => crate::nt_alert::STATUS_ALERTED,
                 NtPipeRetirement::UserApc => { cur.nt_apc_queue.request_delivery(); u64::from(STATUS_USER_APC) }
                 NtPipeRetirement::Killed => { endpoint.cancel_op(id); u64::from(retired.lock().unwrap_or(STATUS_CANCELLED)) }
             }

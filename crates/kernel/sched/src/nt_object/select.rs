@@ -28,7 +28,7 @@ pub struct Satisfied { pub index: usize, pub abandoned: bool }
 
 /// How one select ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum SelectOutcome { Satisfied(Satisfied), UserApc, TimedOut, Interrupted }
+pub enum SelectOutcome { Satisfied(Satisfied), Alerted, UserApc, TimedOut, Interrupted }
 
 /// Whether a wait can name `object`: it carries a sync the select tests.
 /// Every other object is `STATUS_OBJECT_TYPE_MISMATCH` to a wait. # C: O(1)
@@ -182,7 +182,9 @@ impl Select {
         loop {
             let at = now();
             if let Some(satisfied) = self.pass(at, &mut slot) { return SelectOutcome::Satisfied(satisfied); }
-            if apc.is_some_and(|queue| queue.alertable_pending(at)) { return SelectOutcome::UserApc; }
+            if let Some(queue) = apc.filter(|queue| queue.wait_pending(at)) {
+                return if queue.take_wait_alert() { SelectOutcome::Alerted } else { SelectOutcome::UserApc };
+            }
             if deadline_ns != 0 && at >= deadline_ns { return SelectOutcome::TimedOut; }
             let objects = earliest(earliest(deadline_ns, self.timer_deadline()), slot.as_mut().and_then(|slot| slot.deadline()));
             let park = earliest(objects, apc.and_then(|queue| queue.next_timer_due()));
@@ -193,7 +195,7 @@ impl Select {
                 let at = now();
                 let slot_ready = slot.as_mut().is_some_and(|slot| slot.ready(at));
                 let objects = match (op, slot.is_some()) { (SelectOp::All, true) => slot_ready && this.ready(at), (SelectOp::All, false) => this.ready(at), (SelectOp::Any, _) => this.ready(at) || slot_ready };
-                objects || apc.is_some_and(|queue| queue.alertable_pending(at))
+                objects || apc.is_some_and(|queue| queue.wait_pending(at))
             }) };
             if outcome == crate::WaitOutcome::Interrupted {
                 return match self.pass(now(), &mut slot) { Some(satisfied) => SelectOutcome::Satisfied(satisfied), None => SelectOutcome::Interrupted };

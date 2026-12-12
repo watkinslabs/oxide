@@ -89,6 +89,7 @@ impl Call<'_> {
         let alertable = self.options() & FILE_SYNCHRONOUS_IO_ALERT != 0;
         // SAFETY: native NT service in process context; no socket lock is held here.
         match unsafe { on.wait_retired(|| retired.lock().is_some(), alertable.then_some(&self.cur.nt_apc_queue), 0) } {
+            NtPipeRetirement::Alerted => crate::nt_alert::STATUS_ALERTED,
             NtPipeRetirement::UserApc => { self.cur.nt_apc_queue.request_delivery(); u64::from(STATUS_USER_APC) }
             NtPipeRetirement::Killed => {
                 on.cancel(sched::nt_object::IoCancel::Blocking { pid: op.owner.pid, tid: op.owner.tid, io_status: Some(op.owner.io_status) },

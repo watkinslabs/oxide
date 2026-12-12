@@ -104,6 +104,7 @@ fn rendezvous(handle: u64, key: u64, alertable: u64, timeout: u64, release: bool
     match outcome {
         sched::nt_object::KeyedOutcome::Paired => STATUS_SUCCESS,
         sched::nt_object::KeyedOutcome::TimedOut => STATUS_TIMEOUT,
+        sched::nt_object::KeyedOutcome::Alerted => crate::nt_alert::STATUS_ALERTED,
         sched::nt_object::KeyedOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); crate::nt_wait_handles::STATUS_USER_APC }
         // A Linux signal never ends the wait: the call is restarted.
         sched::nt_object::KeyedOutcome::Interrupted => syscall::restart::restart_nointr() as u64,

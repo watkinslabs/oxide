@@ -47,6 +47,7 @@ fn satisfied_slots_and_the_abandoned_range() {
 fn an_interrupted_select_has_no_status() {
     assert_eq!(outcome_status(SelectOutcome::Interrupted), None);
     assert_eq!(outcome_status(SelectOutcome::TimedOut), Some(STATUS_TIMEOUT));
+    assert_eq!(outcome_status(SelectOutcome::Alerted), Some(0x101));
     assert_eq!(outcome_status(SelectOutcome::UserApc), Some(STATUS_USER_APC));
     assert_eq!(outcome_status(SelectOutcome::Satisfied(Satisfied { index: 2, abandoned: true })), Some(0x82));
 }

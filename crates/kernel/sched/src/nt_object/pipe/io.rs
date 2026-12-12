@@ -80,7 +80,7 @@ impl Retired {
 
 /// How a synchronous issuer's wait for its operation ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Retirement { Retired, UserApc, Killed, TimedOut }
+pub enum Retirement { Retired, Alerted, UserApc, Killed, TimedOut }
 
 /// A handle object operations are issued through: whether its I/O completes
 /// before the service returns, how a synchronous issuer waits, and how one
@@ -111,11 +111,13 @@ pub(in super::super) unsafe fn wait_retired_on(waiters: &crate::live::WaitList, 
     // lock; retirement wakes `waiters` after its lock is released.
     let outcome = unsafe { crate::live::wait_event::wait_nt(waiters, crate::WaitState::Killable, apc.is_some(), deadline_ns, timekeeper::monotonic_ns, || {
         if done() { return true; }
-        alerted = apc.is_some_and(|queue| queue.alertable_pending(timekeeper::monotonic_ns()));
+        alerted = apc.is_some_and(|queue| queue.wait_pending(timekeeper::monotonic_ns()));
         alerted
     }) };
     match outcome {
-        crate::WaitOutcome::Ready if alerted && !done() => Retirement::UserApc,
+        crate::WaitOutcome::Ready if alerted && !done() => {
+            if apc.is_some_and(|queue| queue.take_wait_alert()) { Retirement::Alerted } else { Retirement::UserApc }
+        }
         crate::WaitOutcome::Ready => Retirement::Retired,
         crate::WaitOutcome::TimedOut => Retirement::TimedOut,
         crate::WaitOutcome::Interrupted => Retirement::Killed,

@@ -56,6 +56,7 @@ pub(crate) const fn satisfied(index: usize, abandoned: bool) -> u64 {
 pub(crate) const fn outcome_status(outcome: SelectOutcome) -> Option<u64> {
     match outcome {
         SelectOutcome::Satisfied(done) => Some(satisfied(done.index, done.abandoned)),
+        SelectOutcome::Alerted => Some(crate::nt_alert::STATUS_ALERTED),
         SelectOutcome::UserApc => Some(STATUS_USER_APC),
         SelectOutcome::TimedOut => Some(STATUS_TIMEOUT),
         SelectOutcome::Interrupted => None,
