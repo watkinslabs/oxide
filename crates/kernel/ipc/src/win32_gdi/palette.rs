@@ -150,8 +150,27 @@ impl GdiManager {
         true
     }
 
+    /// DIB_PAL_COLORS supplies little-endian WORDs. Resolve them once at
+    /// transfer or section creation, wrapping within the entries requested
+    /// from the selected logical palette. # C: O(DCs + colors * palettes)
+    pub fn dib_palette_colors(&self, dc: u32, words: &[u8]) -> Result<Vec<super::Rgb>, GdiError> {
+        if words.len() % 2 != 0 || words.len() > 256 * 2 { return Err(GdiError::InvalidDimensions); }
+        let palette = self.dc_palette(dc)?;
+        let count = self.palette_count(palette).ok_or(GdiError::NoSuchObject)?.min((words.len() / 2) as u32);
+        if count == 0 { return Err(GdiError::InvalidDimensions); }
+        let mut colors = Vec::new();
+        colors.try_reserve_exact(words.len() / 2).map_err(|_| GdiError::HandleLimit)?;
+        for pair in words.chunks_exact(2) {
+            let index = u32::from(u16::from_le_bytes([pair[0], pair[1]])) % count;
+            let entry = self.palette_entry(palette, index).ok_or(GdiError::NoSuchObject)?;
+            colors.push(super::Rgb { red: entry.red, green: entry.green, blue: entry.blue });
+        }
+        Ok(colors)
+    }
+
     /// Growth zero-fills the new entries; either direction unrealizes. # C: O(count)
     pub fn resize_palette(&mut self, handle: u32, count: u32) -> bool {
+        if count == 0 { return false; }
         let Some(palette) = self.palettes.iter_mut().find(|(id, _)| *id == handle).map(|(_, palette)| palette) else { return false; };
         let count = count as usize;
         if count > palette.entries.len() && palette.entries.try_reserve(count - palette.entries.len()).is_err() { return false; }

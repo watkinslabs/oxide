@@ -19,14 +19,14 @@ struct Info { header: DibHeader, table: Vec<Rgb>, masks: [u32; 3], size: u32 }
 /// Read and sanitize a caller `BITMAPINFO`. The header shape decides the
 /// colour-table entry width; the owner's layout decides where masks and table
 /// start. # C: O(entries)
-fn read_info(address: u64) -> Option<Info> {
+fn read_info(address: u64, palette_dc: Option<u64>) -> Option<Info> {
     if address == 0 { return None; }
     let mut header_bytes = [0u8; INFO_HEADER_BYTES as usize];
     let size = uaccess::get_user_u32(address).ok()?;
     let span = if size == CORE_HEADER_BYTES { CORE_HEADER_BYTES } else { INFO_HEADER_BYTES } as usize;
     uaccess::copy_from_user(&mut header_bytes[..span], address).ok()?;
     let header = DibHeader::parse(&header_bytes[..span])?;
-    let layout = header.info_layout(size, DIB_RGB_COLORS);
+    let layout = header.info_layout(size, if palette_dc.is_some() { DIB_PAL_COLORS } else { DIB_RGB_COLORS });
     let tail = address.checked_add(layout.table as u64)?;
     let mut masks = [0u32; 3];
     if header.compression == BI_BITFIELDS {
@@ -39,15 +39,27 @@ fn read_info(address: u64) -> Option<Info> {
         return Some(Info { header, table: Vec::new(), masks, size });
     }
     let entries = header.supplied_colors().min(MAX_COLOR_TABLE);
-    let width = if size == CORE_HEADER_BYTES { RGBTRIPLE_BYTES } else { RGBQUAD_BYTES };
+    let width = if palette_dc.is_some() { PALETTE_INDEX_BYTES } else if size == CORE_HEADER_BYTES { RGBTRIPLE_BYTES } else { RGBQUAD_BYTES };
     let mut bytes = Vec::new();
     bytes.try_reserve(entries as usize * width).ok()?;
     bytes.resize(entries as usize * width, 0);
     if entries > 0 { uaccess::copy_from_user(&mut bytes, tail).ok()?; }
+    if let Some(dc) = palette_dc {
+        let table = if entries == 0 { Vec::new() } else {
+            let handle = u32::try_from(dc).ok()?;
+            crate::nt_gdi::with_gdi(|state| state.dib_palette_colors(handle, &bytes)).ok()?
+        };
+        return Some(Info { header, table, masks, size });
+    }
     let mut table = Vec::new();
     table.try_reserve_exact(entries as usize).ok()?;
     for chunk in bytes.chunks_exact(width) { table.push(Rgb { blue: chunk[0], green: chunk[1], red: chunk[2] }); }
     Some(Info { header, table, masks, size })
+}
+
+/// Resolve source palette indices at the caller’s DC. # C: O(colors * palettes)
+fn read_source_info(address: u64, dc: u64, usage: u32) -> Option<Info> {
+    read_info(address, (usage == DIB_PAL_COLORS).then_some(dc))
 }
 
 /// Bytes one image occupies at the header's own stride. # C: O(1)
@@ -68,10 +80,10 @@ fn read_bits(address: u64, len: usize) -> Option<Vec<u8>> {
 
 pub(super) fn dispatch(operation: Operation) -> u64 {
     match operation {
-        Operation::CreateDibSection { section, offset, info, usage, bits_out, .. } => {
+        Operation::CreateDibSection { dc, section, offset, info, usage, bits_out } => {
             // The out-pointer is cleared before anything else is checked.
             if bits_out != 0 && uaccess::put_user_u64(bits_out, 0).is_err() { return 0; }
-            let Some(info) = read_info(info) else { return 0; };
+            let Some(info) = read_source_info(info, dc, usage) else { return 0; };
             // A caller section supplies the bits: its own pages from the
             // offset on, which every view of the section shares.
             let created = if section != 0 {
@@ -95,10 +107,10 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
         Operation::CreateDibBrush { data, usage } => create_dib_brush(data, usage),
         Operation::GetDiBits { dc, bitmap, start, lines, bits, info, usage } =>
             get_dibits(dc, bitmap, start, lines, bits, info, usage),
-        Operation::SetDiBits { bitmap, start, lines, bits, info, usage, .. } => {
+        Operation::SetDiBits { dc, bitmap, start, lines, bits, info, usage } => {
             let Ok(bitmap) = u32::try_from(bitmap) else { return 0; };
             if usage > ipc::win32_gdi::DIB_PAL_INDICES { return 0; }
-            set_di_bits(bitmap, start, lines, bits, info)
+            set_di_bits(dc, bitmap, start, lines, bits, info, usage)
         }
         Operation::SetDiBitsToDevice { dc, dst, src_x, src_y, start, lines, bits, info, usage } =>
             set_dibits_to_device(dc, dst, src_x, src_y, start, lines, bits, info, usage),
@@ -122,7 +134,7 @@ fn create_dibitmap(dc: u64, width: i32, height: i32, init: u32, bits: u64, info:
     };
     if handle == 0 { return 0; }
     if init & CBM_INIT == 0 { return u64::from(handle); }
-    if set_di_bits(handle, 0, height as u32, bits, info) == 0 {
+    if set_di_bits(dc, handle, 0, height as u32, bits, info, usage) == 0 {
         let _ = crate::nt_gdi::delete_paint_dc_current(handle);
         return 0;
     }
@@ -131,8 +143,8 @@ fn create_dibitmap(dc: u64, width: i32, height: i32, init: u32, bits: u64, info:
 
 /// Store caller rows into an existing bitmap. Answers the row count stored.
 /// # C: O(rows*width)
-fn set_di_bits(bitmap: u32, start: u32, lines: u32, bits: u64, info: u64) -> u64 {
-    let Some(info) = read_info(info) else { return 0; };
+fn set_di_bits(dc: u64, bitmap: u32, start: u32, lines: u32, bits: u64, info: u64, usage: u32) -> u64 {
+    let Some(info) = read_source_info(info, dc, usage) else { return 0; };
     // Run-length rows are not stored rows; refuse rather than read them as raster.
     if !info.header.is_valid(false) { return 0; }
     let Some(len) = image_bytes(&info.header) else { return 0; };
@@ -143,7 +155,7 @@ fn set_di_bits(bitmap: u32, start: u32, lines: u32, bits: u64, info: u64) -> u64
 
 fn create_dib_brush(data: u64, usage: u32) -> u64 {
     if usage == DIB_PAL_COLORS { if let Some(brush) = create_pal_dib_brush(data) { return brush; } }
-    let Some(info) = read_info(data) else { return 0; };
+    let Some(info) = read_info(data, None) else { return 0; };
     if !info.header.is_valid(false) { return 0; }
     let Some(len) = image_bytes(&info.header) else { return 0; };
     let Some(bits) = data.checked_add(info.header.info_layout(info.size, usage).bits as u64) else { return 0; };
@@ -177,7 +189,7 @@ fn create_pal_dib_brush(data: u64) -> Option<u64> {
 fn get_dibits(dc: u64, bitmap: u64, start: u32, lines: u32, bits: u64, info: u64, usage: u32) -> u64 {
     let (Ok(_), Ok(bitmap)) = (u32::try_from(dc), u32::try_from(bitmap)) else { return 0; };
     if usage > ipc::win32_gdi::DIB_PAL_COLORS { return 0; }
-    let Some(request) = read_info(info) else { return 0; };
+    let Some(request) = read_info(info, None) else { return 0; };
     let size_image = match ipc::win32_gdi::dib_readback(&request.header, start, lines, bits != 0) {
         None => return 0,
         // No depth and no destination: the bitmap's own shape.
@@ -264,7 +276,7 @@ fn write_header(address: u64, header: &DibHeader) -> bool {
 fn set_dibits_to_device(dc: u64, dst: Rect, src_x: i32, src_y: i32, start: u32, lines: u32, bits: u64, info: u64, usage: u32) -> u64 {
     let Ok(handle) = u32::try_from(dc) else { return 0; };
     if usage > ipc::win32_gdi::DIB_PAL_INDICES { return 0; }
-    let Some(request) = read_info(info) else { return 0; };
+    let Some(request) = read_source_info(info, dc, usage) else { return 0; };
     // Run-length rows are not stored rows; refuse rather than read them as raster.
     if !request.header.is_valid(false) { return 0; }
     let Some(len) = image_bytes(&request.header) else { return 0; };
@@ -281,7 +293,7 @@ fn set_dibits_to_device(dc: u64, dst: Rect, src_x: i32, src_y: i32, start: u32, 
 fn stretch_dibits(dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u32, code: u32) -> u64 {
     let Ok(handle) = u32::try_from(dc) else { return 0; };
     if usage > ipc::win32_gdi::DIB_PAL_INDICES { return 0; }
-    let Some(request) = read_info(info) else { return 0; };
+    let Some(request) = read_source_info(info, dc, usage) else { return 0; };
     if !request.header.is_valid(true) { return 0; }
     let compressed = request.header.compression == ipc::win32_gdi::BI_RLE8 || request.header.compression == ipc::win32_gdi::BI_RLE4;
     // A run-length stream is read as its declared size and expanded to rows.
