@@ -10,7 +10,7 @@ fn shipped_configs_are_loaded_by_their_entries() {
     let apps = apps::parse(apps::MANIFEST).unwrap();
     for cfg in CONFIGS { assert!(apps.iter().any(|app| loaded_by(app, cfg)), "{cfg:?}"); }
     let doom = apps.iter().find(|app| app.id == "doomretro").unwrap();
-    assert_eq!(doom.entries[0].args, ["-iwad", "freedoom2.wad", "-config", "oxide.cfg"]);
+    assert_eq!(doom.entries[0].args, ["-iwad", "freedoom2.wad", "-config", "oxide.cfg", "-savedir", "freedoom2"]);
     assert!(CONFIGS.iter().any(|cfg| cfg.app == "doomretro" && cfg.text.lines().any(|line| line == "vid_showfps on")));
 }
 
@@ -31,10 +31,10 @@ fn full_settings_name_path_or_unnamed_file_is_rejected() {
     assert!(!loaded_by(&bare, &ok));
 }
 
-/// The config installs root-owned beside an installed program with its text;
+/// The config installs root-owned in the application profile template with its text;
 /// an uninstalled program gets none; a config no entry loads fails staging.
 #[test]
-fn config_installs_beside_installed_program_only() {
+fn config_seeds_application_profile_only_for_installed_program() {
     let dir = std::env::temp_dir().join(format!("oxide-app-config-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -44,14 +44,16 @@ fn config_installs_beside_installed_program_only() {
     let digest = "0".repeat(64);
     let manifest = format!("app|game|Game|1|MIT|https://example.invalid/g.zip|g.zip|{digest}|C:\\Program Files\\Game Dir\nentry|game|Game|game.exe|Game;|-config game.cfg\n");
     let cfg = Config { app: "game", file: "game.cfg", text: "vid_showfps on\n" };
-    let path = "/windows/c/Program Files/Game Dir/game.cfg";
+    let path = "/usr/local/share/oxide/windows-app-profile/AppData/Local/game/game.cfg";
     stage_from(&image, &manifest, &[cfg], &dir.join("work")).unwrap();
     assert!(!stat(&image, path).contains("Type:"), "uninstalled program gets no config");
     fs::write(dir.join("game.exe"), b"MZ").unwrap();
-    let script = apps::install_script("/windows/c/Program Files/Game Dir", &dir, &[], &["game.exe".into()], &[]);
+    fs::write(dir.join("game.cfg"), b"old").unwrap();
+    let script = apps::install_script("/windows/c/Program Files/Game Dir", &dir, &[], &["game.exe".into(), "game.cfg".into()], &[]);
     fs::write(dir.join("exe.debugfs"), script).unwrap();
     assert!(Command::new("debugfs").arg("-w").arg("-f").arg(dir.join("exe.debugfs")).arg(&image).output().unwrap().status.success());
     stage_from(&image, &manifest, &[cfg], &dir.join("work")).unwrap();
+    assert!(!stat(&image, "/windows/c/Program Files/Game Dir/game.cfg").contains("Type:"), "obsolete shared config remains");
     let text = stat(&image, path);
     assert!(text.contains("Type: regular") && text.contains("Mode:  0644") && text.contains("User:     0   Group:     0"), "{text}");
     let out = dir.join("dumped.cfg");

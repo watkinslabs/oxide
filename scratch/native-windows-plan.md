@@ -64,8 +64,28 @@ WordPad text pasted into Notepad and the combined three lines pasted back
 into WordPad. Local evidence in `../lane-scratch/B4137b/` includes
 `nppaste.png`, `wppaste.png`, `wp-to-np.png` and `np-to-wp.png`.
 This covers plain text. Delayed rendering and the broader clipboard suite
-remain under KI-0522 and KI-2005. Retest game configuration persistence
-(KI-2373) and MIDI music (KI-2374) separately from the gameplay checks.
+remain under KI-0522 and KI-2005. Retest MIDI music (KI-2374) separately
+from sound effects.
+
+### B4138 settings and saved games (KI-2373)
+
+DOOM Retro stores its settings and new Freedoom 2 saves under the account's
+`AppData/Local/doomretro`. Verify with a fresh account and repeat after login.
+Machine setup replaces Default, so the profile service also copies missing
+entries from a root-owned application template outside that tree.
+
+1. Launch from the grid and set `vid_showfps off` in the console. Quit and
+   relaunch. The counter stayed off and the template stayed on.
+2. Save a map, fire once, quit and relaunch. F3 restored 50 rounds from
+   the account's save. The previous Program Files save remained unchanged.
+   Existing shared saves have no reliable account mapping and stay in place.
+3. Run profile creation again. Both files kept their SHA-256 checksums.
+
+Local evidence in `../lane-scratch/B4138b/` includes `uart.log`,
+`fps-enabled.png`, `relaunch.png`, `personal-save.png`, `spent.png` and
+`personal-load.png`. GNOME cached the settings-only entry during the live
+update. The save test used gtk-launch with the final desktop entry, verified
+byte-for-byte against the built image. Recheck saves via the grid at next boot.
 
 ## 2 Identity (decided)
 

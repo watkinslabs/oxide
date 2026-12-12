@@ -68,6 +68,8 @@ pub const SETUP_INF: &str = concat!(data_root!(), "/wine.inf");
 /// `DllOverrides` values (`31p§3`).
 /// Image-owned, beside (not inside) the runtime package's data directory.
 pub const DLL_OVERRIDES: &str = "/usr/local/share/oxide/windows-dll-overrides";
+/// Profile entries shipped by applications, independent of machine setup.
+pub const APP_PROFILE: &str = "/usr/local/share/oxide/windows-app-profile";
 /// Locale catalog.
 pub const NLS_FILE: &str = concat!(data_root!(), "/nls/locale.nls");
 

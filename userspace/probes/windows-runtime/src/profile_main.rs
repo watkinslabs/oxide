@@ -20,17 +20,20 @@ fn main() -> ExitCode {
         Ok(outcome) => eprintln!("windows-profile: {USERS_DIR}/{name} uid={uid} {outcome:?}"),
         Err(error) => { eprintln!("windows-profile: {USERS_DIR}/{name} uid={uid} failed: {error:?}"); return ExitCode::from(1); }
     }
-    // First logon copies the Default profile; later logons restore only
-    // folders the account lacks. No template means machine setup never
-    // completed, which the user manager's own requirement reports.
+    // Machine setup replaces Default. Application packages supply their
+    // own template outside that tree. Both fill only missing entries.
     let users = std::path::Path::new(USERS_DIR);
-    let template = default_profile::template(users);
-    if template.is_dir() {
-        match default_profile::copy_into(&template, users, &name, uid, gid) {
-            Ok(copied) => eprintln!("windows-profile: default profile into {name} dirs={} files={}", copied.dirs, copied.files),
-            Err(error) => { eprintln!("windows-profile: default profile into {name} failed: {error:?}"); return ExitCode::from(1); }
+    for template in [default_profile::template(users), winlayout::APP_PROFILE.into()] {
+        match template.try_exists() {
+            Ok(false) => continue,
+            Err(error) => { eprintln!("windows-profile: {}: {error}", template.display()); return ExitCode::from(1); }
+            Ok(true) => {}
         }
-    } else { eprintln!("windows-profile: no default profile at {}", template.display()); }
+        match default_profile::copy_into(&template, users, &name, uid, gid) {
+            Ok(copied) => eprintln!("windows-profile: {} into {name} dirs={} files={}", template.display(), copied.dirs, copied.files),
+            Err(error) => { eprintln!("windows-profile: {} into {name} failed: {error:?}", template.display()); return ExitCode::from(1); }
+        }
+    }
     let recorded = Client::connect(std::path::Path::new(MACHINE_SOCKET)).map_err(|error| format!("{MACHINE_SOCKET}: {error}"))
         .and_then(|mut machine| windows_runtime::profile_list::record(&mut machine, uid, &name));
     match recorded {

@@ -142,9 +142,19 @@ has one system drive shared by every account, so the same split applies
 - `windows-profile <uid>` copies every template entry the account's profile
   lacks into it, owned by the account, as the Windows profile service copies
   the Default profile at first logon: a new profile receives the whole tree,
-  a later logon restores only missing folders, and nothing existing is
+  a later logon restores only missing entries, and nothing existing is
   replaced, followed or re-owned (every step is relative to a descriptor
   opened without following links). The profile top stays 0700.
+- Application packages seed missing user settings through the same profile
+  copy operation after Default. Their root-owned template lives under
+  `/usr/local/share/oxide/windows-app-profile` so publishing a fresh Default
+  leaves it intact. DOOM Retro's desktop entry keeps Program Files as
+  its working directory for the IWAD. GNU `env -S` expands the session's
+  `USER` in the `-config` and `-savedir` arguments. The game uses `oxide.cfg`
+  and a `freedoom2` save directory under
+  `C:/users/<account>/AppData/Local/doomretro/`. Only the template
+  receives the initial frame counter setting. Later image updates leave
+  the account's copy alone.
 - Launches publish the runtime module directory (`31p§3`) as `WINEDLLDIR0`:
   the installer copies each module named in `wine.inf` from it, and without a
   source it truncates and deletes the staged `system32` copy.
