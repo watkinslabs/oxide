@@ -131,15 +131,26 @@ fn query(atom: u16, class: u32, info: u64, length: usize, return_length: u64) ->
         let Some(value) = atoms.get(index).filter(|value| !value.is_empty()) else { return STATUS_INVALID_HANDLE; };
         value.clone()
     };
-    let required = 6usize.saturating_add(name.len());
+    const HEADER_BYTES: usize = 6;
+    let required = HEADER_BYTES.saturating_add(name.len());
     if return_length != 0 && uaccess::put_user_u32(return_length, required as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-    let mut header = [0u8; 6];
+    // `sizeof(ATOM_BASIC_INFORMATION)` is eight bytes on x64: the trailing
+    // alignment includes the first WCHAR slot after the six-byte header.
+    let capacity = length.saturating_sub(HEADER_BYTES + 2);
+    if capacity < 4 { return STATUS_BUFFER_TOO_SMALL; }
+    // Windows returns the portion that fits, and reports that portion in the
+    // header. A caller with room for the full name also receives its WCHAR
+    // terminator; the name itself remains bounded by the caller's buffer.
+    let copied = name.len().min(capacity) & !1;
+    let mut header = [0u8; HEADER_BYTES];
     header[0..2].copy_from_slice(&1u16.to_le_bytes());
     header[2..4].copy_from_slice(&(if atom < FIRST_STRING_ATOM { 1u16 } else { 1u16 }).to_le_bytes());
-    header[4..6].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    header[4..6].copy_from_slice(&(copied as u16).to_le_bytes());
     if uaccess::copy_to_user(info, &header).is_err() { return STATUS_INVALID_PARAMETER; }
-    let capacity = length - 6;
-    if capacity < name.len() { return STATUS_BUFFER_TOO_SMALL; }
-    if uaccess::copy_to_user(info + 6, &name).is_err() { return STATUS_INVALID_PARAMETER; }
+    if uaccess::copy_to_user(info + HEADER_BYTES as u64, &name[..copied]).is_err() { return STATUS_INVALID_PARAMETER; }
+    if copied == name.len() && length.saturating_sub(HEADER_BYTES) >= copied + 2
+        && uaccess::copy_to_user(info + HEADER_BYTES as u64 + copied as u64, &[0, 0]).is_err() {
+        return STATUS_INVALID_PARAMETER;
+    }
     STATUS_SUCCESS
 }
