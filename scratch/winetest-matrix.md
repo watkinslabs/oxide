@@ -1,3 +1,15 @@
+## B4245 NT reparse delete contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 100/2 | 54/2 | 2,942 / 2,940 |
+
+`FSCTL_DELETE_REPARSE_POINT` now validates the input buffer, tag, tag
+mismatch, and no-reparse-point cases before clearing the inode payload.
+The focused lane reduced failures 107→100. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4245-nt-reparse-delete-contract` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4240 NT reparse volume/lifecycle status — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
