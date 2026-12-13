@@ -2502,3 +2502,18 @@ the full difference as attributable to this patch alone.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4214-nt-info-status-r2/report.md`.
 
+## B4215 NT file default-information classes — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 199/2 | 54/2 | 2,927 / 2,940 |
+
+Regular-file handles now answer `FileAccessInformation` and
+`FileIoCompletionNotificationInformation` using the shared default-information
+encoder, including the handle's granted access and completion-notification
+modes. This removes the repeated completion-notification failures at
+`file.c:4266–4388` (27 failed checks), reducing the measured excess from
+172 to 145.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4215-nt-file-default-info/report.md`.
+

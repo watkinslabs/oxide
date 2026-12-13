@@ -848,6 +848,25 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     }
     // An object with no file behind it answers no file class.
     let Some(file) = object.file() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };
+    if matches!(class, crate::nt_file_default_info::FILE_ACCESS_INFORMATION
+        | crate::nt_file_default_info::FILE_IO_COMPLETION_NOTIFICATION_INFORMATION) {
+        let access = table.access(native).unwrap_or(0);
+        let record = match crate::nt_file_default_info::encode(
+            class, length, access, 0, object.completion_modes(),
+        ) {
+            Ok(record) => record,
+            Err(status) => {
+                write_io_status(io_status, u64::from(status), 0);
+                return u64::from(status);
+            }
+        };
+        if uaccess::copy_to_user(information, &record).is_err() {
+            write_io_status(io_status, STATUS_ACCESS_VIOLATION, 0);
+            return STATUS_ACCESS_VIOLATION;
+        }
+        write_io_status(io_status, STATUS_SUCCESS, record.len() as u64);
+        return STATUS_SUCCESS;
+    }
     if class == FILE_MODE_INFORMATION {
         if length < core::mem::size_of::<u32>() as u32 {
             write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
