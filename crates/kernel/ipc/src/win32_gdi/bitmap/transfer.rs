@@ -68,9 +68,41 @@ pub fn transfer_band(top_down: bool, height: i32, start: u32, lines: u32) -> (i3
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DibReadback { Shape, Size { size_image: u32 }, Rows { size_image: u32 } }
 
+const BI_JPEG: u32 = 4;
+const BI_PNG: u32 = 5;
+
+impl DibHeader {
+    /// Serialize a shape query in the caller's layout. Extended headers keep
+    /// their original size tag and bytes beyond the base fields. # C: O(1)
+    pub fn write_query(&self, size: u32, out: &mut [u8]) -> Option<usize> {
+        let core = size == super::CORE_HEADER_BYTES;
+        if !core && size < super::INFO_HEADER_BYTES { return None; }
+        let len = if core { super::CORE_HEADER_BYTES } else { super::INFO_HEADER_BYTES } as usize;
+        let bytes = out.get_mut(..len)?;
+        bytes.fill(0);
+        bytes[..4].copy_from_slice(&size.to_le_bytes());
+        if core {
+            bytes[4..6].copy_from_slice(&(self.width as u16).to_le_bytes());
+            bytes[6..8].copy_from_slice(&(self.height as u16).to_le_bytes());
+            bytes[8..10].copy_from_slice(&self.planes.to_le_bytes());
+            bytes[10..12].copy_from_slice(&self.bit_count.to_le_bytes());
+        } else {
+            bytes[4..8].copy_from_slice(&self.width.to_le_bytes());
+            bytes[8..12].copy_from_slice(&self.height.to_le_bytes());
+            bytes[12..14].copy_from_slice(&self.planes.to_le_bytes());
+            bytes[14..16].copy_from_slice(&self.bit_count.to_le_bytes());
+            bytes[16..20].copy_from_slice(&self.compression.to_le_bytes());
+            bytes[20..24].copy_from_slice(&self.size_image.to_le_bytes());
+        }
+        Some(len)
+    }
+}
+
 /// Classify one read-back request by the caller's header, first scan line, row
 /// count and whether it passed a destination. # C: O(1)
 pub fn dib_readback(header: &DibHeader, start: u32, lines: u32, has_bits: bool) -> Option<DibReadback> {
+    // This check precedes the zero-line conversion to a shape query.
+    if has_bits && matches!(header.compression, BI_JPEG | BI_PNG) { return None; }
     let rows_wanted = has_bits && lines != 0 && i64::from(start) < i64::from(header.height).abs();
     if !rows_wanted && header.bit_count == 0 { return Some(DibReadback::Shape); }
     if header.width <= 0 || header.height == 0 { return None; }
@@ -101,7 +133,19 @@ impl GdiManager {
     /// the request named. # C: O(rows*width)
     pub fn put_dib_rows(&mut self, handle: u32, header: &DibHeader, table: &[Rgb], masks: [u32; 3],
         bits: &[u8], start: u32, lines: u32) -> Result<u32, GdiError> {
-        let image = DibImage::new(header, table, masks, bits);
+        self.put_image_rows(handle, DibImage::new(header, table, masks, bits), start, lines, None)
+    }
+
+    /// A nonempty SetDIBits request consumes the entire RLE stream. Its
+    /// missing runs leave destination pixels intact. # C: O(width × height)
+    pub fn put_rle_rows(&mut self, handle: u32, image: &super::RleImage, table: &[Rgb]) -> Result<u32, GdiError> {
+        let decoded = DibImage::new(&image.header, table, [0; 3], &image.bits);
+        self.put_image_rows(handle, decoded, 0, image.header.height.unsigned_abs(), Some(&image.written))
+    }
+
+    fn put_image_rows(&mut self, handle: u32, image: DibImage<'_>, start: u32, lines: u32,
+        written: Option<&[bool]>) -> Result<u32, GdiError> {
+        let (header, bits) = (image.header, image.bits);
         let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
         let (offset, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
         let bitmap = self.bitmap_mut(handle)?;
@@ -111,6 +155,10 @@ impl GdiManager {
             let Some(target) = row.checked_add(offset) else { continue; };
             if target < 0 || target >= object_height { continue; }
             for column in 0..width {
+                if let Some(mask) = written {
+                    let index = row as usize * header.width as usize + column as usize;
+                    if !mask.get(index).copied().unwrap_or(false) { continue; }
+                }
                 if let Some(rows) = index_rows {
                     if let Some(index) = pixels::raw_pixel(bits, rows, bitmap.bpp, column, row) {
                         pixels::put_raw_pixel(&mut bitmap.bits, bitmap.rows, bitmap.bpp, column, target, index);

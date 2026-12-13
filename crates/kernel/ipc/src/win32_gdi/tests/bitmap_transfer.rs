@@ -320,3 +320,30 @@ fn brush_conversion_compares_original_colorrefs_when_mapping_the_mono_background
     }
     assert_eq!(gdi.bitmap(dst).unwrap().bits()[0] & 0xf0, 0x50);
 }
+
+#[test]
+fn zero_depth_query_rejects_jpeg_and_png_even_without_rows() {
+    for compression in [4, 5] {
+        let request = DibHeader { compression, ..header(2, 2, 0) };
+        assert_eq!(dib_readback(&request, 0, 0, true), None);
+        assert_eq!(dib_readback(&request, 0, 1, false), Some(DibReadback::Shape));
+    }
+}
+
+#[test]
+fn query_layout_never_overwrites_the_table_or_extended_fields() {
+    let mut h = header(8, 2, 1);
+    h.clr_used = 2;
+    for (size, len) in [(12,12), (40,40), (108,40), (124,40)] {
+        let mut bytes = [0xa5; 128];
+        assert_eq!(h.write_query(size, &mut bytes), Some(len));
+        assert_eq!(&bytes[..4], &size.to_le_bytes());
+        assert!(bytes[len..].iter().all(|v| *v == 0xa5));
+        let decoded = DibHeader::parse(&bytes[..len]).unwrap();
+        assert_eq!((decoded.width,decoded.height,decoded.planes,decoded.bit_count), (8,2,1,1));
+        assert_eq!(decoded.clr_used, 0);
+    }
+    let mut short = [0xa5; 11];
+    assert_eq!(h.write_query(12, &mut short), None);
+    assert_eq!(short, [0xa5;11]);
+}
