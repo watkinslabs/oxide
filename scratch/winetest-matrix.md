@@ -1,3 +1,16 @@
+## B4177 NT process-ID nested writeback order — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 17/6 | 0/2 | 2585 / 3695 |
+
+`SystemProcessIdInformation` now rejects a null outer output before touching
+`ReturnLength`, publishes the nested string length before attempting its
+buffer, and preserves the required invalid-buffer status. The `info.c:4439`
+failure is gone. `info.c:4542` belongs to the separate processor-idle-time
+producer and remains open. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4177-nt-process-id-writeback-order/run`.
+
 ## B4176 NT module-list alignment — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
