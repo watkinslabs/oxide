@@ -280,3 +280,27 @@ fn clipped_mirrors_preserve_the_side_of_destination_coverage() {
         BltCoords { x:1, y:-1, width:2, height:2 }, &[1,2,3,4], 2,2,SRCCOPY,colors(),COLORONCOLOR).unwrap();
     assert_eq!(gdi.pixels(small).unwrap(), &[0,0,2,0]);
 }
+
+#[test]
+fn a_reversed_device_axis_blends_after_mapping_positive_extents() {
+    let mut gdi = GdiManager::new();
+    let src = seeded(&mut gdi, 2, 1, &[1, 2]);
+    let dst = gdi.create_dc(2,1).unwrap();
+    let blend = BlendFunction { op: AC_SRC_OVER, flags: 0, source_constant_alpha: 255, alpha_format: 0 };
+    let whole = BltCoords { x: 0, y: 0, width: 2, height: 1 };
+    let reversed = BltCoords { x: 1, width: -2, ..whole };
+    assert_eq!(gdi.alpha_blend(dst,reversed,src,whole,blend),Err(GdiError::InvalidDimensions));
+    gdi.alpha_blend_device(dst,reversed,src,whole,blend).unwrap();
+    assert_eq!(gdi.pixels(dst).unwrap(), &[2,1]);
+}
+
+#[test]
+fn only_visible_degenerate_triangles_fail_and_the_batch_continues() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(4,4).unwrap();
+    let vertex = |x,y| TriVertex { x,y,red:0xff00,green:0,blue:0,alpha:0 };
+    let vertices = [vertex(0,0), vertex(4,4), vertex(0,4), vertex(8,8)];
+    gdi.gradient_fill(dc,&vertices,&[0,0,0,1,3,3],GRADIENT_FILL_TRIANGLE).unwrap();
+    assert_eq!(gdi.gradient_fill(dc,&vertices,&[0,1,1,0,1,2],GRADIENT_FILL_TRIANGLE),Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.pixels(dc).unwrap()[8],0xff0000);
+}

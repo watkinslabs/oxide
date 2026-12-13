@@ -236,8 +236,18 @@ impl GdiManager {
     /// before any pixel moves. # C: O(DCs + requested source and destination pixels)
     pub fn alpha_blend(&mut self, dst: u32, dst_rect: BltCoords, src: u32, src_rect: BltCoords,
         blend: BlendFunction) -> Result<(), GdiError> {
-        if src_rect.x < 0 || src_rect.y < 0 || src_rect.width < 0 || src_rect.height < 0
-            || dst_rect.width < 0 || dst_rect.height < 0 { return Err(GdiError::InvalidDimensions); }
+        if dst_rect.width < 0 || dst_rect.height < 0 { return Err(GdiError::InvalidDimensions); }
+        self.alpha_blend_device(dst, dst_rect, src, src_rect, blend)
+    }
+
+    /// Mapped destination axes may reverse under the viewport transform.
+    /// The ingress checks logical extents before passing device coordinates.
+    /// # C: O(DCs + requested source and destination pixels)
+    pub fn alpha_blend_device(&mut self, dst: u32, dst_rect: BltCoords, src: u32, src_rect: BltCoords,
+        blend: BlendFunction) -> Result<(), GdiError> {
+        if src_rect.x < 0 || src_rect.y < 0 || src_rect.width < 0 || src_rect.height < 0 {
+            return Err(GdiError::InvalidDimensions);
+        }
         let validate = |width: i32, height: i32, argb: bool| {
             if src_rect.width > width - src_rect.x || src_rect.height > height - src_rect.y {
                 return Err(GdiError::InvalidDimensions);
@@ -293,13 +303,15 @@ impl GdiManager {
         let format = gradient::Format::for_bitmap(self.dc_bitmap(dc).map(|id| self.bitmap(id)).transpose()?);
         let mut target = self.raster_dc(dc)?;
         let clip = target.bounds();
+        let mut result = Ok(());
         for shape in &shapes {
-            shape.draw(clip, format, |x, y, color| {
+            let drawn = shape.draw(clip, format, |x, y, color| {
                 let raw = target.pixel_value(color);
                 target.update_raw(x, y, raw);
             });
+            if !drawn && target.intersects_clip(shape.bounds()) { result = Err(GdiError::InvalidDimensions); }
         }
-        Ok(())
+        result
     }
 
     /// Whether a context's storage reads back as an A8R8G8B8 image: a selected

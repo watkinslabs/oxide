@@ -82,6 +82,11 @@ impl DcRaster<'_> {
         self.clip.bounds().map(|r| Rect {left:r.left,top:r.top,right:r.right,bottom:r.bottom})
             .unwrap_or(Rect {left:0,top:0,right:0,bottom:0})
     }
+    /// Whether a nonempty logical rectangle reaches the exact clip. # C: O(region rectangles)
+    pub fn intersects_clip(&self, rect: Rect) -> bool {
+        rect.left < rect.right && rect.top < rect.bottom && self.clip.rects().iter().any(|r|
+            rect.left < r.right && rect.right > r.left && rect.top < r.bottom && rect.bottom > r.top)
+    }
     /// Whether the exact logical clip admits one position. # C: O(region rectangles)
     pub fn covers(&self, x: i32, y: i32) -> bool { contains(&self.clip,x,y) }
     /// Stored pixel at an admitted position, preserving palette indices.

@@ -65,7 +65,7 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
                 return invalid_parameter();
             }
             let blend = BlendFunction::from_dword(blend);
-            let result = crate::nt_gdi::with_gdi(|state| match state.alpha_blend(p.dst, p.dst_rect, p.src, p.src_rect, blend) {
+            let result = crate::nt_gdi::with_gdi(|state| match state.alpha_blend_device(p.dst, p.dst_rect, p.src, p.src_rect, blend) {
                 Err(ipc::win32_gdi::GdiError::InvalidDimensions) => Ok(false),
                 result => result.map(|_| true),
             });
