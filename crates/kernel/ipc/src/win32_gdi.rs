@@ -54,7 +54,7 @@ mod draw;
 pub use draw::{ellipse_first_quadrant, arc_points, round_rect_points, flatten_bezier, fill_polygon, ALTERNATE, WINDING, ARC, ARC_TO, CHORD, PIE, POLY_POLYGON, POLY_POLYLINE, POLY_BEZIER, POLY_BEZIER_TO, POLYLINE_TO, POLY_POLYGON_RGN};
 #[path = "win32_gdi/dc_state.rs"]
 mod dc_state;
-pub use dc_state::{DcKind, SavedDc, GDI_ERROR, SP_ERROR, START_PAGE_RESULT, JOB_RESULT, INIT_SPOOL_RESULT,
+pub use dc_state::{DcKind, SavedDc, SavedDrawing, GDI_ERROR, SP_ERROR, START_PAGE_RESULT, JOB_RESULT, INIT_SPOOL_RESULT,
     SPOOL_MESSAGE_RESULT, EXT_ESCAPE_RESULT};
 
 #[path = "win32_gdi/blt.rs"]
@@ -148,7 +148,7 @@ pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
 pub enum GdiError { NoSuchObject, InvalidDimensions, InvalidText, HandleLimit }
 
 /// Path recording and polygon attributes owned by one device context.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PathState { open: Option<GdiPath>, closed: Option<GdiPath>, poly_fill_mode: i32, arc_clockwise: bool }
 
 

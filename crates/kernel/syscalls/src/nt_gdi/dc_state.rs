@@ -4,7 +4,8 @@
 //! process's GDI owner and hands the canonical state to one closure. No state
 //! decision is taken here: the owner owns them all.
 use super::*;
-use ipc::win32_gdi::{GdiError, GdiManager};
+use ipc::win32_gdi::{GdiError, GdiManager, PageAttr, SavedDrawing};
+use syscall::nt_gdi_client::DC_ATTR_SIZE;
 
 /// Run one operation against the calling process's GDI object owner.
 /// # C: O(processes) plus the operation
@@ -30,25 +31,52 @@ pub(crate) fn with_dc_page<R>(dc: u32, operation: impl FnOnce(&mut GdiManager) -
 
 /// Import and publish the page while the caller already owns the lifetime gate.
 /// # C: O(processes + DCs)
-pub(super) fn with_dc_page_locked<R>(_gate:&lifecycle::ClientGate, dc:u32,
+pub(super) fn with_dc_page_locked<R>(gate:&lifecycle::ClientGate, dc:u32,
     operation:impl FnOnce(&mut GdiManager)->Result<R,GdiError>) -> Result<R,GdiError> {
+    with_dc_record(gate, dc, |state, _| operation(state).map(|result| (result, None)))
+}
+
+/// Capture client fields from the same read as the coordinate page.
+/// # C: O(processes + DCs + path points + clip rectangles)
+pub(crate) fn save_dc(dc: u32) -> Result<u32, GdiError> {
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| GdiError::NoSuchObject)?;
+    with_dc_record(&gate, dc, |state, bytes| {
+        state.save_dc_with_drawing(dc, bytes.map(SavedDrawing::capture)).map(|depth| (depth, None))
+    })
+}
+
+/// Restore one level, publishing changed user fields outside the state lock.
+/// # C: O(processes + DCs + discarded levels)
+pub(crate) fn restore_dc(dc: u32, level: i32) -> Result<(), GdiError> {
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| GdiError::NoSuchObject)?;
+    with_dc_record(&gate, dc, |state, _| state.restore_dc_with_drawing(dc, level).map(|drawing| ((), drawing)))
+}
+
+fn with_dc_record<R>(_gate: &lifecycle::ClientGate, dc: u32,
+    operation: impl FnOnce(&mut GdiManager, Option<&[u8; DC_ATTR_SIZE]>) -> Result<(R, Option<SavedDrawing>), GdiError>,
+) -> Result<R, GdiError> {
     let current = sched::live::current().ok_or(GdiError::NoSuchObject)?;
     let group = Arc::downgrade(&current.thread_group);
     let binding = GDI.lock().iter().find(|entry| entry.group.ptr_eq(&group)).ok_or(GdiError::NoSuchObject)?.client;
     // A handle with no record of its own (not projected, or not a DC) runs
     // on the owner's fields; the operation itself rejects a non-DC handle.
-    let record = binding.and_then(|binding| binding.read_attr(dc).ok().map(|bytes| (binding, ipc::win32_gdi::PageAttr::decode(&bytes))));
+    let record = binding.and_then(|binding| binding.read_attr(dc).ok().map(|bytes| (binding, PageAttr::decode(&bytes), bytes)));
     let (result, after) = {
         let mut entries = GDI.lock();
         let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)).ok_or(GdiError::NoSuchObject)?;
-        if let Some((_, before)) = record { entry.state.load_page(dc, before)?; }
-        let result = operation(&mut entry.state);
+        if let Some((_, before, _)) = &record { entry.state.load_page(dc, *before)?; }
+        let result = operation(&mut entry.state, record.as_ref().map(|(_, _, bytes)| bytes));
         (result, entry.state.page_attr(dc).ok())
     };
-    if let (Some((binding, before)), Some(after)) = (record, after) {
+    if let (Some((binding, before, bytes)), Some(after)) = (record, after) {
         for (offset, value) in after.changes(&before) { binding.write_attr_field(dc, offset, &value).map_err(|_| GdiError::NoSuchObject)?; }
+        if let Ok((_, Some(drawing))) = &result {
+            for (offset, value) in drawing.changes(&bytes) {
+                binding.write_attr_field(dc, offset, value).map_err(|_| GdiError::NoSuchObject)?;
+            }
+        }
     }
-    result
+    result.map(|(value, _)| value)
 }
 
 /// The device geometry the mapping modes read, taken from the same capability

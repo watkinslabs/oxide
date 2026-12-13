@@ -11,6 +11,9 @@ use super::{GdiError, GdiManager, DcAttr, TextAttributes};
 #[path = "dc_state/save.rs"]
 mod save;
 pub use save::SavedDc;
+#[path = "dc_state/drawing.rs"]
+mod drawing;
+pub use drawing::SavedDrawing;
 #[path = "dc_state/attrs.rs"]
 mod attrs;
 pub use attrs::GDI_ERROR;

@@ -115,3 +115,67 @@ fn restore_preserves_live_bounds_and_the_tracking_switch() {
     assert!(gdi.dc_attr(dc).unwrap().bounds_enabled);
     assert_eq!(gdi.get_bounds_rect(dc, true, 0).unwrap().0, reset);
 }
+
+#[test]
+fn mapped_levels_publish_only_changed_drawing_fields() {
+    use syscall::nt_gdi_client::{dc, DC_ATTR_SIZE};
+    let (mut gdi, handle) = context();
+    let mut bytes = [0u8; DC_ATTR_SIZE];
+    bytes[dc::POLY_FILL_MODE] = 1;
+    let first = SavedDrawing::capture(&bytes);
+    assert_eq!(first.changes(&bytes).count(), 0);
+    gdi.save_dc_with_drawing(handle, Some(first.clone())).unwrap();
+    bytes[dc::BACKGROUND_COLOR] = 0x42;
+    bytes[dc::POLY_FILL_MODE] = 2;
+    let second = SavedDrawing::capture(&bytes);
+    gdi.save_dc_with_drawing(handle, Some(second.clone())).unwrap();
+    bytes[dc::EMF] = 1;
+    bytes[dc::EMF_BOUNDS] = 2;
+    bytes[dc::VIS_RECT] = 3;
+    bytes[dc::ROP_MODE] = 4;
+    bytes[dc::BRUSH_ORG + 7] = 5;
+    let restored = gdi.restore_dc_with_drawing(handle, -1).unwrap().unwrap();
+    assert_eq!(restored, second);
+    let mut fields = restored.changes(&bytes);
+    assert_eq!(fields.next(), Some((dc::BRUSH_ORG, &[0u8; 8][..])));
+    assert_eq!(fields.next(), None);
+    drop(fields);
+    bytes[dc::BRUSH_ORG + 7] = 0;
+    let restored = gdi.restore_dc_with_drawing(handle, 1).unwrap().unwrap();
+    assert_eq!(restored, first);
+    let mut fields = restored.changes(&bytes);
+    assert_eq!(fields.next(), Some((dc::BACKGROUND_COLOR, &[0u8; 4][..])));
+    assert_eq!(fields.next(), Some((dc::POLY_FILL_MODE, &[1, 0][..])));
+    assert_eq!(fields.next(), None);
+}
+
+#[test]
+fn writable_depth_cannot_select_a_missing_level() {
+    let (mut gdi, dc) = context();
+    gdi.save_dc(dc).unwrap();
+    let mut page = gdi.page_attr(dc).unwrap();
+    page.save_level = 99;
+    gdi.load_page(dc, page).unwrap();
+    assert_eq!(gdi.restore_dc(dc, 98), Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.restore_dc(dc, -1), Ok(()));
+    assert_eq!(gdi.page_attr(dc).unwrap().save_level, 0);
+}
+
+#[test]
+fn restoring_an_open_path_resumes_recording_and_recovers_justification() {
+    let (mut gdi, dc) = context();
+    gdi.begin_path(dc).unwrap();
+    gdi.path_move_to(dc, 2, 3).unwrap();
+    gdi.path_line_to(dc, 5, 6).unwrap();
+    gdi.set_justification(dc, (3, 2)).unwrap();
+    gdi.save_dc(dc).unwrap();
+    gdi.path_line_to(dc, 7, 8).unwrap();
+    gdi.end_path(dc).unwrap();
+    gdi.set_justification(dc, (1, 0)).unwrap();
+    gdi.restore_dc(dc, -1).unwrap();
+    assert_eq!(gdi.path_line_to(dc, 9, 10), Ok(true));
+    gdi.end_path(dc).unwrap();
+    assert_eq!(gdi.path_points(dc).unwrap().0.len(), 3);
+    let text = gdi.text_state(dc).unwrap();
+    assert_eq!((text.break_extra, text.break_rem), (3, 2));
+}
