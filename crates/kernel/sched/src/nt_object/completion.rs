@@ -31,7 +31,12 @@ impl Remover {
     fn filled(&self) -> bool { self.packet.lock().is_some() }
 }
 
-struct PortState { packets: VecDeque<NtCompletionPacket>, removers: Vec<Arc<Remover>> }
+struct PortState {
+    packets: VecDeque<NtCompletionPacket>,
+    removers: Vec<Arc<Remover>>,
+    /// Threads that have successfully removed a packet from this port.
+    associated: Vec<u64>,
+}
 
 /// Queue-backed NT completion port. # C: O(1) post, O(N) wake
 pub struct NtCompletionPort {
@@ -57,7 +62,7 @@ pub enum PortWait { Ready(NtCompletionPacket), Abandoned, TimedOut, Interrupted,
 
 impl NtCompletionPort {
     pub fn new(concurrency: u32) -> Self {
-        Self { state: Spinlock::new(PortState { packets: VecDeque::new(), removers: Vec::new() }), depth: AtomicUsize::new(0),
+        Self { state: Spinlock::new(PortState { packets: VecDeque::new(), removers: Vec::new(), associated: Vec::new() }), depth: AtomicUsize::new(0),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             removers: WaitList::new(),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
@@ -120,6 +125,17 @@ impl NtCompletionPort {
     pub fn depth(&self) -> usize { self.depth.load(Ordering::Acquire) }
 
     pub fn concurrency(&self) -> u32 { self.concurrency }
+
+    /// Whether `tid` has successfully removed a packet from this port. # C: O(N)
+    pub fn is_thread_associated(&self, tid: u64) -> bool {
+        self.state.lock().associated.contains(&tid)
+    }
+
+    /// Associate `tid` after a successful packet removal. # C: O(N)
+    pub fn associate_thread(&self, tid: u64) {
+        let mut state = self.state.lock();
+        if !state.associated.contains(&tid) { state.associated.push(tid); }
+    }
 
     /// Wait blocks of the waits naming this port. # C: O(1)
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]

@@ -2452,3 +2452,36 @@ and excess over Wine `+217`→`+205`.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4209-nt-append-open/report.md`.
 
+## B4211 NT completion-port APC association — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 201/2 | 54/2 | 2,942 / 2,940 |
+
+`NtRemoveIoCompletionEx` now gives an alertable user APC priority before a
+thread is associated with a completion port, then records that association
+after the first successful packet removal. Once associated, an available
+completion packet correctly wins over a pending APC. This matches Wine's
+sequence at `file.c:969–999` and removes that four-check cluster, reducing
+failures 259→255 and excess over Wine `+205`→`+201`. Remaining completion
+differences are later at `file.c:7328` and `file.c:1255`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4211-nt-completion-association/report.md`.
+
+## B4213 NT completion bundle — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 190/2 | 54/2 | 2,942 / 2,940 |
+
+This bundle combines completion-port APC association with the missing
+`NtSetIoCompletionEx` service. Alertable removals now associate the thread
+after its first successful packet, and the six-argument completion service
+validates completion/reserve object types and posts its packet. The final
+focused lane removes the four-check `file.c:969–999` cluster and the
+`file.c:7328–7351` reserve/service cluster, reducing failures 259→244 and
+excess over Wine `+205`→`+190`. The remaining nearby completion difference is
+the pipe completion wait at `file.c:1255`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4213-nt-completion-final/report.md`.
+
