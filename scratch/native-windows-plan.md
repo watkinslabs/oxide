@@ -147,6 +147,17 @@ numbers published and 434 of 1540 win32u ordinals admitted. These include
 are outside both families. The counts measure routing prerequisites.
 Use guest tests to verify behavior. See `../lane-scratch/B4146/windows-service-inventory.tsv`.
 
+### B4157 foundation audit, 2026-12-12
+
+Against release build 1dd4808d, the service inventory found 206 of 264
+ntdll service numbers published and 436 of 1,540 win32u ordinals admitted,
+including 274 of 747 NtUser and 162 of 543 NtGdi ordinals. The hosted
+Notepad audit followed 67 modules and resolved every import, including
+512 distinct ntdll and 433 win32u imports. It verifies names and dispatch.
+NtGdiIcmBrushInfo was already admitted when its implementation always
+returned failure. Exercise each call through its public API as well.
+See `../lane-scratch/B4157/{windows-service-inventory.tsv,windows-surface-audit.md}`.
+
 ### Wine acceptance on x86-64
 
 Run `make winetest-acceptance-x86` from the kernel working tree. The runner
@@ -200,12 +211,12 @@ even when every direct MSXML test passes (KI-2375).
 
 ### Execution order for native Windows integration
 
-Start with USER32 and GDI32. A desktop application needs a working window,
-a responsive message loop, and correct drawing before its individual features
-can be assessed. Fix shared behavior in its kernel owner. When a failing
-operation crosses into another subsystem, move the proven prerequisite ahead
-of the dependent task. Keep unrelated work moving while a design decision
-or application installer is outstanding.
+Start with the NT execution path shared by console programs, installers,
+Office and games. Verify the x64 ABI against the staged Wine DLLs, then
+fix each defect in the kernel component that owns the behavior. Run a
+small desktop and ELF control after each group of fixes. A working app
+can expose a missing prerequisite elsewhere. Route that failure back to
+its owner before adding features that depend on it.
 
 The [B4140 matrix](winetest-matrix.md#b4140-wine-1116-x64-2026-12-12)
 records 165 passes and 97 nonpassing units in the 262-unit core and Office
@@ -215,45 +226,76 @@ independent causes or predict how many applications will work.
 
 | Order | Modules | Nonpassing units |
 |---|---|---:|
-| 1 | USER32 (18), GDI32 (11) | 29 |
-| 2 | COMCTL32 (14), WindowsCodecs (1), OLEAUT32 (1) | 16 |
-| 3 | KERNEL32 (19), NTDLL (14), KERNELBASE (1), ADVAPI32 (2), MSVCRT (2), UCRTBASE (3), VERSION (1) | 42 |
+| 1 | KERNEL32 (19), NTDLL (14), KERNELBASE (1), ADVAPI32 (2), MSVCRT (2), UCRTBASE (3), VERSION (1) | 42 |
+| 2 | USER32 (18), GDI32 (11) | 29 |
+| 3 | COMCTL32 (14), WindowsCodecs (1), OLEAUT32 (1) | 16 |
 | 4 | SHELL32 (7), COMDLG32 (1), OLE32 (2) | 10 |
 
-**P0 covers blockers to trustworthy execution.** Reproduce the specific crash
+**P0 covers process startup, memory, objects, waits and I/O.** Reproduce the specific crash
 or timeout in isolation before changing the kernel. Check the packaged DLL
 build ID, the ordinal, argument decoding, return convention, last error and
 which owner actually ran (KI-2311, KI-2370, KI-0607). Check callback return,
 thread and handle lifetime, wait cancellation, exception dispatch and process
-exit when they block a desktop test (R0, R4, KI-2009, KI-2033, KI-2175).
+exit across both console and desktop work (R0, R4, KI-2009, KI-2033, KI-2175).
 A passing rerun must finish, release its processes and leave the desktop
 usable for an unrelated PE and an ELF application. Check host and guest
 memory separately (KI-2177, KI-2368). Preserve logs on interruption and
 reproduce the large copy failure separately (KI-2350, KI-2376).
 
-**P1 covers the shared desktop.** Take the first ready row in order. A
-dependency applies to the interaction being tested. Independent fixes can
-proceed when another row is blocked.
+First reproduce the interrupted foundation units from B4140 on a fresh
+guest with the same release DLLs and a single worker. Record parent and
+child summaries, exit status, last assertion, guest UART and host memory.
+A missing parent summary needs investigation even when the exit code is
+zero. Compare with stock on the same input. A stock crash needs an
+independent control before attributing it to Oxide.
+
+Start with KI-1170. In the B4139 guest, ntdll:info lines 831–836 saw
+STATUS_INVALID_INFO_CLASS and no size for SystemModuleInformation before
+the process exited with 0xc0000005. The class table still rejects classes
+11 and 77. Use the kernel's image and loaded module records. Verify size
+queries, exact and short buffers, per-entry fields and return status.
+Then isolate KI-1874. Both kernel32:module and resource reported error 193
+on generated test images before the access violations. Trace image
+admission before changing module or resource APIs.
+
+Of the 32 interrupted B4140 units, 25 passed on stock, six failed checks
+there and ntdll:exception crashed on both. ntdll:virtual exited zero
+without a usable summary and user32:msg lacks an exit marker. See
+`../lane-scratch/B4157/interruptions.tsv` and the original B4139 logs.
 
 | Order | Work | Depends on | Evidence to move on |
 |---|---|---|---|
-| 1 | GDI bitmap storage and copy. Preserve palette indices, row order, stride and masks. KI-2180 and KI-2378 fixed. B4151 cleared the remaining DIB hash failures (KI-2167) and passed gdi32:brush. B4152 fixed header and RLE handling (KI-2392, KI-2393) and partial rows. B4153 cleared readback, blend, stretch and gradient cases (KI-2394). F1691 implemented D3DKMT memory DCs (KI-2397). Ordinary bitmap failures fell from 2,910 to 186 to 108 to zero. Wine flags seven successful rejection checks at bitmap.c:6008. Keep the fixed bitmap and test cross-page drawing and lifetime with the memory_dc probe. B4154 cleared DC bounds. B4155 fixed shared object lifetime (KI-2396). | Valid GDI handles and mapped section storage | Compare pixels in both directions at 1, 4, 8 and direct color depths. Rerun windowscodecs:bitmap and gdi32:bitmap, dib and palette. |
-| 2 | USER32 desktop, station, class, window lifetime and synchronous callbacks (KI-1783, R0, R1, R6). KI-2379 fixed for invalid handle queries. Retest user32:win. | NT handles, thread identity and callback return | Run user32:winstation, class, win and msg. Verify create, show, move, focus and destroy order, invalid handles, and a responsive second window. |
-| 3 | GDI device contexts, selection, clipping, mapping, paint and invalidation (R3, R5). B4144 passes both scaled OLE raster passes. B4146 maps text, fills, region edges and strokes (KI-2004, KI-2168). Check transformed glyph outlines under KI-2385 and KI-0515. B4145 fixed RTL clip state (KI-2381), memory DC bounds (KI-2382) and transformed regions (KI-0494). B4146 passed 907 pen checks (KI-2384). B4147 fixed palette colors, flood comparisons and wide channel packing (KI-2169, KI-2387, KI-2388). B4148 fixed text masks and glyph query argument widths (KI-2386). B4149 fixed gradient coverage and indexed bulk conversion (KI-2390, KI-2391). B4150 cleared all 26 wide brushed pen failures (KI-2140). B4151 fixed monochrome blits, tagged color comparisons and DIB pattern brushes (KI-2167). DIB failures fell from 266 to 150 to 100 to 49 to 23 to zero. B4154 fixed bounds, class DC lifetime, region reuse, RTL, cached disable and virtual GDI output gamma. B4156 fixed shared DC restoration and EMF bounds for lines, rectangles and pixels. Follow up on resize and scroll paint clips (KI-2398), path capture, clip playback, pattern brushes, text and PlgBlt (KI-2058) and short region headers (KI-2383). Pixel format enumeration (KI-2395) depends on WGL (KI-1478). | 1 for memory surfaces, 2 for window surfaces | Rerun gdi32:dc, gdiobj, clipping, mapping, pen, path and metafile plus user32:dce and scroll. Resize and expose an editor without stale pixels. |
-| 4 | USER32 queues, hooks, focus, keyboard, mouse, clipboard and DDE (R2, KI-2005, KI-2059). | 2 and per-thread state | Run user32:input, msg, dde, clipboard and ole32:clipboard individually. Verify Alt and scan codes, capture, focus changes, and cross-process copy and paste. |
-| 5 | Text, caret, icons, cursors and display metrics (KI-1800, KI-2056, KI-2357, KI-2363). KI-2174 fixed. B4143 covers attached cursor state. Shared caret and key state remain in KI-1800. OLE icon rendering passes in B4144 (KI-2056 fixed). B4148 passed all 93 native text checks. Check hinted glyph metrics (KI-2364) and scaled bitmap colors (KI-2380). | 1, 3 and focus from 4 | Rerun gdi32:font, user32:text, edit, cursoricon, monitor and sysparams, windowscodecs:bitmap and oleaut32:olepicture. Check legible text, toolbar icons and selection. |
-| 6 | Common controls, menus and dialogs (S6, S10). | 2–5 and activation contexts | Retest user32:dialog, combo, menu and static, all 14 failing comctl32 units starting with syslink and edit, then comdlg32:filedlg. Open, edit, save and reopen a formatted RTF from the desktop. |
+| 1 | Establish the NT ABI, PE loader, process bootstrap, runtime DLL discovery and initial thread state alongside ELF. | Staged DLL identity and ABI checks above | Exercise all three PE launch paths, inspect the PEB and TEB, verify imports, create a child, wait for its exit code and check ELF startup and teardown on the same build. |
+| 2 | Image and section mapping, page protections, process information, thread context, exceptions and unwind (KI-1874, KI-2094, KI-2049, KI-2165). | 1 | Isolate ntdll:info and virtual, then kernel32:loader, module, resource and virtual. Compare ntdll:exception separately because stock also crashed in B4140. |
+| 3 | Object identity, reference lifetime, thread exit, events, APCs, cancellation and waits. | 1–2 | Exercise duplicate and inherited handles, stale handles, alertable waits, timeout vs signal and process cleanup under contention. Verify an unrelated PE and ELF still run. |
+| 4 | Namespace, files, sections, registry, tokens, pipes, completion ports, AFD and services (KI-1943, KI-1963, KI-2347). | 1–3 | Check access, inheritance, close races, socket rebind, RPC, service start and stop, registry persistence and installer behavior. Retest ADVAPI32, VERSION, sc.exe and services.exe. |
 
-**P2 completes the shared NT services and application workflows.** Start
-each application check as soon as its dependencies work. An application
-failure that points back to P0 or P1 goes to the front of that queue.
+Rerun kernel32:file, msvcrt:environ and misc, and ucrtbase:environ, file
+and misc with isolated temporary directories. Retest timeouts separately
+from wrong results. A single absent rarely used service does not block
+independent work on functioning paths.
+
+**P1 covers the shared desktop.** Retest window station, message delivery,
+input and drawing against the verified kernel services. Preserve one
+desktop worker for tests that change global state.
 
 | Order | Work | Depends on | Evidence to move on |
 |---|---|---|---|
-| 7 | Complete the three PE launch paths alongside ELF. Resolve loader, module, resource, information, virtual memory, exception, process, thread and synchronization failures before locale, time, atom and environment details. | P0 and the design rules above | Rerun every remaining NTDLL, KERNEL32, KERNELBASE and CRT failure in the matrix. Include thread alerts, APC delivery, cancellation, suspended start and exit under contention. Check native Linux startup and teardown on the same build. |
-| 8 | Namespace, files, sections, registry, tokens, pipes, completion ports, AFD and services (KI-1943, KI-1963, KI-2347). | 7 for lifetime and waits | Check access, inheritance, close races, socket rebind, RPC, service start and stop, registry persistence and installer behavior. Retest ADVAPI32, VERSION, sc.exe and services.exe. |
-| 9 | Shell and Office. Resolve storage and activation (KI-2348, KI-2375), then associations, file operations and shell execution. | 4–6, 8 | Repeat activation through cscript and direct COM separately. Retest all seven shell failures and storage32. With licensed media, install and launch actual Office apps, edit, save, reopen, copy between apps and restart without per-app overrides. |
-| 10 | Games. Start HID and Raw Input as soon as 4 works. Exercise DXVK, Vulkan, vkd3d, sound and MIDI (KI-2372, KI-1840, KI-2374, KI-2377). | 3–4, device discovery and Linux GPU ownership | Compare llvmpipe and Venus logs, check submission completion, then run the full desktop acceptance table in section 1. Test real controller input, audible playback and clean exit. |
+| 5 | GDI bitmap storage and copy. Preserve palette indices, row order, stride and masks. KI-2180 and KI-2378 fixed. B4151 cleared the remaining DIB hash failures (KI-2167) and passed gdi32:brush. B4152 fixed header and RLE handling (KI-2392, KI-2393) and partial rows. B4153 cleared readback, blend, stretch and gradient cases (KI-2394). F1691 implemented D3DKMT memory DCs (KI-2397). Ordinary bitmap failures fell from 2,910 to 186 to 108 to zero. Wine flags seven successful rejection checks at bitmap.c:6008. Keep the fixed bitmap and test cross-page drawing and lifetime with the memory_dc probe. B4154 cleared DC bounds. B4155 fixed shared object lifetime (KI-2396). | 2–4 for handles and mapped sections | Compare pixels in both directions at 1, 4, 8 and direct color depths. Rerun windowscodecs:bitmap and gdi32:bitmap, dib and palette. |
+| 6 | USER32 desktop, station, class, window lifetime and synchronous callbacks (KI-1783, R0, R1, R6). KI-2379 fixed for invalid handle queries. Retest user32:win. | 1–4 for handles, threads and callback return | Run user32:winstation, class, win and msg. Verify create, show, move, focus and destroy order, invalid handles, and a responsive second window. |
+| 7 | GDI device contexts, selection, clipping, mapping, paint and invalidation (R3, R5). B4144 passes both scaled OLE raster passes. B4146 maps text, fills, region edges and strokes (KI-2004, KI-2168). Check transformed glyph outlines under KI-2385 and KI-0515. B4145 fixed RTL clip state (KI-2381), memory DC bounds (KI-2382) and transformed regions (KI-0494). B4146 passed 907 pen checks (KI-2384). B4147 fixed palette colors, flood comparisons and wide channel packing (KI-2169, KI-2387, KI-2388). B4148 fixed text masks and glyph query argument widths (KI-2386). B4149 fixed gradient coverage and indexed bulk conversion (KI-2390, KI-2391). B4150 cleared all 26 wide brushed pen failures (KI-2140). B4151 fixed monochrome blits, tagged color comparisons and DIB pattern brushes (KI-2167). DIB failures fell from 266 to 150 to 100 to 49 to 23 to zero. B4154 fixed bounds, class DC lifetime, region reuse, RTL, cached disable and virtual GDI output gamma. B4156 fixed shared DC restoration and EMF bounds for lines, rectangles and pixels. B4157 restored transformed clip playback and the short-header error (KI-2383) and exported pattern brush DIBs for recording. Follow up on resize and scroll paint clips (KI-2398), path capture, text and PlgBlt (KI-2058). Pixel format enumeration (KI-2395) depends on WGL (KI-1478). | 5 for memory surfaces, 6 for window surfaces | Rerun gdi32:dc, gdiobj, clipping, mapping, pen, path and metafile plus user32:dce and scroll. Resize and expose an editor without stale pixels. |
+| 8 | USER32 queues, hooks, focus, keyboard, mouse, clipboard and DDE (R2, KI-2005, KI-2059). | 3 and 6 | Run user32:input, msg, dde, clipboard and ole32:clipboard individually. Verify Alt and scan codes, capture, focus changes, and cross-process copy and paste. |
+| 9 | Text, caret, icons, cursors and display metrics (KI-1800, KI-2056, KI-2357, KI-2363). KI-2174 fixed. B4143 covers attached cursor state. Shared caret and key state remain in KI-1800. OLE icon rendering passes in B4144 (KI-2056 fixed). B4148 passed all 93 native text checks. Check hinted glyph metrics (KI-2364) and scaled bitmap colors (KI-2380). | 5, 7 and focus from 8 | Rerun gdi32:font, user32:text, edit, cursoricon, monitor and sysparams, windowscodecs:bitmap and oleaut32:olepicture. Check legible text, toolbar icons and selection. |
+| 10 | Common controls, menus and dialogs (S6, S10). | 6–9 and activation contexts | Retest user32:dialog, combo, menu and static, all 14 failing comctl32 units starting with syslink and edit, then comdlg32:filedlg. Open, edit, save and reopen a formatted RTF from the desktop. |
+
+**P2 covers services and application workflows.** Exercise COM activation,
+RPC, service startup and installer behavior before full Office workflows.
+Reproduce game and desktop failures on the same kernel and root image.
+
+| Order | Work | Depends on | Evidence to move on |
+|---|---|---|---|
+| 11 | Shell and Office. Resolve storage and activation (KI-2348, KI-2375), then associations, file operations and shell execution. | 4, 8–10 | Repeat activation through cscript and direct COM separately. Retest all seven shell failures and storage32. With licensed media, install and launch actual Office apps, edit, save, reopen, copy between apps and restart without per-app overrides. |
+| 12 | Games. Start HID and Raw Input after row 8. Exercise DXVK, Vulkan, vkd3d, sound and MIDI (KI-2372, KI-1840, KI-2374, KI-2377). | 7–8, device discovery and Linux GPU ownership | Compare llvmpipe and Venus logs, check submission completion, then run the full desktop acceptance table in section 1. Test real controller input, audible playback and clean exit. |
 
 **P3 closes remaining coverage.** Reconcile every outstanding S and R item
 in [the integration checklist](windows-integration-plan.md) with current

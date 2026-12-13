@@ -1,5 +1,25 @@
 # Wine conformance matrix
 
+## B4157 Metafile clipping and pattern brushes, 2026-12-12
+
+Oxide x64 GNOME KVM at 9cbb5f987 passed 24/30 selected units across
+3,970,363 checks. Stock Wine 11.16 passed 30/30 across 3,970,365 checks.
+Both finished without crashes or timeouts. Both passed all 29 clip_map
+and 66 brush_info checks. The other 26 units outside those probes,
+clipping and metafile matched B4156 on check, skip and failure counts.
+
+The first launcher exited early. The guest completed all 29 units before
+manual QMP shutdown. The final 30-unit run shut down automatically.
+Metafile failures fell from 31 to 24 after region import and to 13 after
+brush export. KI-2058 tracks text, path and PlgBlt. Across all units Wine
+reported 17 ordinary failures and 14 unexpected successes in todo_wine
+blocks. The only new location was a successful short-header error check
+at clipping.c:231 (KI-2383). No ordinary failure locations were added.
+
+See `../lane-scratch/B4157/vm2.md`, `summary.txt` and `vm2/oxide/logs`.
+Next isolate ntdll:info and the loader failures under the P0 foundation
+plan before resuming graphics work.
+
 ## B4156 DC restoration and enhanced metafile bounds, 2026-12-12
 
 Oxide x64 GNOME KVM at a2ae7fc5c passed 23/29 selected units across

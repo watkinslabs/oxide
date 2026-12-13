@@ -126,18 +126,27 @@ fn ext_select_clip_rgn(dc: u64, region: u64, mode: i32) -> u64 {
 }
 
 fn ext_create_region(xform: u64, count: u32, data: u64) -> u64 {
+    use ipc::win32_gdi::{region::query, GdiError};
+    // Zero requests the self-described RGNDATA form used by EMF playback.
+    let limit = (count != 0).then_some(count as usize);
+    if limit.is_some_and(|n| n < query::RGNDATAHEADER_BYTES) {
+        const ERROR_INVALID_PARAMETER: u32 = 87;
+        crate::nt_window::report_last_error(ERROR_INVALID_PARAMETER);
+        return NO_HANDLE;
+    }
     if data == 0 { return NO_HANDLE; }
     let transform = if xform == 0 { None } else {
         let mut raw = [0u8; ipc::win32_gdi::XFORM_BYTES];
         if uaccess::copy_from_user(&mut raw, xform).is_err() { return NO_HANDLE; }
         Some(ipc::win32_gdi::Xform::from_le_bytes(&raw))
     };
-    let Ok(count) = usize::try_from(count) else { return NO_HANDLE; };
-    let mut bytes = alloc::vec::Vec::new();
-    if bytes.try_reserve(count).is_err() { return NO_HANDLE; }
-    bytes.resize(count, 0);
-    if uaccess::copy_from_user(&mut bytes, data).is_err() { return NO_HANDLE; }
-    shape::create_region_from_data(bytes, transform).map_or(NO_HANDLE, u64::from)
+    // Finish every user read and scan conversion before publishing a handle.
+    let region = query::region_from_reader(limit, transform, |offset, bytes| {
+        let address = data.checked_add(offset as u64).ok_or(GdiError::InvalidDimensions)?;
+        uaccess::copy_from_user(bytes, address).map_err(|_| GdiError::InvalidDimensions)
+    });
+    let Ok(region) = region else { return NO_HANDLE; };
+    shape::create_region(region).map_or(NO_HANDLE, u64::from)
 }
 
 fn rect_in_region(region: u64, rect: u64) -> u64 {

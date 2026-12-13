@@ -40,7 +40,7 @@ impl GdiManager {
             closed: state.paths.closed.as_ref().map(|p| p.try_snapshot()).transpose()?,
             poly_fill_mode: state.paths.poly_fill_mode, arc_clockwise: state.paths.arc_clockwise,
         };
-        let snapshot = |clip: &Option<PaintRegion>| clip.as_ref().map(PaintRegion::try_snapshot)
+        let snapshot = |clip: &Option<PaintRegion>| clip.as_ref().map(PaintRegion::try_copy)
             .transpose().map_err(|_| GdiError::HandleLimit);
         let level = SavedDc { drawing, paths, justification: state.justification,
             attr: state.attr, text: state.text, font: state.font, brush: state.brush,

@@ -76,8 +76,18 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
             if previous == 0 { return 1; }
             u64::from(write_size(previous, old_x, old_y))
         }
-        // A brush with no device-independent pattern has no record to report.
-        Operation::IcmBrushInfo { .. } => 0,
+        Operation::IcmBrushInfo { brush, info, bits, bits_size, usage, mode } => {
+            if mode != 0 { return 0; }
+            let Ok(handle) = u32::try_from(brush) else { return 0; };
+            let Ok(snapshot) = crate::nt_gdi::with_gdi(|state| state.brush_info(handle, info != 0, bits != 0))
+                else { return 0; };
+            // No access to caller memory while the object table is locked.
+            for (address, bytes) in [(info, snapshot.info.as_slice()), (bits, snapshot.bits.as_slice()),
+                (bits_size, &snapshot.size.to_le_bytes()[..]), (usage, &snapshot.usage.to_le_bytes()[..])] {
+                if address != 0 && uaccess::copy_to_user(address, bytes).is_err() { return 0; }
+            }
+            1
+        }
         // The reference draws no stream and programs no magic colours; the
         // first reports failure and the second success.
         Operation::DrawStream => 0,

@@ -22,7 +22,7 @@ impl BitmapPattern {
         let mut pal = Vec::new();
         pal.try_reserve_exact(indices.len()).ok()?;
         pal.extend_from_slice(indices);
-        Some(Self { width: header.width, height: rows.height, bpp, rows, bits: stored, table: Vec::new(), masks: [0; 3], pal })
+        Some(Self { format: super::PatternFormat::dib(header, super::DIB_PAL_COLORS), width: header.width, height: rows.height, bpp, rows, bits: stored, table: Vec::new(), masks: [0; 3], pal })
     }
 
     /// The pattern with its colour table taken from `entries`, each index
@@ -40,7 +40,8 @@ impl BitmapPattern {
         let mut bits = Vec::new();
         bits.try_reserve_exact(self.bits.len()).ok()?;
         bits.extend_from_slice(&self.bits);
-        Some(Self { width: self.width, height: self.height, bpp: self.bpp, rows: self.rows, bits, table, masks: self.masks, pal: Vec::new() })
+        let mut format = self.format; format.usage = super::DIB_RGB_COLORS;
+        Some(Self { format, width: self.width, height: self.height, bpp: self.bpp, rows: self.rows, bits, table, masks: self.masks, pal: Vec::new() })
     }
 }
 

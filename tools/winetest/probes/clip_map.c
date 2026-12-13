@@ -39,6 +39,28 @@ int main(void)
     CHECK(mapped != NULL);
     CHECK(PtInRegion(mapped, 5, 3));
     CHECK(!PtInRegion(mapped, 0, 3));
+    /* PlayEnhMetaFileRecord passes a transform and a zero byte count.
+       Compare coverage, including the hole between two disjoint bands. */
+    {
+        struct { RGNDATAHEADER header; RECT rects[2]; } pair = {
+            {sizeof(RGNDATAHEADER), RDH_RECTANGLES, 2, 2 * sizeof(RECT), {1,2,12,10}},
+            {{1,2,4,6}, {8,7,12,10}}};
+        XFORM mirror = {-2, 0, 0, 3, 30, -2};
+        HRGN implicit = ExtCreateRegion(&mirror, 0, (RGNDATA *)&pair);
+        HRGN explicit_size = ExtCreateRegion(&mirror, sizeof(pair), (RGNDATA *)&pair);
+        HRGN implicit_skew = ExtCreateRegion(&skew, 0, (RGNDATA *)&data);
+        CHECK(implicit && explicit_size && implicit_skew);
+        CHECK(EqualRgn(implicit, explicit_size));
+        CHECK(EqualRgn(mapped, implicit_skew));
+        CHECK(GetRgnBox(implicit, &box) == COMPLEXREGION);
+        CHECK(box.left == 6 && box.top == 4 && box.right == 28 && box.bottom == 28);
+        CHECK(PtInRegion(implicit, 23, 5));
+        CHECK(PtInRegion(implicit, 7, 20));
+        CHECK(!PtInRegion(implicit, 16, 12));
+        CHECK(DeleteObject(implicit));
+        CHECK(DeleteObject(explicit_size));
+        CHECK(DeleteObject(implicit_skew));
+    }
     DeleteObject(mapped);
     DeleteObject(region);
     DeleteObject(bitmap);

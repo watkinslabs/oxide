@@ -87,35 +87,64 @@ pub fn region_from_data(bytes: &[u8]) -> Result<PaintRegion, GdiError> {
 /// preserve skew and rotation that a bounding box would discard.
 /// # C: O(rectangles + scan conversion + region unions)
 pub fn region_from_data_mapped(bytes: &[u8], transform: Option<crate::win32_gdi::Xform>) -> Result<PaintRegion, GdiError> {
-    if bytes.len() < RGNDATAHEADER_BYTES { return Err(GdiError::InvalidDimensions); }
-    let word = |offset: usize| u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
-    let value = |offset: usize| word(offset) as i32;
-    if word(0) < RGNDATAHEADER_BYTES as u32 { return Err(GdiError::InvalidDimensions); }
-    let count = word(8) as usize;
-    let available = (bytes.len() - RGNDATAHEADER_BYTES) / RECT_BYTES;
-    if count > available { return Err(GdiError::InvalidDimensions); }
-    let mut rects: Vec<WindowRect> = Vec::new();
-    rects.try_reserve(count).map_err(|_| GdiError::HandleLimit)?;
-    for index in 0..count {
-        let base = RGNDATAHEADER_BYTES + index * RECT_BYTES;
-        let rect = WindowRect { left: value(base), top: value(base + 4), right: value(base + 8), bottom: value(base + 12) };
-        if rect.left < rect.right && rect.top < rect.bottom { rects.push(rect); }
+    region_from_reader(Some(bytes.len()), transform, |offset, target| {
+        target.copy_from_slice(&bytes[offset..offset + target.len()]);
+        Ok(())
+    })
+}
+
+/// Read the header once and consume only its declared array, in bounded
+/// batches. Wine supplies no byte count when playing an EMF clip. A supplied
+/// length always bounds both reads, even when a transform is present.
+/// # C: O(rectangles + scan conversion + region unions), O(1) input storage
+pub fn region_from_reader(limit: Option<usize>, transform: Option<crate::win32_gdi::Xform>,
+    mut read: impl FnMut(usize, &mut [u8]) -> Result<(), GdiError>) -> Result<PaintRegion, GdiError> {
+    let limit = limit.unwrap_or(u32::MAX as usize);
+    if limit < RGNDATAHEADER_BYTES { return Err(GdiError::InvalidDimensions); }
+    let mut header = [0; RGNDATAHEADER_BYTES];
+    read(0, &mut header)?;
+    let size = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let count = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+    if size < RGNDATAHEADER_BYTES as u32 || count > (limit - RGNDATAHEADER_BYTES) / RECT_BYTES {
+        return Err(GdiError::InvalidDimensions);
     }
-    let Some(transform) = transform else {
-        return PaintRegion::from_rects(&rects).map_err(|_| GdiError::HandleLimit);
-    };
     let mut region = PaintRegion::default();
-    for rect in rects {
-        let point = |x, y| {
-            let mapped = transform.apply(crate::win32_gdi::Point { x, y });
-            super::scan::Point { x: mapped.x, y: mapped.y }
-        };
-        let corners = [point(rect.left, rect.top), point(rect.right, rect.top),
-            point(rect.right, rect.bottom), point(rect.left, rect.bottom)];
-        let polygon = super::scan::poly_polygon_region(&corners, &[4], super::scan::WINDING)?;
-        region.union(&polygon).map_err(|_| GdiError::HandleLimit)?;
+    let mut batch = [0; 32 * RECT_BYTES];
+    let end = RGNDATAHEADER_BYTES + count * RECT_BYTES;
+    let mut offset = RGNDATAHEADER_BYTES;
+    while offset < end {
+        let len = batch.len().min(end - offset);
+        read(offset, &mut batch[..len])?;
+        for input in batch[..len].chunks_exact(RECT_BYTES) {
+            let value = |at: usize| i32::from_le_bytes(input[at..at + 4].try_into().unwrap());
+            let rect = WindowRect { left: value(0), top: value(4), right: value(8), bottom: value(12) };
+            if rect.left >= rect.right || rect.top >= rect.bottom { continue; }
+            let part = rectangle_region(rect, transform)?;
+            if region.is_empty() { region = part; }
+            else { region.union(&part).map_err(|_| GdiError::HandleLimit)?; }
+        }
+        offset += len;
     }
     Ok(region)
+}
+
+fn rectangle_region(rect: WindowRect, transform: Option<crate::win32_gdi::Xform>) -> Result<PaintRegion, GdiError> {
+    let Some(transform) = transform else {
+        return PaintRegion::from_rect(rect).map_err(|_| GdiError::HandleLimit);
+    };
+    let point = |x, y| {
+        let mapped = transform.apply(crate::win32_gdi::Point { x, y });
+        super::scan::Point { x: mapped.x, y: mapped.y }
+    };
+    let a = point(rect.left, rect.top);
+    let b = point(rect.right, rect.bottom);
+    // Axis-aligned scaling, reflection and quarter turns need no scanlines.
+    if (transform.m12 == 0.0 && transform.m21 == 0.0) || (transform.m11 == 0.0 && transform.m22 == 0.0) {
+        return PaintRegion::from_rect(WindowRect { left: a.x.min(b.x), top: a.y.min(b.y),
+            right: a.x.max(b.x), bottom: a.y.max(b.y) }).map_err(|_| GdiError::HandleLimit);
+    }
+    let corners = [a, point(rect.right, rect.top), b, point(rect.left, rect.bottom)];
+    super::scan::poly_polygon_region(&corners, &[4], super::scan::WINDING)
 }
 
 #[cfg(test)]

@@ -12,12 +12,17 @@
 //! the colour table or masks a DIB read-back converts with and hands back;
 //! `pal_pattern.rs` owns pattern brushes whose colours are palette indices;
 //! `dib_pattern.rs` owns pattern brushes copied from a caller's packed DIB;
+//! `pattern_info.rs` serializes owned brush patterns for metafile recording;
 //! `pixel_color.rs` owns colour to destination pixel and the monochrome rules;
 //! `scanlines.rs` maps partial device transfers and readback bands;
 //! `stretch_dib.rs` owns the extents of a device-independent stretch;
 //! `rle.rs` owns expanding a run-length-compressed image.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
+#[path = "bitmap/pattern_info.rs"]
+mod pattern_info;
+use pattern_info::PatternFormat;
+pub use pattern_info::BrushInfo;
 #[path = "bitmap/memory_dc.rs"]
 mod memory_dc;
 pub use memory_dc::{CallerPixels, MemoryDcLayout};
@@ -95,7 +100,7 @@ pub struct Bitmap { pub width: i32, pub height: i32, pub planes: u32, pub bpp: u
 
 /// Immutable copy of one bitmap's bits, taken when a pattern brush is created.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BitmapPattern { pub width: i32, pub height: i32, pub bpp: u32, rows: Rows, bits: Vec<u8>, table: Vec<Rgb>,
+pub struct BitmapPattern { format: PatternFormat, pub width: i32, pub height: i32, pub bpp: u32, rows: Rows, bits: Vec<u8>, table: Vec<Rgb>,
     /// Channel masks a direct-colour pattern decodes with.
     masks: [u32; 3],
     /// Palette indices standing for the colour table of a `DIB_PAL_COLORS`
@@ -279,7 +284,7 @@ impl GdiManager {
             table.try_reserve_exact(bitmap.table.len()).map_err(|_| GdiError::HandleLimit)?;
             table.extend_from_slice(&bitmap.table);
         }
-        Ok(BitmapPattern { width: bitmap.width, height: bitmap.height, bpp: bitmap.bpp, rows: bitmap.rows, bits, table,
+        Ok(BitmapPattern { format: PatternFormat::bitmap(bitmap.dib.as_ref()), width: bitmap.width, height: bitmap.height, bpp: bitmap.bpp, rows: bitmap.rows, bits, table,
             masks: bitmap.masks(), pal: Vec::new() })
     }
 

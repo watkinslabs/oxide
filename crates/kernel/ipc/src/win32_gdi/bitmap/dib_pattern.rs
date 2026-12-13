@@ -35,7 +35,7 @@ impl BitmapPattern {
             for index in 0..entries { colors.push(source.get(index).copied().unwrap_or_default()); }
         }
         let masks = if header.compression == BI_BITFIELDS { masks } else { default_masks(bpp) };
-        Some(Self { width: header.width, height: rows.height, bpp, rows, bits: stored, table: colors, masks, pal: Vec::new() })
+        Some(Self { format: super::PatternFormat::dib(header, usage), width: header.width, height: rows.height, bpp, rows, bits: stored, table: colors, masks, pal: Vec::new() })
     }
 }
 

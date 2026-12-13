@@ -5,14 +5,6 @@ const MAX_RECTS: usize = 4096;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PaintRegion { rects: Vec<WindowRect> }
 impl PaintRegion {
-    /// Save disjoint coverage without rebuilding the union. # C: O(N_rects)
-    pub(crate) fn try_snapshot(&self) -> Result<Self, WindowError> {
-        let mut rects = Vec::new();
-        rects.try_reserve_exact(self.rects.len()).map_err(|_| WindowError::NoMemory)?;
-        rects.extend_from_slice(&self.rects);
-        Ok(Self { rects })
-    }
-
     /// # C: O(1)
     pub fn from_rect(rect: WindowRect) -> Result<Self, WindowError> {
         let mut out = Self::default(); push(&mut out.rects, rect)?; Ok(out)
