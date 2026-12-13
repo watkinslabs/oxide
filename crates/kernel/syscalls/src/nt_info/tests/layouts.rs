@@ -57,12 +57,12 @@ fn module_information_uses_the_x64_fixed_record_and_path_offset() {
         size: 0x2400,
         name: b"\\SystemRoot\\system32\\ntoskrnl.exe".to_vec(),
     }]);
-    assert_eq!(out.len(), 4 + s::MODULE_RECORD_BYTES);
+    assert_eq!(out.len(), 8 + s::MODULE_RECORD_BYTES);
     assert_eq!(u32_at(&out, 0), 1);
-    assert_eq!(u64_at(&out, 20), 0x1_0000);
-    assert_eq!(u32_at(&out, 28), 0x2400);
-    assert_eq!(u16::from_le_bytes(out[42..44].try_into().unwrap()), 21);
-    assert_eq!(&out[44 + 21..44 + 21 + 12], b"ntoskrnl.exe");
+    assert_eq!(u64_at(&out, 24), 0x1_0000);
+    assert_eq!(u32_at(&out, 32), 0x2400);
+    assert_eq!(u16::from_le_bytes(out[46..48].try_into().unwrap()), 21);
+    assert_eq!(&out[48 + 21..48 + 21 + 12], b"ntoskrnl.exe");
 }
 
 #[test]
