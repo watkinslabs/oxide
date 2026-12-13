@@ -16,6 +16,20 @@ cases.
 
 Raw logs: ../lane-scratch/B4158/ki1874-empty-datafile/{baseline,oxide}/logs/probe/loader_admission.log.
 
+## B4158 PE resource-directory extent, 2026-12-12
+
+The shared PE directory reader previously rejected a resource directory whose
+declared extent exactly filled its mapped section. The reference resource
+writer emits that valid layout. `pe` now admits the full-span case; the
+positive-control test fails with the old strict boundary, and the complete
+hosted PE suite passes 138/138. Both kernel target checks pass. This repairs
+resource discovery input without claiming the full `kernel32:resource` unit,
+which still needs a matched guest run.
+
+Evidence: `cargo test -p pe --lib` (138 passed),
+`cargo run -q -p xtask -- kernel --arch x86_64 --check`, and the same command
+for `aarch64`.
+
 # Wine conformance matrix
 
 ## B4158 NT module information, 2026-12-12
