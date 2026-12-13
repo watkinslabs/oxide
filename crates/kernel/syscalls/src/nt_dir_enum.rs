@@ -49,6 +49,7 @@ fn entry_info(base: &vfs::VfsPath, name: &DirName, dir_dev: vfs::Devt) -> Option
 /// through a symbolic link when `is_link`: a link to a directory, or a
 /// mount point; 0 otherwise. # C: O(lookup)
 pub(crate) fn reparse_tag(is_link: bool, entry: &vfs::VfsPath, stat: &vfs::Kstat) -> u32 {
+    if entry.inode().reparse_tag() != 0 { return entry.inode().reparse_tag(); }
     let directory = entry.inode().file_type() == vfs::FileType::Directory;
     listing::reparse_tag_of(is_link, directory, || is_mount_point(entry, stat))
 }

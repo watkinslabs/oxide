@@ -18,8 +18,8 @@ pub(crate) const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub(crate) const STATUS_END_OF_FILE: u64 = 0xc000_0011;
 pub(crate) const STATUS_PENDING: u64 = 0x0000_0103;
 pub(crate) const STATUS_INVALID_USER_BUFFER: u64 = 0xc000_00e8;
-const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0020;
-const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0040;
+const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0010;
+const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
 /// Offset value naming the file pointer.
 pub(crate) const FILE_USE_FILE_POINTER_POSITION: i64 = -2;
 /// Write offset value naming the end of file.

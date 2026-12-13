@@ -98,6 +98,10 @@ impl Inode {
     pub fn set_windows_attributes(&self, value: super::windows_attributes::WindowsFileAttributes) {
         self.i_windows_attributes.store(value.raw(), Ordering::Release);
     }
+    /// Read the NT reparse tag attached to this inode, or zero when absent. # C: O(1)
+    pub fn reparse_tag(&self) -> u32 { self.i_reparse_tag.load(Ordering::Acquire) }
+    /// Replace the NT reparse tag attached to this inode. # C: O(1)
+    pub fn set_reparse_tag(&self, tag: u32) { self.i_reparse_tag.store(tag, Ordering::Release); }
 
     /// `inode->i_ino`. # C: O(1)
     pub fn ino(&self) -> crate::types::Ino { self.i_ino }
