@@ -14,6 +14,7 @@ pub struct DcLeaseContext {
     pub backing_height: i32,
     pub origin: (i32, i32),
     pub screen_origin: (i32, i32),
+    pub rtl: bool,
     pub logical_width: i32,
     pub logical_height: i32,
     pub flags: u32,
@@ -35,7 +36,7 @@ impl DcLeaseContext {
         let width = extent(rect, true)?;
         let height = extent(rect, false)?;
         Ok(Self { hwnd, backing_hwnd: hwnd, backing_width: width, backing_height: height,
-            origin: (0, 0), screen_origin: (rect.left, rect.top), logical_width: width, logical_height: height,
+            origin: (0, 0), screen_origin: (rect.left, rect.top), rtl: false, logical_width: width, logical_height: height,
             flags, owner: LeaseOwner::Cached, visible: PaintRegion::from_rect(rect)? })
     }
 
@@ -93,7 +94,8 @@ impl WindowManager {
             else if class_style & 0x40 != 0 { LeaseOwner::Class(record.class_atom.unwrap_or(0)) }
             else { LeaseOwner::Window(hwnd.raw()) };
         Ok(DcLeaseContext { hwnd: hwnd.raw(), backing_hwnd: backing.raw(), backing_width, backing_height,
-            origin, screen_origin, logical_width, logical_height, flags, owner, visible })
+            origin, screen_origin, rtl: record.ex_style & super::styles::WS_EX_LAYOUTRTL != 0,
+            logical_width, logical_height, flags, owner, visible })
     }
 
     /// Whole-window (DCX_WINDOW) visible region in screen coordinates, with the

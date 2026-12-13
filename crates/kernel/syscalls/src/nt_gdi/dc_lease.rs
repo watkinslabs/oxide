@@ -1,6 +1,7 @@
 //! GetDCEx publication follows canonical GUI visibility and GDI lease ownership.
 use super::*;
-use ipc::win32_gdi::DcLeaseRequest;
+use ipc::win32_gdi::{DcLeaseRequest, LeaseOwner};
+use syscall::nt_gdi_client::dc::DISABLED;
 #[path = "dc_lease/projection.rs"]
 mod projection;
 
@@ -33,6 +34,7 @@ pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
     let Some(current) = sched::live::current().filter(|current| current.is_nt_personality()) else { return 0; };
     let Ok(pid) = client::current_process_id() else { return 0; };
     let group = Arc::downgrade(&current.thread_group);
+    let cached = context.owner == LeaseOwner::Cached;
     let prepared = {
         let mut entries = GDI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)) else { return 0; };
@@ -47,22 +49,27 @@ pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
         (dc, state, entry.client, removed, reused)
     };
     let (dc, state, binding, removed, reused) = prepared;
-    if let Some(binding) = binding {
-        let published = removed.into_iter().all(|id| binding.delete_handle(&gate, id).is_ok())
-            && projection::acquire(&binding, &gate, dc, pid, state, reused).is_ok();
-        if !published {
-            let removed = {
-                let mut entries = GDI.lock();
-                if let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)) {
-                    let before = entry.state.live_handles();
-                    let _ = entry.state.revoke_dc_lease(dc);
-                    before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect::<Vec<_>>()
-                } else { Vec::new() }
-            };
+    let published = binding.is_none_or(|binding| {
+        removed.into_iter().all(|id| binding.delete_handle(&gate, id).is_ok())
+            && projection::acquire(&binding, &gate, dc, pid, state, reused).is_ok()
+            && (!cached || !reused || binding.write_attr_field(dc,DISABLED,&0u32.to_le_bytes()).is_ok())
+    });
+    // WS_EX_LAYOUTRTL reapplies on each acquisition, including DC reuse.
+    // An LTR window inherits the class DC's existing application layout.
+    if !published || (context.rtl && dc_state::with_dc_page_locked(&gate,dc,|g| g.set_layout(dc,1)).is_err()) {
+        let removed = {
+            let mut entries = GDI.lock();
+            if let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)) {
+                let before = entry.state.live_handles();
+                let _ = entry.state.revoke_dc_lease(dc);
+                before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect::<Vec<_>>()
+            } else { Vec::new() }
+        };
+        if let Some(binding) = binding {
             for handle in removed { let _ = binding.delete_handle(&gate, handle); }
             let _ = binding.delete_handle(&gate, dc);
-            return 0;
         }
+        return 0;
     }
     u64::from(dc)
 }
@@ -74,7 +81,7 @@ fn release_current(dc:u32,paint:bool)->bool{
     let Ok(gate) = lifecycle::ClientGate::acquire_current() else { return false; };
     let Some(current) = sched::live::current().filter(|current| current.is_nt_personality()) else { return false; };
     let group = Arc::downgrade(&current.thread_group);
-    let (binding, state, removed, reset) = {
+    let (binding, state, removed, reset, disabled) = {
         let mut entries = GDI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)) else { return false; };
         let before = entry.state.live_handles();
@@ -82,11 +89,12 @@ fn release_current(dc:u32,paint:bool)->bool{
         let Ok(reset) = entry.state.dc_lease_resets_on_release(dc) else { return false; };
         let Ok(state) = entry.state.release_dc_lease_state(dc) else { return false; };
         let removed: Vec<_> = before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect();
-        (entry.client, state, removed, reset)
+        (entry.client, state, removed, reset, entry.state.lease_window(dc).is_none())
     };
     if let Some(binding) = binding {
         let Ok(pid) = client::current_process_id() else { return false; };
-        return removed.into_iter().all(|id| binding.delete_handle(&gate, id).is_ok()) && projection::release(&binding, &gate, dc, pid, state, reset).is_ok();
+        return removed.into_iter().all(|id| binding.delete_handle(&gate, id).is_ok()) && projection::release(&binding, &gate, dc, pid, state, reset).is_ok()
+            && (!disabled || binding.write_attr_field(dc,DISABLED,&1u32.to_le_bytes()).is_ok());
     }
     true
 }
@@ -95,9 +103,14 @@ fn release_current(dc:u32,paint:bool)->bool{
 /// had been disabled. # C: O(N_processes + N_dcs)
 pub(crate) fn enable_dc_for_current(dc: u32) -> bool {
     let Some(cur) = sched::live::current().filter(|task| task.is_nt_personality()) else { return false; };
-    let mut entries = GDI.lock();
-    let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return false; };
-    entry.state.enable_dc(dc)
+    let Ok(_gate) = lifecycle::ClientGate::acquire_current() else { return false; };
+    let binding = {
+        let mut entries = GDI.lock();
+        let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return false; };
+        if !entry.state.enable_dc(dc) { return false; }
+        entry.client
+    };
+    binding.is_none_or(|b| b.write_attr_field(dc,DISABLED,&0u32.to_le_bytes()).is_ok())
 }
 
 /// Window one device context's live lease draws into.

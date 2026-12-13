@@ -24,7 +24,14 @@ pub(crate) fn with_state<R>(operation: impl FnOnce(&mut GdiManager) -> Result<R,
 /// stays their one store (`31fk§8`); a context without one keeps them in the
 /// owner. # C: O(processes) plus the operation plus two record copies
 pub(crate) fn with_dc_page<R>(dc: u32, operation: impl FnOnce(&mut GdiManager) -> Result<R, GdiError>) -> Result<R, GdiError> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| GdiError::NoSuchObject)?;
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| GdiError::NoSuchObject)?;
+    with_dc_page_locked(&gate, dc, operation)
+}
+
+/// Import and publish the page while the caller already owns the lifetime gate.
+/// # C: O(processes + DCs)
+pub(super) fn with_dc_page_locked<R>(_gate:&lifecycle::ClientGate, dc:u32,
+    operation:impl FnOnce(&mut GdiManager)->Result<R,GdiError>) -> Result<R,GdiError> {
     let current = sched::live::current().ok_or(GdiError::NoSuchObject)?;
     let group = Arc::downgrade(&current.thread_group);
     let binding = GDI.lock().iter().find(|entry| entry.group.ptr_eq(&group)).ok_or(GdiError::NoSuchObject)?.client;
