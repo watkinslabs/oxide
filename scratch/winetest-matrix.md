@@ -1,3 +1,15 @@
+## B4176 NT module-list alignment — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 18/6 | 0/2 | 2581 / 3695 |
+
+`SystemModuleInformation` now reserves the eight-byte-aligned header before
+the fixed module array. The module index and image-size failures at
+`info.c:844` and `846` are gone; remaining failures are TEB, instrumentation
+callback, and process-parameter/child-flag contracts. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4176-nt-module-record-alignment/run`.
+
 ## B4175 NT debug-object null-output contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

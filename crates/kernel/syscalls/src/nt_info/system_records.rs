@@ -22,6 +22,7 @@ pub const LOGICAL_PROCESSOR_BYTES: u32 = 32;
 pub const CPU_SET_BYTES: u32 = 32;
 pub const MODULE_RECORD_BYTES: usize = 296;
 pub const MODULE_EX_RECORD_BYTES: usize = 320;
+const MODULE_LIST_HEADER_BYTES: usize = 8;
 /// Logical-processor relationship values.
 pub const RELATION_CORE: u32 = 0;
 pub const RELATION_NUMA_NODE: u32 = 1;
@@ -311,10 +312,10 @@ pub fn processor_features(bits: u64) -> [u8; 32] {
 /// path field. The caller supplies the canonical image owners.
 /// # C: O(N images)
 pub fn module_list(images: &[ModuleImage]) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; 4 + images.len() * MODULE_RECORD_BYTES];
+    let mut out = alloc::vec![0u8; MODULE_LIST_HEADER_BYTES + images.len() * MODULE_RECORD_BYTES];
     put(&mut out, 0, &(images.len() as u32).to_le_bytes());
     for (index, image) in images.iter().enumerate() {
-        let at = 4 + index * MODULE_RECORD_BYTES;
+        let at = MODULE_LIST_HEADER_BYTES + index * MODULE_RECORD_BYTES;
         module_base(&mut out, at, image, index);
     }
     out
