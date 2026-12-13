@@ -25,7 +25,7 @@ fn string(b: &[u8], base: u64, field: usize) -> (u16, u16, Vec<u8>) {
 fn build(startup: Option<NtStartupInfo<'_>>) -> (u64, Vec<u8>) {
     let as_ = AddressSpace::new(0x80000).unwrap();
     let params = NtProcessParameters { current_directory: "C:\\", current_directory_handle: 0, console_handle: 0,
-        standard_handles: [0; 3], startup };
+        standard_handles: [0; 3], startup, image_key_missing: true };
     let env = build_with_modules_and_params(&EnvironmentInput { debug: None, image_base: 0x140000000, image_size: 0x1000,
         image_path: "C:\\a.exe", command_line: "a.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None },
         &[NtModuleInput { base: 0x140000000, entry: 0, size: 0x1000, full_name: "C:\\a.exe", base_name: "a.exe" }], &params, &as_).unwrap();
@@ -81,7 +81,7 @@ fn an_oversized_creator_string_is_refused_before_mapping() {
     let long = alloc::vec![0x41u16; MAX_PARAM_STRING_BYTES / 2 + 1];
     let as_ = AddressSpace::new(0x80000).unwrap();
     let params = NtProcessParameters { current_directory: "C:\\", current_directory_handle: 0, console_handle: 0,
-        standard_handles: [0; 3], startup: Some(NtStartupInfo { title: &long, ..NtStartupInfo::default() }) };
+        standard_handles: [0; 3], startup: Some(NtStartupInfo { title: &long, ..NtStartupInfo::default() }), image_key_missing: true };
     let r = build_with_modules_and_params(&EnvironmentInput { debug: None, image_base: 0x140000000, image_size: 0x1000,
         image_path: "C:\\a.exe", command_line: "a.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None },
         &[NtModuleInput { base: 0x140000000, entry: 0, size: 0x1000, full_name: "C:\\a.exe", base_name: "a.exe" }], &params, &as_);

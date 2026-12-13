@@ -6,7 +6,7 @@ use super::*;
 fn arena(loader: LoaderOwner) -> (u64, alloc::sync::Arc<[u8]>) {
     let as_ = AddressSpace::new(0x40_000).unwrap();
     let params = NtProcessParameters { current_directory: "C:\\", current_directory_handle: 0, console_handle: 0,
-        standard_handles: [0; 3], startup: None };
+        standard_handles: [0; 3], startup: None, image_key_missing: true };
     let input = EnvironmentInput { debug: None, image_base: 0x1_4000_0000, image_size: 0x1000,
         image_path: "C:\\a.exe", command_line: "a.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None };
     let module = NtModuleInput { base: 0x1_4000_0000, entry: 0, size: 0x1000, full_name: "C:\\a.exe", base_name: "a.exe" };

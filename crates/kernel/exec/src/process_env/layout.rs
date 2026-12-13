@@ -55,6 +55,7 @@ pub(super) const PARAM_WINDOW_TITLE_OFF: usize = 0xb0;
 pub(super) const PARAM_CURRENT_DIRECTORY_HANDLE_OFF: usize = 0x48;
 pub(super) const PARAM_SIZE: u32 = (PROCESS_STR_OFF - PARAM_OFF) as u32;
 pub(super) const PARAM_FLAGS_NORMALIZED: u32 = 1;
+pub(super) const PARAM_FLAGS_IMAGE_KEY_MISSING: u32 = 0x0000_4000;
 pub(super) const PARAM_SHOW_WINDOW_OFF: usize = 0xa8;
 pub(super) const PARAM_DEBUG_FLAGS_OFF: usize = 0x0c;
 pub(super) const PARAM_CONSOLE_FLAGS_OFF: usize = 0x18;

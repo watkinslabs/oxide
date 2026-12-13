@@ -64,3 +64,20 @@ pub(crate) fn configured(unix_path: &[u8]) -> Option<LoadOrder> {
     keys.close();
     order
 }
+
+/// Whether Image File Execution Options has no key for a process image.
+/// The lookup uses the creator's canonical registry endpoint, matching the
+/// registry view available to the native process-creation transaction.
+/// # C: one registry exchange; # Sleeps: yes
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn image_key_missing(image_path: &str) -> bool {
+    let Some(transport) = current_transport() else { return true };
+    let name = crate::nt_load_order::base_name(image_path);
+    let path = alloc::format!("Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{name}");
+    let Ok(Reply::Handle { handle, .. }) = lookup::open_internal_on(
+        Arc::clone(&transport), syscall::registry_path::ROOT_MACHINE, NameStr::new(&path), KEY_QUERY_VALUE) else {
+        return true;
+    };
+    let _ = transport.transact(&frame_key(registry_wire::CLOSE, handle));
+    false
+}

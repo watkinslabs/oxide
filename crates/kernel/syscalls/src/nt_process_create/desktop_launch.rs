@@ -25,7 +25,7 @@ pub(crate) fn start_for_current() -> Option<Arc<sched::thread_group::ThreadGroup
     let units: Vec<u16> = policy::IMAGE_NAME.encode_utf16().collect();
     let (image, image_path) = crate::nt_process_create_attrs::image_paths(&units)?;
     let request = crate::nt_process_build::child::OwnedRequest { parent: None, image, image_path, command: String::from(policy::COMMAND_LINE), environment,
-        current_directory: String::from(policy::SYSTEM_DIRECTORY), current_directory_handle: 0,
+        current_directory: String::from(policy::SYSTEM_DIRECTORY), current_directory_handle: 0, image_key_missing: true,
         handles: super::handles::plan(cur.thread_group.nt_handles(), false, None, 0, [0, 0, std_error]), startup: None,
         token: sched::nt_object::process_token(&cur) };
     let (child, continuation) = crate::nt_process_build::child::build_child(&cur, request).ok()?;
