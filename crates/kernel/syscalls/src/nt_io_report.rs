@@ -30,6 +30,9 @@ pub(crate) struct Delivery {
     /// object skips its signal at that moment.
     /// Weak: a held operation never keeps its object alive.
     fd_sync: Option<(Weak<sched::nt_object::NtObject>, Arc<sched::nt_object::NtEvent>)>,
+    /// The file object may be bound to a completion port after an operation
+    /// is queued; resolve that late binding when the operation retires.
+    completion_object: Weak<sched::nt_object::NtObject>,
     port: Option<(Arc<sched::nt_object::NtCompletionPort>, u64)>,
     /// The object skips the port for an operation that never returned pending.
     skip_immediate: bool,
@@ -53,7 +56,7 @@ impl Delivery {
         let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
         let skip_immediate = object.completion_modes() & sched::nt_object::FILE_SKIP_COMPLETION_PORT_ON_SUCCESS != 0;
         let fd_sync = object.sync().map(|sync| (Arc::downgrade(object), sync));
-        Some(Self { mm, event, fd_sync, port, skip_immediate, thread, report })
+        Some(Self { mm, event, fd_sync, completion_object: Arc::downgrade(object), port, skip_immediate, thread, report })
     }
 
     /// Capture a report whose event the service resolved itself (a private
@@ -63,7 +66,7 @@ impl Delivery {
         // SAFETY: the issuing task is current; its mm slot is stable while it runs this service.
         let mm = unsafe { cur.mm_ref() }?.clone();
         let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
-        Some(Self { mm, event: Some(event), fd_sync: None, port: None, skip_immediate: false, thread, report })
+        Some(Self { mm, event: Some(event), fd_sync: None, completion_object: Weak::new(), port: None, skip_immediate: false, thread, report })
     }
 
     /// The caller's event is reset when the operation is created, and the
@@ -110,6 +113,7 @@ impl Delivery {
     /// sees its operation retired before it can see the operation's own APC,
     /// so the APC never ends that wait as `STATUS_USER_APC`. # C: O(data)
     pub(crate) fn deliver_with(self, status: u32, information: u64, data: &[u8], retire: impl FnOnce()) {
+        let port = (!self.skip_immediate).then(|| self.port.clone().or_else(|| self.completion_object.upgrade().and_then(|object| object.file_completion()))).flatten();
         let report = self.report;
         if !data.is_empty() && report.buffer != 0 { write_user(&self.mm, report.buffer, data); }
         let mut block = [0u8; 16];
@@ -121,8 +125,8 @@ impl Delivery {
             let apc = sched::nt_apc::Apc { routine: report.apc, argument1: report.apc_context, argument2: report.io_status, argument3: 0, flags: 0 };
             let _ = self.thread.queue(apc);
         } else if report.apc_context != 0 {
-            if let Some((port, key)) = &self.port {
-                port.post(sched::nt_object::NtCompletionPacket { key: *key, overlapped: report.apc_context, status, information });
+            if let Some((port, key)) = port {
+                port.post(sched::nt_object::NtCompletionPacket { key, overlapped: report.apc_context, status, information });
             }
         }
         match (&self.event, self.object_sync()) {
