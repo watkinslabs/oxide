@@ -61,8 +61,15 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
         }
         Operation::AlphaBlend { dst, dst_rect, src, src_rect, blend } => {
             let Some(p) = pair(dst, coords(dst_rect), src, coords(src_rect), 0) else { return 0; };
+            if src_rect.width < 0 || src_rect.height < 0 || dst_rect.width < 0 || dst_rect.height < 0 {
+                return invalid_parameter();
+            }
             let blend = BlendFunction::from_dword(blend);
-            u64::from(crate::nt_gdi::with_gdi(|state| state.alpha_blend(p.dst, p.dst_rect, p.src, p.src_rect, blend)).is_ok())
+            let result = crate::nt_gdi::with_gdi(|state| match state.alpha_blend_device(p.dst, p.dst_rect, p.src, p.src_rect, blend) {
+                Err(ipc::win32_gdi::GdiError::InvalidDimensions) => Ok(false),
+                result => result.map(|_| true),
+            });
+            match result { Ok(true) => 1, Ok(false) => invalid_parameter(), Err(_) => 0 }
         }
         Operation::GradientFill { dc, vertices, vertex_count, indexes, shape_count, mode } =>
             gradient(dc, vertices, vertex_count, indexes, shape_count, mode),
@@ -124,9 +131,16 @@ fn read_points(address: u64) -> Option<[(i32, i32); PLG_POINTS]> {
     Some([(word(0), word(4)), (word(8), word(12)), (word(16), word(20))])
 }
 
+fn invalid_parameter() -> u64 {
+    const ERROR_INVALID_PARAMETER: u64 = 87;
+    crate::nt_rtl::set_last_win32_error(ERROR_INVALID_PARAMETER);
+    0
+}
+
 fn gradient(dc: u64, vertices: u64, vertex_count: u32, indexes: u64, shape_count: u32, mode: GradientMode) -> u64 {
     let Ok(dc) = u32::try_from(dc) else { return 0; };
-    if vertices == 0 || indexes == 0 || vertex_count == 0 || shape_count == 0 { return 0; }
+    if vertices == 0 || indexes == 0 || vertex_count == 0 || shape_count == 0
+        || mode > ipc::win32_gdi::GRADIENT_FILL_TRIANGLE { return invalid_parameter(); }
     if vertex_count > MAX_SHAPES || shape_count > MAX_SHAPES { return 0; }
     let Some(mut vertices) = read_vertices(vertices, vertex_count) else { return 0; };
     // Vertices are logical points of the context.

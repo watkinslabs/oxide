@@ -117,7 +117,7 @@ fn a_premultiplied_section_blends_per_pixel_and_only_an_argb_source_may_ask_to()
     let per_pixel = BlendFunction { op: AC_SRC_OVER, flags: 0, source_constant_alpha: 255, alpha_format: AC_SRC_ALPHA };
     gdi.alpha_blend(dst, whole, mem, whole, per_pixel).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0x8040_7f00, 0x0000_ff00, 0xff00_00ff]);
-    // A 24-bit source, or a 32-bit one created with bitfields, has no
+    // A 24-bit source has no
     // A8R8G8B8 image to blend per pixel; constant alpha still blends it.
     let rgb = gdi.create_dib_section(header(3, 1, 24, BI_RGB), DIB_RGB_COLORS, &[], [0; 3]).unwrap();
     gdi.select_bitmap(mem, rgb).unwrap();
@@ -126,6 +126,12 @@ fn a_premultiplied_section_blends_per_pixel_and_only_an_argb_source_may_ask_to()
     assert_eq!(gdi.alpha_blend(dst, whole, mem, whole, constant), Ok(()));
     let fields = gdi.create_dib_section(header(3, 1, 32, BI_BITFIELDS), DIB_RGB_COLORS, &[], [0xff_0000, 0xff00, 0xff]).unwrap();
     gdi.select_bitmap(mem, fields).unwrap();
+    gdi.bitmap_mut(fields).unwrap().put_pixel(1,0,0xff12_3456).unwrap();
+    let one = BltCoords { x: 1, width: 1, ..whole };
+    gdi.alpha_blend(dst, whole, mem, one, per_pixel).unwrap();
+    assert_eq!(gdi.pixels(dst).unwrap(), &[0xff12_3456;3]);
+    let swapped = gdi.create_dib_section(header(3, 1, 32, BI_BITFIELDS), DIB_RGB_COLORS, &[], [0xff,0xff00,0xff_0000]).unwrap();
+    gdi.select_bitmap(mem, swapped).unwrap();
     assert_eq!(gdi.alpha_blend(dst, whole, mem, whole, per_pixel), Err(GdiError::InvalidDimensions));
 }
 

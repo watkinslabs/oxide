@@ -143,7 +143,7 @@ impl Bitmap {
     pub fn stores_alpha(&self) -> bool { pixels::stores_alpha(self.bpp, self.masks()) }
     /// Whether this bitmap reads back as an A8R8G8B8 image: 32-bit 8-8-8 storage
     /// that is a device-dependent bitmap or a section created without
-    /// bitfields. Only such a source may blend with per-pixel alpha. # C: O(1)
+    /// bitfields. AlphaBlend checks the actual channel masks separately. # C: O(1)
     pub fn is_argb_image(&self) -> bool {
         self.stores_alpha() && self.dib.as_ref().map_or(true, |dib| dib.compression == BI_RGB)
     }
@@ -228,7 +228,8 @@ impl GdiManager {
         let stride = dib_stride(width, bpp).ok_or(GdiError::InvalidDimensions)?;
         let width_bytes = bitmap_stride(width, bpp).ok_or(GdiError::InvalidDimensions)?;
         let size = i64::from(stride).checked_mul(i64::from(height)).ok_or(GdiError::InvalidDimensions)?;
-        if size > MAX_BITMAP_BYTES { return Err(GdiError::InvalidDimensions); }
+        if size > i64::from(i32::MAX) { return Err(GdiError::InvalidDimensions); }
+        if size > MAX_BITMAP_BYTES { return Err(GdiError::HandleLimit); }
         let mut storage = Vec::new();
         storage.try_reserve(size as usize).map_err(|_| GdiError::HandleLimit)?;
         storage.resize(size as usize, 0);

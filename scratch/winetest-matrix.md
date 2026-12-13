@@ -1,5 +1,39 @@
 # Wine conformance matrix
 
+## B4153 Readback, alpha, stretches and gradients, 2026-12-12
+
+Repeated B4152 with all 13 Wine units and 10 PE probes unchanged. Stock
+Wine 11.16 passed 23/23 units across 3,935,655 parent checks. Oxide x64
+GNOME passed 19/23 across 3,933,006. Both finished without crashes or
+timeouts. See `../lane-scratch/B4153/{vm2,result2.md,verify.py,groups.py}`.
+The final boot reused the stock run from the first B4153 build.
+
+| gdi32:bitmap failures | B4152 | B4153 first boot | B4153 final |
+|---|---:|---:|---:|
+| GetDIBits and selected DDBs | 37 | 0 | 0 |
+| AlphaBlend | 21 | 2 | 0 |
+| StretchBlt and StretchDIBits | 9 | 0 | 0 |
+| GradientFill | 8 | 2 | 0 |
+| Creation and metadata | 3 | 0 | 0 |
+| D3DKMTCreateDCFromMemory | 108 | 108 | 108 |
+| Total | 186 | 112 | 108 |
+
+KI-2394 cleared. The final build distinguishes reversed viewports from
+negative caller sizes and reports visible degenerate triangles while
+drawing the other shapes. The only remaining bitmap failures are KI-2397.
+Oxide reached 1,546,390 bitmap checks versus 1,549,034 on stock. Confirm
+coverage again once the missing DC creation path succeeds. The other
+22 units kept their previous check, skip and failure counts. No new
+failing locations appeared. The remaining units with differences are dc
+(14), gdiobj (18) and clipping (2 unexpected successes).
+
+Hosted checks passed 2,017 IPC, 1,879 NT, 102 pen and call surface, and
+27 editor paint and GDI output tests. The first B4153 build's hosted
+`alpha_cost.rs` compared a full source snapshot allocation of 8,294,400
+bytes with 1,152 total allocated by AlphaBlend for a 16 by 16 rectangle
+from a 1920 by 1080 DC. All 256 pixels matched. This measures allocation
+for an opaque copy, with no frame-rate claim.
+
 ## B4152 Bitmap headers, compressed writes and partial rows, 2026-12-12
 
 Combined both B4151 runs with the new 37-check `dib_transfer` probe.

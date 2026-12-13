@@ -174,10 +174,13 @@ impl Shape {
         }
     }
 
-    pub(super) fn draw(&self, clip: Rect, format: Format, mut write: impl FnMut(i32, i32, u32)) {
+    /// Empty bounds are a no-op. A visible triangle with no interpolation
+    /// plane fails the batch without suppressing its other shapes. # C: O(clipped pixels + rows)
+    pub(super) fn draw(&self, clip: Rect, format: Format, mut write: impl FnMut(i32, i32, u32)) -> bool {
         let bounds = self.bounds();
-        if bounds.left >= clip.right || bounds.right <= clip.left { return; }
-        let Some(plane) = Plane::new(self) else { return; };
+        if bounds.left.max(clip.left) >= bounds.right.min(clip.right)
+            || bounds.top.max(clip.top) >= bounds.bottom.min(clip.bottom) { return true; }
+        let Some(plane) = Plane::new(self) else { return false; };
         let step = Components::split(plane.dx, plane.denominator);
         for y in bounds.top.max(clip.top)..bounds.bottom.min(clip.bottom) {
             let (left, right) = self.span(y);
@@ -189,6 +192,7 @@ impl Shape {
                 color.advance(&step, plane.denominator as u64);
             }
         }
+        true
     }
 
     #[cfg(test)]
