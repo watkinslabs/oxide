@@ -1,3 +1,15 @@
+## B4183 NT atom information bounded-copy contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:atom | 0/3 | 0/3 | 164064 / 164064 |
+
+`NtQueryInformationAtom(AtomBasicInformation)` now reports the copied name
+length, writes the terminator when the exact buffer has the aligned trailing
+WCHAR slot, and supports the reference's bounded four-WCHAR query. The row's
+seven failures are gone. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4183-nt-atom-string-compat/run4`.
+
 ## B4182 NT current full-module audit and environment capacity — 2026-12-13
 
 The fresh post-B4180 `ntdll` lane covered all 27 units. The environment
