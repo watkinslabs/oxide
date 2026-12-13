@@ -1,5 +1,56 @@
 # Wine conformance matrix
 
+## B4151 Monochrome transfers and brush conversion, 2026-12-12
+
+Repeat B4150 with `gdi32:brush` and probes `mono_copy,brush_convert`.
+Oxide x64 GNOME and stock Wine 11.16 each ran 2,384,757 parent checks
+across ten unchanged Wine units and nine probes. Oxide passed 18/19 units
+and stock passed 19/19. Neither crashed or timed out. See
+`../lane-scratch/B4151/{vm2,result2.md}`.
+
+| DIB failures by operation | B4150 | B4151 vm | B4151 vm2 |
+|---|---:|---:|---:|
+| BitBlt to a monochrome DDB | 12 | 0 | 0 |
+| BitBlt from a monochrome DDB | 3 | 0 | 0 |
+| StretchDIBits to a monochrome DDB | 2 | 0 | 0 |
+| DIB pattern brushes | 5 | 5 | 0 |
+| 1-bit Colors | 1 | 1 | 0 |
+| Total failures in 2,369,703 checks | 23 | 6 | 0 |
+
+KI-2167 cleared with no new failures in the compared units. The DIB
+summary still has 44 Wine TODOs. All 699 brush checks passed. Clipping
+still reports two unexpected successes for rejecting short buffers at
+lines 229 and 271. Check last error separately under KI-2383.
+
+The 27 monochrome and 37 brush checks read back raw storage on both
+systems. Key on the source background for BitBlt and default white for
+StretchDIBits. Preserve DIB indices and matching RGB555 words. Map direct
+patterns through the same RGB555 palette cells as direct bitmap copies.
+A one-bit section compares the original foreground and background tags
+after checking for an exact table color.
+
+Hosted allocation check in `../lane-scratch/B4151/copy_cost.rs` compared
+the full source raster plus blt_raster with BitBlt for 16×16 pixels from
+a 512×512 32-bit bitmap into a monochrome bitmap. The same output needed
+1,152 allocated bytes per call versus 1,048,704 across two 20-call runs.
+This measures allocations in the hosted copy path only.
+
+A separate boot of the same build ran three more units. See
+`../lane-scratch/B4151/{vm3,result3.md}`. Stock passed all three.
+All three finished on Oxide. The different parent counts need follow-up.
+
+| GDI32 unit | Oxide checks | Failures | Stock checks | Issues |
+|---|---:|---:|---:|---|
+| bitmap | 1,545,381 | 2,910 | 1,549,034 | KI-2392 through KI-2394 |
+| dc | 1,652 | 14 | 1,657 | KI-2395 |
+| gdiobj | 170 | 18 | 170 | KI-2396 |
+
+At bitmap.c line 964, 260 zero-line GetDIBits calls with zero depth and
+JPEG or PNG compression succeeded. Lines 1042 and 1047 each account for
+260 rejected RLE4 and RLE8 writes with an image size supplied. Start
+with header validation, then separately test decoding and coverage.
+The dc unit skipped four printer checks on each system.
+
 ## B4150 Geometric pen brushes, 2026-12-12
 
 Repeat B4149 with `pen_brush` added to the probes. One x64 GNOME VM and
