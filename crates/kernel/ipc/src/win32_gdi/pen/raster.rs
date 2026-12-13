@@ -175,7 +175,7 @@ impl GdiManager {
             Some(super::StockDescription::Pen(stock)) if stock.dc_color => state.pen_color,
             _ => pen.log.color,
         };
-        let color = self.dc_colorref(dc, colorref);
+        let color = self.foreground_colorref(dc, colorref, state.background);
         let rgb = self.dc_rgb(dc, colorref);
         let bg = self.dc_rgb(dc, state.background);
         let background = self.dc_background(dc, rgb, bg);
@@ -196,7 +196,7 @@ impl GdiManager {
         let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         let handle=dc_state.brush.unwrap_or(self.stock_object(0).ok_or(GdiError::NoSuchObject)?.handle);
         Ok(match self.brush_style(handle,state.brush_color)? {
-            BrushStyle::Solid(_)=>BrushStyle::Solid(self.foreground_pixel(dc,self.solid_color(dc,handle,state.brush_color)?,self.dc_rgb(dc,state.background))),other=>other})
+            BrushStyle::Solid(_)=>BrushStyle::Solid(self.foreground_pixel(dc,self.solid_color(dc,handle,state.brush_color,state.background)?,self.dc_rgb(dc,state.background))),other=>other})
     }
 }
 /// Paint one wide stroke's coverage once with the pen colour. # C: O(N_points * region rectangles + area)

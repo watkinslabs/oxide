@@ -11,7 +11,8 @@
 //! bit and keeps its colour through a masked add. A window surface compares
 //! its stored word the same way.
 use alloc::vec::Vec;
-use super::super::{Bitmap, GdiManager, SharedDcColors};
+use super::super::{Bitmap, GdiManager, SharedDcColors, GdiError, DcColor};
+use super::{BltCoords, signed_span};
 use super::super::bitmap::{pixels, mono_key};
 
 const MONO_BPP: u32 = 1;
@@ -20,7 +21,59 @@ const MONO_CLEAR: u32 = 0x0000_0000;
 const MONO_SET: u32 = 0x00ff_ffff;
 const RGB_MASK: u32 = 0x00ff_ffff;
 
+/// A source snapshot rebased to the portion the sampler can actually visit.
+/// Keep the signed extents intact so clipping never changes the stretch phase.
+pub(in crate::win32_gdi) struct CopyWindow {
+    pub rect: BltCoords, pub width: i32, pub height: i32, pub words: Vec<u32>,
+}
+
+impl CopyWindow {
+    /// # C: O(source rectangle intersected with the image)
+    pub(in crate::win32_gdi) fn capture(src: BltCoords, width: i32, height: i32,
+        pixel: impl Fn(i32, i32) -> u32) -> Result<Self, GdiError> {
+        if width <= 0 || height <= 0 { return Err(GdiError::InvalidDimensions); }
+        let (left, right) = signed_span(src.x, src.width, 0, width);
+        let (top, bottom) = signed_span(src.y, src.height, 0, height);
+        let (width, height) = (right - left, bottom - top);
+        let count = (width as usize).checked_mul(height as usize).ok_or(GdiError::InvalidDimensions)?;
+        let mut words = Vec::new();
+        words.try_reserve_exact(count).map_err(|_| GdiError::HandleLimit)?;
+        for y in top..bottom { for x in left..right { words.push(pixel(x, y)); } }
+        Ok(Self { rect: BltCoords { x: src.x - left, y: src.y - top, ..src }, width, height, words })
+    }
+}
+
 impl GdiManager {
+    /// A DIBINDEX in a monochrome transfer is bounded by the actual table,
+    /// including when different entries name the same RGB color. # C: O(table + palettes)
+    fn mono_word(&self, dc: u32, bitmap: &Bitmap, color: u32) -> u32 {
+        match self.dc_colorref(dc, color) {
+            DcColor::Pixel(index) if (index as usize) < bitmap.color_table().len() => index,
+            DcColor::Pixel(_) => 0,
+            DcColor::Rgb(rgb) => mono_key(bitmap, rgb),
+        }
+    }
+
+    /// When crossing a table-less bitmap boundary use storage values through
+    /// the ROP. Resolve at most two palette entries for the entire copy.
+    /// # C: O(DCs + bitmaps + palette + requested source pixels)
+    pub(super) fn mono_copy(&self, src: u32, dst: u32, rect: BltCoords, colors: SharedDcColors,
+        background: u32) -> Result<Option<CopyWindow>, GdiError> {
+        let (Some(a), Some(b)) = (self.dc_bitmap(src), self.dc_bitmap(dst)) else { return Ok(None); };
+        let source = self.bitmap(a)?;
+        let target = self.bitmap(b)?;
+        let mono = |b: &Bitmap| b.bpp == MONO_BPP && b.dib.is_none();
+        let (expand, reduce) = (mono(source), mono(target));
+        if expand == reduce { return Ok(None); }
+        let (key, zero, one) = if expand {
+            (1, self.mono_word(dst, target, colors.text), self.mono_word(dst, target, colors.background))
+        } else { (self.mono_word(src, source, background), 0, 1) };
+        CopyWindow::capture(rect, source.width, source.height, |x,y| {
+            let value = pixels::raw_pixel(source.bits(), source.rows(), source.bpp, x, y);
+            if value == Some(key) { one } else { zero }
+        }).map(Some)
+    }
+
     /// Whether a context draws into a monochrome bitmap with no colour table
     /// of its own. # C: O(DCs + bitmaps)
     pub fn dc_is_table_less_mono(&self, dc: u32) -> bool {

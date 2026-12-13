@@ -29,7 +29,10 @@ impl GdiManager {
         let (foreground, background) = ((code >> 16) as u8, (code >> 24) as u8);
         let pattern = self.bitmap_pattern(mask)?;
         let fill = self.realized_brush_fill(dst, colors)?;
-        let stored = self.blt_stored_source(src, dst);
+        let (src_rect, stored) = match self.mono_copy(src, dst, src_rect, colors, source_background)? {
+            Some(copy) => (copy.rect, Some((copy.width, copy.height, copy.words))),
+            None => (src_rect, self.blt_stored_source(src, dst)),
+        };
         let is_stored = stored.is_some();
         let (source_width, source_height, source) = match stored { Some(raster) => raster,
             None => self.blt_source_raster(src, dst, colors, source_background).ok_or(GdiError::NoSuchObject)? };

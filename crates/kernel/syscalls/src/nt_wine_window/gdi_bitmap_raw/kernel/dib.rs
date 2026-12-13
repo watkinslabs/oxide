@@ -314,7 +314,7 @@ fn stretch_dibits(dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u3
     let written = expanded.as_ref().filter(|_| from_origin && code == SRCCOPY).map(|image| &image.written[..]);
     let Some((target, source_rect, answer)) = ipc::win32_gdi::stretch_dib_geometry(target, source_rect,
         header.width, header.height, code) else { return 0; };
-    let lines = header.height.unsigned_abs();
-    match crate::nt_gdi::with_gdi(|state| state.draw_dib(handle, target, source_rect, &header, &request.table,
-        request.masks, source, 0, lines, code, raster.colors, raster.mode, written)) { Ok(_) => answer as u32 as u64, Err(_) => 0 }
+    let image = ipc::win32_gdi::DibImage::new(&header, &request.table, request.masks, source);
+    match crate::nt_gdi::with_gdi(|state| state.stretch_dib_image(handle, target, source_rect, image,
+        code, raster.colors, raster.mode, written)) { Ok(()) => answer as u32 as u64, Err(_) => 0 }
 }

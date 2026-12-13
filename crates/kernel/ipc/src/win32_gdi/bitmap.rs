@@ -183,6 +183,17 @@ impl BitmapPattern {
     /// naming the destination's text and background colours. # C: O(1)
     pub fn takes_dc_colors(&self) -> bool { self.bpp == 1 && self.table.is_empty() }
 
+    /// Matching direct layouts carry all stored bits through a raster op,
+    /// including bits outside RGB masks. # C: O(1)
+    pub(super) fn matches_direct(&self, dst: &Bitmap) -> bool {
+        self.bpp > 8 && self.bpp == dst.bpp && self.masks == dst.masks()
+    }
+
+    /// # C: O(1)
+    pub(super) fn stored_cell(&self, x: i32, y: i32) -> Option<u32> {
+        pixels::raw_pixel(&self.bits, self.rows, self.bpp, x, y)
+    }
+
     /// Resolve one pattern cell to XRGB. A monochrome pattern carries no
     /// colour table, so its two indices name the destination's text and
     /// background colours. # C: O(table)
