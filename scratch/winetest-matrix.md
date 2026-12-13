@@ -1,3 +1,18 @@
+## B4203 NT non-directory root status — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 229/2 | 54/2 | 2,942 / 2,940 |
+
+Root-relative child opens against a regular-file `RootDirectory` now report
+`STATUS_OBJECT_PATH_NOT_FOUND`, matching Wine at `file.c:523`. The focused
+lane reduced Oxide failures from 284 to 283 and excess over Wine from `+230`
+to `+229`. The subsequent empty-root-file open remains a separate gap at
+`file.c:532`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4203-nt-root-file-status` and
+`/home/nd/oxide/lane-scratch/B4203-nt-root-file-status/report.md`.
+
 ## B4202 NT volume file-ID open — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
