@@ -36,6 +36,25 @@ Evidence: `cargo test -p pe --lib` (138 passed),
 `cargo run -q -p xtask -- kernel --arch x86_64 --check`, and the same command
 for `aarch64`.
 
+## B4158 foreign-machine resource views, 2026-12-12
+
+The retained B4139 `kernel32:resource` run shows the core resource rewrite
+checks passing before the late MUI cases; the remaining Oxide failures are
+`GetFileMUIInfo` returning Win32 error 193 and then the unit crashing. Wine's
+MUI implementation loads its generated I386 PE with
+`LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE`, which maps it as
+`PAGE_READONLY | SEC_IMAGE`. Oxide previously applied the executable-image
+machine-mismatch status to that read-only view, so the resource module could
+not be opened. The NT image-view policy now permits foreign-machine,
+non-executable resource views while retaining the mismatch for executable
+views. The hosted syscall policy test passes 14/14, and both kernel target
+checks pass.
+
+This narrows the next guest priority to rerunning the MUI tail and then
+isolating the independent `kernel32:module` and `kernel32:loader` failures;
+it does not close KI-1874 yet. Raw retained logs:
+`../lane-scratch/B4139/wine/{baseline,oxide}/logs/kernel32/resource.log`.
+
 # Wine conformance matrix
 
 ## B4158 NT module information, 2026-12-12
