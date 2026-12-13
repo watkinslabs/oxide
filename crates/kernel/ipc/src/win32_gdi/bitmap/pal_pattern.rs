@@ -4,7 +4,6 @@
 //! the same brush.
 use alloc::vec::Vec;
 use super::{BitmapPattern, DibHeader, GdiError, GdiManager, Rgb};
-use super::super::brush::{LogBrush, BS_DIBPATTERN};
 use super::super::palette::PaletteEntry;
 
 impl BitmapPattern {
@@ -50,14 +49,20 @@ impl GdiManager {
     /// record names the caller's packed DIB. # C: O(bits)
     pub fn create_pal_dib_pattern_brush(&mut self, header: &DibHeader, indices: &[u16], bits: &[u8], packed_dib: u64) -> Result<u32, GdiError> {
         let pattern = BitmapPattern::from_pal_dib(header, indices, bits).ok_or(GdiError::InvalidDimensions)?;
-        self.push_pattern_brush(pattern, LogBrush { style: BS_DIBPATTERN, color: 0, hatch: packed_dib })
+        self.create_owned_dib_brush(pattern, packed_dib)
     }
 
     /// The pattern a brush paints with in one device context: palette indices
     /// resolve through the context's selected palette. # C: O(brushes + palette + pattern)
     pub fn realized_pattern(&self, dc: u32, brush: u32) -> Result<Option<BitmapPattern>, GdiError> {
-        let Some(pattern) = self.brush_pattern(brush) else { return Ok(None); };
-        if pattern.pal.is_empty() { return Ok(Some(pattern.clone())); }
+        self.brush_pattern(brush).map(|pattern|
+            self.palette_pattern(dc, pattern).map(|value| value.into_owned())).transpose()
+    }
+
+    /// Borrow non-indexed patterns during drawing. # C: O(palette + pattern) for indices, O(1) otherwise
+    pub(in crate::win32_gdi) fn palette_pattern<'a>(&self, dc: u32, pattern: &'a BitmapPattern)
+        -> Result<alloc::borrow::Cow<'a, BitmapPattern>, GdiError> {
+        if pattern.pal.is_empty() { return Ok(alloc::borrow::Cow::Borrowed(pattern)); }
         let palette = self.dc_palette(dc)?;
         let count = self.palette_count(palette).ok_or(GdiError::NoSuchObject)?;
         let mut entries = Vec::new();
@@ -65,7 +70,7 @@ impl GdiManager {
         entries.resize(count as usize, PaletteEntry { red: 0, green: 0, blue: 0, flags: 0 });
         let copied = self.get_palette_entries(palette, 0, count, &mut entries);
         entries.truncate(copied as usize);
-        pattern.through_palette(&entries).map(Some).ok_or(GdiError::NoSuchObject)
+        pattern.through_palette(&entries).map(alloc::borrow::Cow::Owned).ok_or(GdiError::NoSuchObject)
     }
 }
 

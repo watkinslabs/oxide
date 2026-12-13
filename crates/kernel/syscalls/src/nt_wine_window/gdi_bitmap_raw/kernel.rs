@@ -10,6 +10,7 @@ mod objects;
 mod raster;
 #[path = "kernel/dib.rs"]
 mod dib;
+pub(crate) use dib::read_dib_pattern;
 #[path = "kernel/blit_trace.rs"]
 mod blit_trace;
 

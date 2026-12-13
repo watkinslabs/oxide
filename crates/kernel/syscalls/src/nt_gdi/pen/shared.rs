@@ -10,6 +10,7 @@ pub(super) fn decode(bytes:&[u8],dc:u32)->Result<PenRasterState,Error>{
     let rop=word(abi::dc::ROP_MODE);let arc=dword(abi::dc::ARC_DIRECTION);
     if !(1..=16).contains(&rop)||!(1..=2).contains(&arc){return Err(Error::UnsupportedTransform);}
     Ok(PenRasterState{origin:(0,0),position:text.current_position,rop,clockwise:arc==2,
+        text_color:text.foreground,brush_origin:abi::brush_origin(bytes),
         pen_color:dword(abi::dc::PEN_COLOR),
         brush_color:dword(abi::dc::BRUSH_COLOR),
         background:text.background,opaque:text.background_mode==2})

@@ -21,7 +21,7 @@ mod logical;
 #[path="pen/wide.rs"]
 mod wide;
 pub use logical::{PenLog, TYPE_EXTPEN, LOGPEN_BYTES, EXTLOGPEN_BYTES};
-pub use ext::{admit_ext_pen, ExtPenRequest, PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, MAX_STYLE_ENTRIES};
+pub use ext::{admit_ext_pen, ExtPenRequest, PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, BS_DIBPATTERNPT, MAX_STYLE_ENTRIES};
 pub use raster::PenRasterState;
 
 /// A dash pattern in the units the stroke phase counts. An empty pattern means
@@ -57,7 +57,17 @@ impl DashPattern {
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub struct Pen {pub style:u32,pub width:u32,pub color:u32,pub pattern:DashPattern,pub log:PenLog,deleted:bool}
+pub struct Pen {pub style:u32,pub width:u32,pub color:u32,pub pattern:DashPattern,pub log:PenLog}
+
+/// Keep the immutable bitmap with the selected object, outside its copyable
+/// drawing descriptor. Deferred deletion releases both at the same time.
+pub(super) struct PenRecord {
+    pen: Pen,
+    ink: PenBrush,
+    deleted: bool,
+}
+
+enum PenBrush { Solid, Hatch(u32), Pattern(super::BitmapPattern) }
 
 impl GdiManager {
     /// Null creation returns its immutable stock identity. # C: O(1) amortized
@@ -72,31 +82,37 @@ impl GdiManager {
         if style==PS_NULL as i32 {return Ok(stock_object(8).ok_or(GdiError::NoSuchObject)?.handle);}
         if !(0..=PS_INSIDEFRAME as i32).contains(&style) {return Err(GdiError::InvalidDimensions);}
         let log=PenLog { color:colorref, ..PenLog::plain(style as u32,width.unsigned_abs(),color) };
-        self.create_pen_pattern(style as u32,width,color,DashPattern::default(),log,TYPE_PEN)
+        self.create_pen_pattern(style as u32,width,color,DashPattern::default(),log,TYPE_PEN,PenBrush::Solid)
     }
 
     /// Create a pen whose dashes come from an explicit pattern rather than
     /// from its line style's table. # C: O(1) amortized
     /// `log` is the record an object query answers; `kind` the handle type
     /// (plain or extended pen) the caller's object-type query reports.
-    pub(super) fn create_pen_pattern(&mut self,style:u32,width:i32,color:u32,pattern:DashPattern,log:PenLog,kind:u32)->Result<u32,GdiError> {
+    fn create_pen_pattern(&mut self,style:u32,width:i32,color:u32,pattern:DashPattern,log:PenLog,kind:u32,ink:PenBrush)->Result<u32,GdiError> {
         if color>0xffffff {return Err(GdiError::InvalidDimensions);}
         let width=width.checked_abs().ok_or(GdiError::InvalidDimensions)? as u32;
         self.pens.try_reserve(1).map_err(|_|GdiError::HandleLimit)?;
         let handle=self.allocate(kind)?;
-        self.pens.push((handle,Pen {style,width,color,pattern,log,deleted:false}));Ok(handle)
+        let pen = Pen {style,width,color,pattern,log};
+        self.pens.push((handle,PenRecord {pen,ink,deleted:false}));Ok(handle)
     }
     /// DC_PEN color is supplied by its owning DC, not mutated stock metadata. # C: O(pens)
     pub fn pen_description(&self,handle:u32,dc_color:u32)->Result<Pen,GdiError> {
+        self.pen_and_brush(handle, dc_color).map(|(pen, _)| pen)
+    }
+
+    /// Resolve the descriptor and borrow its pattern in one lookup. # C: O(pens)
+    fn pen_and_brush(&self, handle: u32, dc_color: u32) -> Result<(Pen, &PenBrush), GdiError> {
         if let Some(description)=self.stock_description(handle) {
             return match description {
-                StockDescription::Pen(p)=>Ok(Pen {style:if p.style==StockStyle::Null {PS_NULL}else{PS_SOLID},
+                StockDescription::Pen(p)=>Ok((Pen {style:if p.style==StockStyle::Null {PS_NULL}else{PS_SOLID},
                     width:p.width as u32,color:if p.dc_color {dc_color}else{p.color},pattern:DashPattern::default(),
-                    log:self.pen_log(handle)?,deleted:false}),
+                    log:self.pen_log(handle)?}, &PenBrush::Solid)),
                 _=>Err(GdiError::NoSuchObject),
             };
         }
-        self.pens.iter().find(|(id,_)|*id==handle).map(|(_,p)|*p).ok_or(GdiError::NoSuchObject)
+        self.pens.iter().find(|(id,_)|*id==handle).map(|(_,p)|(p.pen, &p.ink)).ok_or(GdiError::NoSuchObject)
     }
     /// Validate DC then pen before changing selection; collect only released deleted objects. # C: O(pens * DCs)
     pub fn select_pen(&mut self,dc:u32,pen:u32)->Result<u32,GdiError> {

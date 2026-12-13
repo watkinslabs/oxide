@@ -226,7 +226,15 @@ impl GdiManager {
     /// the current position to its last point. # C: O(N_points + area)
     pub fn poly_poly_draw(&mut self, dc: u32, points: &[Point], counts: &[u32], function: u32)
         -> Result<(), GdiError> {
+        self.poly_poly_draw_with_pen(dc, points, counts, function, None)
+    }
+
+    /// All runs consume the same admitted client state. The binding owns
+    /// current-position writeback for projected contexts. # C: O(points + area + pattern pixels per run)
+    pub fn poly_poly_draw_with_pen(&mut self, dc: u32, points: &[Point], counts: &[u32], function: u32,
+        shared: Option<crate::win32_gdi::PenRasterState>) -> Result<(), GdiError> {
         let attr = self.dc_attr(dc)?;
+        let pen = match shared { Some(state) => state, None => self.pen_raster_state(dc)? };
         let total: u64 = counts.iter().map(|count| u64::from(*count)).sum();
         if total != points.len() as u64 { return Err(GdiError::InvalidDimensions); }
         match function {
@@ -239,7 +247,7 @@ impl GdiManager {
                     device.try_reserve(run.len()).map_err(|_| GdiError::HandleLimit)?;
                     for point in run { device.push(attr.lp_to_dp(*point)); }
                     let polygon = function == POLY_POLYGON;
-                    self.draw_run(dc, &device, polygon, polygon)?;
+                    self.draw_run_with_pen(dc, &device, polygon, polygon, pen)?;
                 }
                 Ok(())
             }
@@ -252,14 +260,16 @@ impl GdiManager {
                     _ => true,
                 };
                 if !admitted { return Err(GdiError::InvalidDimensions); }
-                let position = self.text_state(dc)?.attributes.current_position;
+                let position = pen.position;
                 let mut device = Vec::new();
                 device.try_reserve(count + 1).map_err(|_| GdiError::HandleLimit)?;
                 if function != POLY_BEZIER { device.push(attr.lp_to_dp(Point { x: position.0, y: position.1 })); }
                 for point in points { device.push(attr.lp_to_dp(*point)); }
                 let run = if function == POLYLINE_TO { device } else { flatten_bezier(&device)? };
-                self.draw_run(dc, &run, false, false)?;
-                if let Some(last) = points.last() { self.set_text_position(dc, (last.x, last.y))?; }
+                self.draw_run_with_pen(dc, &run, false, false, pen)?;
+                if shared.is_none() {
+                    if let Some(last) = points.last() { self.set_text_position(dc, (last.x, last.y))?; }
+                }
                 Ok(())
             }
             _ => Err(GdiError::InvalidDimensions),

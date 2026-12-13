@@ -81,7 +81,7 @@ pub(crate) enum Call {
     CreateClientObj { kind: u32 },
     DeleteClientObj { handle: u32 },
     CreateMetafileDc,
-    ExtCreatePen { style: u32, width: u32, brush_style: u32, color: u32, client_hatch: u64, style_count: u32, style_bits: u64 },
+    ExtCreatePen { style: u32, width: u32, brush_style: u32, color: u32, client_hatch: u64, hatch: u64, style_count: u32, style_bits: u64 },
 }
 
 /// An enhanced-metafile DC is a device context like any other: it is built
@@ -139,7 +139,7 @@ pub(crate) fn decode(ordinal: u64, args: &[u64]) -> Option<Call> {
         CREATE_METAFILE_DC => Call::CreateMetafileDc,
         EXT_CREATE_PEN => Call::ExtCreatePen {
             style: *args.get(0)? as u32, width: *args.get(1)? as u32, brush_style: *args.get(2)? as u32,
-            color: *args.get(3)? as u32, client_hatch: *args.get(4)?, style_count: *args.get(6)? as u32, style_bits: *args.get(7)? },
+            color: *args.get(3)? as u32, client_hatch: *args.get(4)?, hatch: *args.get(5)?, style_count: *args.get(6)? as u32, style_bits: *args.get(7)? },
         _ => return None,
     };
     Some(call)

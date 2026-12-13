@@ -4,6 +4,7 @@ use super::bitmap::BitmapPattern;
 use super::stock::{StockDescription, StockStyle};
 #[path = "brush/pattern.rs"]
 mod pattern;
+pub(super) use pattern::StoredFill;
 pub use pattern::{SharedDcColors, Fill, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE};
 #[path = "brush/logical.rs"]
 mod logical;
@@ -208,9 +209,16 @@ impl GdiManager {
                     raw, color: self.dc_resolved_xrgb(dc, pixel),
                 }),
             },
+            BrushStyle::Hatch { style, .. } => BrushStyle::Hatch { style, color: self.dc_rgb(dc, self.log_brush(handle)?.color) },
             other => other,
         };
-        let mut colors = colors;
+        self.realize_fill(dc, style, self.brush_pattern(handle), colors)
+    }
+
+    /// Both brush objects and geometric pens use the same destination rules.
+    /// # C: O(DCs + bitmaps + pattern pixels)
+    pub(super) fn realize_fill(&self, dc: u32, style: BrushStyle, source: Option<&BitmapPattern>,
+        mut colors: SharedDcColors) -> Result<pattern::Fill, GdiError> {
         (colors.text, colors.background) = (self.dc_rgb(dc, colors.text), self.dc_rgb(dc, colors.background));
         let mono = self.dc_mono_table(dc);
         if let (BrushStyle::Solid(color), true) = (style, self.dc_is_table_less_mono(dc)) {
@@ -221,8 +229,7 @@ impl GdiManager {
         }
         let style = match style {
             BrushStyle::Solid(color) => BrushStyle::Solid(self.dc_foreground(dc, color, colors.background)),
-            BrushStyle::Hatch { style, .. } => {
-                let color = self.dc_rgb(dc, self.log_brush(handle)?.color);
+            BrushStyle::Hatch { style, color } => {
                 let foreground = self.dc_foreground(dc, color, colors.background);
                 colors.background = self.dc_background(dc, color, colors.background);
                 BrushStyle::Hatch { style, color: foreground }
@@ -232,10 +239,10 @@ impl GdiManager {
         if style == BrushStyle::Pattern && self.dc_is_table_less_mono(dc) {
             if let Some(table) = self.dc_mono_table(dc) { (colors.text, colors.background) = (table[0].xrgb(), table[1].xrgb()); }
         }
-        let realized = self.realized_pattern(dc, handle)?;
-        let mut fill = pattern::fill(style, realized.as_ref(), colors)?;
+        let realized = source.map(|p| self.palette_pattern(dc, p)).transpose()?;
+        let mut fill = pattern::fill(style, realized.as_deref(), colors)?;
         // A colour pattern reaches a one-bit destination dithered.
-        if let (Some(table), Some(pattern), pattern::Fill::Tiled { width, cells, .. }) = (mono, realized.as_ref(), &mut fill) {
+        if let (Some(table), Some(pattern), pattern::Fill::Tiled { width, cells, .. }) = (mono, realized.as_deref(), &mut fill) {
             if !pattern.takes_dc_colors() {
                 for (index, cell) in cells.iter_mut().enumerate() {
                     let (x, y) = ((index % *width as usize) as i32, (index / *width as usize) as i32);

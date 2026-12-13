@@ -38,7 +38,7 @@ fn execute(call: Call) -> u64 {
             if total > MAX_POINTS { return 0; }
             let Ok(total) = u32::try_from(total) else { return 0; };
             let Some(points) = read_points(points, total) else { return 0; };
-            u64::from(with_dc_page(dc, |state| state.poly_poly_draw(dc, &points, &counts, function)).is_ok())
+            crate::nt_gdi::pen_runs_for_current(dc, &points, &counts, function)
         }
         Call::PolygonRegion { mode, points, counts, runs } => {
             let Some(counts) = read_counts(counts, runs) else { return 0; };
