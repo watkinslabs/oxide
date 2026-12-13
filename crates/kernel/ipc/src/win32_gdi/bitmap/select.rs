@@ -45,6 +45,10 @@ impl GdiManager {
         state.ensure_active()?;
         let previous = state.bitmap.unwrap_or(DEFAULT_BITMAP_HANDLE);
         if previous == bitmap { return Ok(bitmap); }
+        // The DC returned by D3DKMT owns a fixed view of the supplied memory.
+        if state.bitmap.is_some() && matches!(self.bitmap(previous)?.bits, super::Storage::Caller(_)) {
+            return Err(GdiError::InvalidDimensions);
+        }
         if bitmap == DEFAULT_BITMAP_HANDLE { return self.select_default_bitmap(dc, previous); }
         let selected = self.bitmap(bitmap)?;
         let (width, height, bpp, is_dib) = (selected.width, selected.height, selected.bpp, selected.dib.is_some());

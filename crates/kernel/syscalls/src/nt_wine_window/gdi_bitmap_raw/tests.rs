@@ -4,7 +4,11 @@ use super::*;
 #[test]
 fn the_admission_table_is_sorted_and_names_every_ordinal_once() {
     for pair in ORDINALS.windows(2) { assert!(pair[0].0 < pair[1].0, "{:#x} then {:#x}", pair[0].0, pair[1].0); }
-    assert_eq!(ORDINALS.len(), 38);
+    assert_eq!(ORDINALS.len(), 40);
+    for ordinal in [CREATE_DC_FROM_MEMORY, DESTROY_DC_FROM_MEMORY] {
+        assert_eq!(argument_count(ordinal), Some(1));
+        assert_eq!(decode(ordinal,&[]), None);
+    }
     for (ordinal, count) in ORDINALS {
         assert_eq!(argument_count(*ordinal), Some(*count));
         assert!(*count <= MAX_ARGUMENTS);

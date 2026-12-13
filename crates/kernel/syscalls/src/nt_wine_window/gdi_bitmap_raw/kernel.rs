@@ -4,6 +4,8 @@
 //! `blit_trace.rs` owns the bounded `debug-wintrace` record of the
 //! off-screen surface calls (compatible bitmap, select, blit).
 use super::{Operation, decode};
+#[path = "kernel/memory_dc.rs"]
+mod memory_dc;
 #[path = "kernel/objects.rs"]
 mod objects;
 #[path = "kernel/raster.rs"]
@@ -26,6 +28,8 @@ pub(crate) fn descriptor(ordinal: u64, args: &[u64]) -> Option<u64> {
 
 fn dispatch(operation: Operation) -> u64 {
     match operation {
+        Operation::CreateDcFromMemory { descriptor } => memory_dc::create(descriptor),
+        Operation::DestroyDcFromMemory { descriptor } => memory_dc::destroy(descriptor),
         Operation::CreateCompatibleBitmap { .. } | Operation::CreateHatchBrush { .. }
         | Operation::CreatePalette { .. } | Operation::CreateHalftonePalette
         | Operation::SelectBitmap { .. } | Operation::SelectPalette { .. }

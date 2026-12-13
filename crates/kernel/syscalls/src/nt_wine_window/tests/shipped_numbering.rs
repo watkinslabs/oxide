@@ -82,7 +82,9 @@ fn the_multiplexer_ordinals_name_the_multiplexers_in_the_shipped_module() {
 fn the_window_and_bitmap_services_the_runtime_starts_with_keep_their_numbers() {
     let bytes = shipped_image();
     let shipped = shipped_services(&bytes);
-    for (name, ordinal) in [(&b"NtUserCreateWindowEx"[..], 0x136bu64), (&b"NtGdiCreateDIBSection"[..], 0x10b0)] {
+    for (name, ordinal) in [(&b"NtUserCreateWindowEx"[..], 0x136bu64), (&b"NtGdiCreateDIBSection"[..], 0x10b0),
+        (&b"NtGdiDdDDICreateDCFromMemory"[..], crate::nt_gdi_bitmap_shape::CREATE_DC_FROM_MEMORY),
+        (&b"NtGdiDdDDIDestroyDCFromMemory"[..], crate::nt_gdi_bitmap_shape::DESTROY_DC_FROM_MEMORY)] {
         let found = shipped.iter().find(|(_, export)| *export == name).map(|(number, _)| *number as u64);
         assert_eq!(found, Some(ordinal), "{} moved", core::str::from_utf8(name).unwrap());
         assert!(unclaimed::is_win32u_ordinal(ordinal), "{ordinal:#x} is outside the window module's table");

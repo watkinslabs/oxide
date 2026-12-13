@@ -31,6 +31,9 @@ selinux-runtime = { path = "../selinux-runtime" }
 
 # Arch MMU for shared-futex physical-page keying (translate user va->pa under
 # the active CR3). cfg-gated per arch, mirroring syscalls/027_mincore.
+[target.'cfg(target_os = "oxide-kernel")'.dependencies]
+mmio-map = { path = "../mmio-map" }
+
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 hal-x86_64 = { path = "../../arch/hal-x86_64" }
 [target.'cfg(target_arch = "aarch64")'.dependencies]
