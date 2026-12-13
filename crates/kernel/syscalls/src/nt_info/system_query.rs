@@ -108,7 +108,7 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         NUMA_PROCESSOR_MAP => decided(query(Variable, Fault, Local), Record::NumaProcessorMap),
         SHARED_DATA_ALIGNMENT => decided(query(Minimum(ULONG_BYTES), Check(AV), Local), Record::SharedDataAlignment),
         LOGICAL_PROCESSOR => decided(query(Variable, Check(AV), Local), Record::LogicalProcessor),
-        IDLE_CYCLE_TIME => decided(query(Variable, Fault, Local), Record::IdleCycleTime),
+        IDLE_CYCLE_TIME => decided(query(Variable, FaultNoReport, Local), Record::IdleCycleTime),
         PROCESS_ID => decided(query(Variable, Fault, Local), Record::ProcessId),
         DYNAMIC_TIME_ZONE => decided(query(Minimum(DYNAMIC_TIME_ZONE_BYTES), Check(AV), Local), Record::DynamicTimeZone),
         CODE_INTEGRITY => decided(query(Minimum(CODE_INTEGRITY_BYTES), Fault, Local), Record::CodeIntegrity),

@@ -123,3 +123,12 @@ fn cpu_information_is_decided_with_a_minimum_length() {
     assert_eq!(basic.length, Length::Exact(64));
     assert_eq!(sq::class(sq::NATIVE_BASIC), sq::class(sq::BASIC));
 }
+
+#[test]
+fn idle_cycle_time_leaves_return_length_untouched_on_long_null_output() {
+    let (contract, record) = decided(sq::class(sq::IDLE_CYCLE_TIME));
+    assert_eq!(record, sq::Record::IdleCycleTime);
+    assert_eq!(contract.null, Null::FaultNoReport);
+    let decision = crate::nt_info::contract::decide(contract, 64, true, true, |_| Ok(()));
+    assert_eq!((decision.status, decision.reported, decision.transfer), (ACCESS_VIOLATION, None, None));
+}
