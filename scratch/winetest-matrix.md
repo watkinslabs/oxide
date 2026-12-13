@@ -2485,3 +2485,20 @@ the pipe completion wait at `file.c:1255`.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4213-nt-completion-final/report.md`.
 
+## B4214 NT file-information status contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 226/2 | 54/2 | 2,927 / 2,940 |
+
+Unsupported `NtQueryInformationFile` and `NtSetInformationFile` classes now
+return and publish `STATUS_INVALID_INFO_CLASS` (`0xc0000003`) instead of
+`STATUS_INVALID_PARAMETER` or leaving the caller's I/O status sentinel
+untouched. The focused lane confirms the `FileAllInformation` status contract
+and removes the unsupported-directory-query failures. The measured lane is
+226 failures with 172 excess over Wine; the prior lane measured 244, but its
+executed-check count was 2,942, so the reduction is recorded without treating
+the full difference as attributable to this patch alone.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4214-nt-info-status-r2/report.md`.
+
