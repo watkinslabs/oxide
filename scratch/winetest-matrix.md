@@ -1,3 +1,12 @@
+## B4207 GDI pen priority validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:pen | 0/0 | 0/0 | 907 |
+
+The pen priority row is fully green against the Wine baseline. Raw evidence:
+/home/nd/oxide/lane-scratch/B4207-gdi-pen-rerun/{baseline,oxide}/results.tsv.
+
 ## B4206 GDI metafile owner-routing validation rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
