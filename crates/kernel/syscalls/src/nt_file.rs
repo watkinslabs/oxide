@@ -66,7 +66,10 @@ const FILE_OVERWRITTEN: u64 = 3;
 const FILE_SUPERSEDED: u64 = 0;
 const FSCTL_GET_OBJECT_ID: u32 = 0x0009_009c;
 const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
+const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
 const FSCTL_DELETE_REPARSE_POINT: u32 = 0x0009_00ac;
+const STATUS_INVALID_USER_BUFFER: u64 = 0xc000_00e8;
+const STATUS_NOT_A_REPARSE_POINT: u64 = 0xc000_0275;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const REGISTRY_HIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -266,6 +269,12 @@ fn native_fs_control(call: NtCall) -> u64 {
         if 24usize.checked_add(length) != Some(data.len()) { return STATUS_INVALID_PARAMETER; }
         file.inode().set_reparse_tag(tag);
         return STATUS_SUCCESS;
+    }
+    if code == FSCTL_GET_REPARSE_POINT {
+        let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
+        if output == 0 || output_length == 0 { return STATUS_INVALID_USER_BUFFER; }
+        if file.inode().reparse_tag() == 0 { return STATUS_NOT_A_REPARSE_POINT; }
+        return STATUS_NOT_A_REPARSE_POINT;
     }
     // A driver-owned device answers every file-system control itself.
     if object.device_file().is_some() {

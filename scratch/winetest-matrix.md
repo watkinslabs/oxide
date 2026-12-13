@@ -1,3 +1,15 @@
+## B4238 NT reparse GET admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 172/2 | 54/2 | 2,942 / 2,940 |
+
+`FSCTL_GET_REPARSE_POINT` now reaches the file-control owner and reports the
+native invalid-user-buffer and not-a-reparse-point statuses for the volume and
+empty-output forms. The focused lane reduced failures 180→172. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4238-nt-reparse-get-admission` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4229 NT EA query sentinel admission — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
