@@ -6,6 +6,7 @@ use syscall::nt::{NtCall, NtObjectCall};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
+const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_INVALID_CID: u64 = 0xc000_000b;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
@@ -100,7 +101,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let _ = table.set_flags(native, crate::nt_named_create::handle_flags(attribute_word(attributes)));
     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {
         let _ = table.close(native);
-        return Some(STATUS_INVALID_PARAMETER);
+        return Some(STATUS_ACCESS_VIOLATION);
     }
     Some(STATUS_SUCCESS)
 }
