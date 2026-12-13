@@ -1,7 +1,7 @@
-// Compile-only fixture: no #[test] fn calls anything here, so dead-code
-// would flag the whole included surface.
+//! Hosted window painting with instrumented task lookup and real scheduler wait lists.
 #![allow(dead_code, unused_imports, unused_mut)]
 extern crate alloc;
+extern crate sched as kernel_sched;
 extern crate self as sched;
 extern crate self as uaccess;
 #[path="../src/nt_window/paint_prepare.rs"]mod paint_prepare;
