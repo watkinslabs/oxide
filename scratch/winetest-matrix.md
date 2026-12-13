@@ -1,3 +1,24 @@
+## B4205 GDI metafile closed-path consume rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+The closed EMF path is consumed without flattening before the client-side
+stroke/fill record. The count is unchanged, leaving the outline-font `GetPath`
+case and the EMF path `StrokeAndFillPath` case. Raw evidence:
+/home/nd/oxide/lane-scratch/B4205-gdi-metafile-path-consume/{baseline,oxide}/results.tsv.
+
+## B4204 GDI metafile parallelogram-blit rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+`PlgBlt` now admits non-axis-aligned geometry on an enhanced-metafile DC for
+client-side EMF recording. Raw evidence:
+/home/nd/oxide/lane-scratch/B4204-gdi-metafile-plg/{baseline,oxide}/results.tsv.
+
 ## B4203 GDI metafile path-owner rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |

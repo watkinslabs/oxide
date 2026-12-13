@@ -5,6 +5,13 @@ use crate::win32_gdi::region::scan::Point;
 use crate::win32_window::PaintRegion;
 
 impl GdiManager {
+    /// EMF playback consumes the closed path in the client recorder; no
+    /// flattening or raster coverage is required for the owner-side shadow.
+    fn discard_closed_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        let state: &mut DeviceContext = &mut self.dcs.iter_mut().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
+        state.paths.closed.take().map(|_| ()).ok_or(GdiError::InvalidDimensions)
+    }
+
     /// Take the closed path as a flattened copy and its interior coverage. # C: O(path points + scan conversion)
     fn take_flat_path(&mut self, dc: u32, interior: bool) -> Result<(super::GdiPath, Option<PaintRegion>), GdiError> {
         let mode = self.poly_fill_mode(dc)?;
@@ -18,7 +25,7 @@ impl GdiManager {
     /// Paint the path interior with the selected brush; the path is consumed. # C: O(scan conversion + pixels)
     pub fn fill_path(&mut self, dc: u32) -> Result<(), GdiError> {
         if DcKind::of_handle(dc) == Some(DcKind::EnhMetafile) {
-            self.take_flat_path(dc, false)?;
+            self.discard_closed_path(dc)?;
             return Ok(());
         }
         let (flat, region) = self.take_flat_path(dc, true)?;
@@ -29,7 +36,7 @@ impl GdiManager {
     /// Stroke each recorded figure with the selected pen; the path is consumed. # C: O(path points + stroked pixels)
     pub fn stroke_path(&mut self, dc: u32) -> Result<(), GdiError> {
         if DcKind::of_handle(dc) == Some(DcKind::EnhMetafile) {
-            self.take_flat_path(dc, false)?;
+            self.discard_closed_path(dc)?;
             return Ok(());
         }
         let (flat, _) = self.take_flat_path(dc, false)?;
@@ -39,7 +46,7 @@ impl GdiManager {
     /// Fill the interior first, then stroke over it; the path is consumed. # C: O(scan conversion + pixels)
     pub fn stroke_and_fill_path(&mut self, dc: u32) -> Result<(), GdiError> {
         if DcKind::of_handle(dc) == Some(DcKind::EnhMetafile) {
-            self.take_flat_path(dc, false)?;
+            self.discard_closed_path(dc)?;
             return Ok(());
         }
         let (flat, region) = self.take_flat_path(dc, true)?;
