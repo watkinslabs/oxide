@@ -127,6 +127,13 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
         let word = uaccess::get_user_u16(at).map(|old| old | loader);
         if word.and_then(|word| uaccess::copy_to_user(at, &word.to_le_bytes())).is_err() { undo(); return Err(STATUS_NO_MEMORY); }
     }
+    // A suspended thread has a TEB, but its loader has not initialized the
+    // TLS vector yet. The first user-mode startup path fills this slot before
+    // the thread is resumed; exposing the process-arena address here makes a
+    // suspended ThreadBasicInformation query observe post-start state.
+    if suspended && uaccess::put_user_u64(teb + elf_load::process_env::TEB_TLS_POINTER_OFF as u64, 0).is_err() {
+        undo(); return Err(STATUS_NO_MEMORY);
+    }
     // The record the thunk resumes lives on the child's own stack, in the
     // address space the creator shares with it.
     if uaccess::copy_to_user(started.context, &started.image[..]).is_err() { undo(); return Err(STATUS_NO_MEMORY); }

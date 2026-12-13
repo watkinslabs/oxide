@@ -33,6 +33,8 @@ pub use layout::PARAM_WINDOW_FIELDS;
 pub use user_shared_data::{USER_SHARED_DATA_BASE, USER_SHARED_DATA_BYTES, SYSTEM_CALL_OFF as USER_SHARED_DATA_SYSTEM_CALL_OFF,
     SYSTEM_CALL_ADDRESS as USER_SHARED_DATA_SYSTEM_CALL_ADDRESS};
 pub use layout::{X64_SHADOW_SPACE, X64_RETURN_SLOT, THREAD_TEB_BYTES, NT_DEBUG_INFO_OFFSET, TEB_DEALLOCATION_STACK_OFF};
+/// TEB slot the loader fills with the thread's TLS vector after startup.
+pub const TEB_TLS_POINTER_OFF: usize = 0x58;
 #[cfg(target_os = "oxide-kernel")]
 pub use user_shared_frame::{init as init_user_shared_data, pa as user_shared_data_pa, publish_time as publish_user_shared_time};
 #[cfg(target_os = "oxide-kernel")]
