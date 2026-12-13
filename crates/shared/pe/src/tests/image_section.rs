@@ -59,6 +59,18 @@ fn a_section_tail_past_its_file_bytes_is_zero_filled_address_space() {
     assert!(view[0x3000..0x4000].iter().all(|byte| *byte == 0));
 }
 
+/// A resource-only PE emitted by Wine can declare SizeOfHeaders through the
+/// optional header but still carry the complete section table in the file.
+#[test]
+fn a_section_table_present_past_declared_headers_is_mapped_with_the_headers() {
+    let mut blob = image();
+    blob[OPT + 60..OPT + 64].copy_from_slice(&(SEC as u32).to_le_bytes());
+    let parsed = parse(&blob).expect("the present section table is usable");
+    assert_eq!(parsed.header_end, (SEC + 40) as u32);
+    let spans = view_layout(&parsed).unwrap();
+    assert_eq!(spans[0].file_bytes, (SEC + 40) as u32);
+}
+
 /// Every field the record carries set to its own distinct value, so a field
 /// written into a neighbour's slot cannot read back as correct.
 fn populated_image() -> Vec<u8> {

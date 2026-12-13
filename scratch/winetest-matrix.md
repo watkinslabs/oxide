@@ -1,3 +1,9 @@
+## B4158 MUI resource rerun, 2026-12-13
+
+The focused `kernel32:resource` rerun now passes the previously blocking MUI path. Stock Wine passed the matched unit (`0` failures, `1` todo); Oxide passed with `0` failures and `12` todos in `mui-rerun11`, exiting normally with `0x00000000`. The root cause was the generated resource PE declaring a `SizeOfHeaders` shorter than its present section table; PE admission now maps the actual header extent through that table. The request-69 private server gate and image-resource policy remain covered for the separate private route.
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4158/mui-rerun11/{baseline,oxide}/results.tsv` and `oxide/logs/kernel32/resource.log`.
+
 # KI-1874 loader admission probe, 2026-12-12
 
 The focused `loader_admission` PE probe passed on both sides: Oxide 12/12 and
@@ -48,6 +54,7 @@ machine-mismatch status to that read-only view, so the resource module could
 not be opened. The NT image-view policy now permits foreign-machine,
 non-executable resource views while retaining the mismatch for executable
 views. The hosted syscall policy test passes 14/14, and both kernel target
+
 checks pass.
 
 This narrows the next guest priority to rerunning the MUI tail and then
@@ -98,6 +105,7 @@ Oxide x64 GNOME KVM at a2ae7fc5c passed 23/29 selected units across
 Both finished without crashes or timeouts and passed all 87 dc_restore
 checks for nested saves and the final EMF header. The other 27 existing
 units matched B4155 on check, skip and failure counts. No new failing
+
 locations appeared.
 
 The first boot cleared two shared state failures. The final boot also
@@ -148,6 +156,7 @@ See `../lane-scratch/B4154/{vm,vm2,vm3,result3.md,verify.py,summary.txt}`.
 | gdi32:metafile | 62 | 0 | EMF recording and state restoration, KI-2058 |
 | gdi32:gdiobj | 17 | 1 | Object records and UnrealizeObject, KI-2396 |
 | gdi32:bitmap | 0 | 7 | Fixed D3DKMT selection |
+
 | gdi32:clipping | 0 | 2 | Verify short-header last error, KI-2383 |
 | Total | 83 | 12 | 95 raw Wine failures |
 
@@ -198,6 +207,7 @@ The final boot reused the stock run from the first B4153 build.
 | GradientFill | 8 | 2 | 0 |
 | Creation and metadata | 3 | 0 | 0 |
 | D3DKMTCreateDCFromMemory | 108 | 108 | 108 |
+
 | Total | 186 | 112 | 108 |
 
 KI-2394 cleared. The final build distinguishes reversed viewports from
@@ -248,6 +258,7 @@ including clipping (2 unexpected successes), dc (14 failures) and gdiobj
 KI-2394 still covers GetDIBits and selected DDBs (37), alpha blend (21),
 stretch (9), gradient (8) and bitmap creation or metadata (3). KI-2397
 tracks the 108 memory DC failures separately. Check storage ownership
+
 and destruction before adding D3DKMT entry points.
 
 Hosted checks passed 2,012 IPC, 1,879 NT, 102 pen and call surface, and
@@ -298,6 +309,7 @@ All three finished on Oxide. The different parent counts need follow-up.
 | GDI32 unit | Oxide checks | Failures | Stock checks | Issues |
 |---|---:|---:|---:|---|
 | bitmap | 1,545,381 | 2,910 | 1,549,034 | KI-2392 through KI-2394 |
+
 | dc | 1,652 | 14 | 1,657 | KI-2395 |
 | gdiobj | 170 | 18 | 170 | KI-2396 |
 
@@ -348,6 +360,7 @@ stock passed 15/15. Both passed the 32 new raw pixel checks and the
 
 | DIB failures by operation | B4148 | B4149 |
 |---|---:|---:|
+
 | GradientFill, eight direct-color formats | 16 | 0 |
 | AlphaBlend to 4/8-bit palettes | 19 | 0 |
 | BitBlt from direct color to 8-bit palettes | 16 | 0 |
@@ -398,6 +411,7 @@ Final VM and stock each executed 2,383,846 parent checks. Oxide passed
 The 2,369,703-check DIB unit dropped from 150 to 100 failures. Only the
 two text comparisons changed, each from 25 to zero (KI-2386). The 100
 graphics hashes and two clipping successes inside todo remain. The probe
+
 checks internal glyph consistency. Its sample run measured 43 pixels on
 Oxide and 42 on stock, so exact cross-system font metrics remain open
 (KI-2364).
@@ -447,6 +461,7 @@ gradients and 12 monochrome destination blits (KI-2167). Check gradient
 channel precision before quantization and alpha handling. The other 50
 failures compare text pixels (KI-2386). Clipping still reports two
 unexpected successes. Track the short header last error under KI-2383.
+
 
 Hosted runs passed 1,979 IPC tests, 1,877 syscall tests filtered by
 `nt_`, 40 client ABI tests, 9 pen integration checks and 91 Windows
@@ -498,6 +513,7 @@ Windows call surface checks. This run did not launch Office or games.
 
 The x64 GNOME guest ran native Wine 11.16 PE units and probes. Stock Wine
 ran the same binaries under Xvfb. The report and raw logs are under
+
 `../lane-scratch/B4145/{result.md,vm}`. Repeat B4144 with
 `WINETEST_PROBES=clip_map,blit_map` and the same seven Wine units.
 
@@ -548,6 +564,7 @@ retains six extra bitmap color todos (KI-2380).
 All eight mapping failures concern RTL clip state (KI-2381). Clipping
 includes two unexpected successes inside Wine todos, two failed region
 checks around ExtCreateRegion (KI-0494), and incorrect default memory DC
+
 bounds (KI-2382). Stock clipping executed 129 checks. All final main
 summaries reported zero skips. Hosted checks passed for 613 GDI cases,
 22 client cases including pinned C headers, and 30 syscall cases.
@@ -598,6 +615,7 @@ The broader B4140 comparison remains the last complete core run.
   constructor as the desktop reserved NULL. Both direct queries now fail
   with error 1402 and WIC returns 0x8007057a with no image.
 - KI-2379. Invalid window information, geometry and thread queries now
+
   return zero with error 1400. IsWindow(NULL) preserves last error.
   All 16 checks passed on live, null, unknown and destroyed handles as
   applicable. The long user32:win test was not rerun.
@@ -648,6 +666,7 @@ Host memory pressure during the later units and shared desktop state
 | windowscodecs | 15 | 14 | 1 | 0 | 0 | 0 | 10 | 15 | 0 | 0 | 0 | 0 | 93% | 100% |
 | comdlg32 | 5 | 4 | 1 | 0 | 0 | 0 | 2 | 5 | 0 | 0 | 0 | 0 | 80% | 100% |
 | urlmon | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 0 | 100% | 100% |
+
 | shlwapi | 11 | 11 | 0 | 0 | 0 | 0 | 0 | 11 | 0 | 0 | 0 | 0 | 100% | 100% |
 | shell32 | 19 | 12 | 6 | 0 | 1 | 0 | 13 | 16 | 3 | 0 | 0 | 62 | 63% | 84% |
 | comctl32 | 29 | 15 | 12 | 1 | 1 | 0 | 244 | 29 | 0 | 0 | 0 | 0 | 52% | 100% |
@@ -698,6 +717,7 @@ the sequential runner and remaining work.
 | comctl32:edit | timeout | pass | 0 | 0 |
 | comctl32:header | fail | pass | 1053 | 0 |
 | comctl32:imagelist | fail | pass | 11030 | 0 |
+
 | comctl32:listview | fail | pass | 10997 | 0 |
 | comctl32:propsheet | fail | pass | 1217 | 0 |
 | comctl32:rebar | fail | pass | 1378 | 1 |
@@ -748,6 +768,7 @@ the sequential runner and remaining work.
 | ntdll:info | crash | pass | 0 | 0 |
 | ntdll:om | fail | pass | 7742 | 1 |
 | ntdll:pipe | fail | pass | 2378 | 0 |
+
 | ntdll:reg | fail | pass | 4150 | 0 |
 | ntdll:thread | fail | pass | 49 | 0 |
 | ntdll:threadpool | fail | fail | 4721 | 0 |
@@ -798,6 +819,7 @@ Coverage of this run. The boot was cut early by operator decision; 93 of 233 uni
 
 | Module | Units | oxide data | baseline pass |
 |---|---|---|---|
+
 | ntdll, kernel32, kernelbase, advapi32 | 78 | full output, every unit | see §1 |
 | user32 | 4 of 24 | full output for 4 units; rest not measured | 19/24 |
 | gdi32 | 4 of 14 | full output for 4 units; rest not measured | 14/14 |
@@ -848,6 +870,7 @@ Oxide-only failures, ranked (61 units; lost units first, then by excess failed c
 | 16 | kernel32:thread | timeout | fail | 0 | thread.c:2 | thread.c:2377: Test succeeded inside todo block: for info 16 expected STATUS_ACCESS_DENIED, got c0000022 (ret_len 0) |
 | 17 | kernel32:virtual | crash | pass | 0 | virtual.c:3810 | virtual.c:4567: Test failed: *p = deadbeef, expected 0 |
 | 18 | ntdll:alpc | crash | pass | 0 | alpc.c:12 | alpc.c:389: Test failed: Got unexpected status 0xc000001c. |
+
 | 19 | ntdll:file | crash | fail | 0 | file.c:248 | file.c:5051: Test failed: expected STATUS_OBJECT_TYPE_MISMATCH, got 0xc000000d |
 | 20 | ntdll:info | crash | pass | 0 | info.c:694 | info.c:667: Test failed: extended 1: i 0 (L"services.exe"): Unexpected TID low bits: 0000000000001139 |
 | 21 | ntdll:pipe | crash | pass | 0 | pipe.c:1 | pipe.c:291: Test failed: NtQueryInformationFile returned 0 |
@@ -898,6 +921,7 @@ Oxide-only units per module.
 | Module | lost (crash/timeout/not-run) | failing | units |
 |---|---|---|---|
 | kernel32 | 13 | 13 | change(crash) debugger(timeout) fiber(crash) file(timeout) heap(crash) loader(timeout) module(crash) pipe(crash) process(timeout) resource(crash) sync(crash) thread(timeout) virtual(crash) locale(fail) mailslot(fail) actctx(fail) time(fail) volume(fail) directory(fail) path(fail) profile(fail) console(fail) atom(fail) drive(fail) environ(fail) power(fail) |
+
 | ntdll | 9 | 9 | alpc(crash) file(crash) info(crash) pipe(crash) rtl(crash) sync(timeout) thread(timeout) threadpool(timeout) virtual(crash) om(fail) directory(fail) wow64(fail) reg(fail) time(fail) path(fail) atom(fail) change(fail) env(fail) |
 | advapi32 | 3 | 1 | crypt(crash) registry(crash) service(crash) security(fail) |
 | gdi32 | 1 | 3 | bitmap(timeout) dc(fail) brush(fail) clipping(fail) |
@@ -947,6 +971,7 @@ Affected units, before (§1 run) → after:
 | ntdll:info | crash | crash | client-id identity (KI-1880) |
 | ntdll:rtl | crash | crash | client-id identity (KI-1880) |
 | msvcrt / ucrtbase / version | not measured | 10/13, 7/8, 1/2 pass | measurable after KI-1877 |
+
 
 ## 6
 
@@ -998,6 +1023,7 @@ Oxide-only failures, ranked (lost units first, then excess failed checks; top 20
 | 1 | advapi32:crypt | crash | pass | 0 |  |  |
 | 2 | advapi32:service | crash | pass | 0 |  |  |
 | 3 | comctl32:edit | timeout | pass | 0 | edit.c:5 | edit.c:81: Test failed: no win event hook support |
+
 | 4 | comctl32:listbox | crash | pass | 0 | listbox.c:16 | listbox.c:73: Test failed: no win event hook support |
 | 5 | comctl32:misc | crash | pass | 0 | misc.c:50 | misc.c:453: Test failed: System class SysAnimate32 has hInstance 00007FD089990000 |
 | 6 | comctl32:static | timeout | pass | 0 | static.c:14056 | static.c:130: Test failed: expected 2, got 0 |
@@ -1047,6 +1073,7 @@ B3994 (KI-1870) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel3
 | kernel32:heap | 0 / exit 0 at heap.c:1655 | unchanged | KI-1913 |
 
 ## 11
+
 
 B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3991 run (§9), run1 = after the APC, change-record, mailslot and pipe-information fixes, run2 = final (2cea92b10). Logs `/home/nd/oxide/lane-scratch/B3992/run{1,2}/oxide/logs`. Two boots.
 
@@ -1098,6 +1125,7 @@ B3998 (KI-1899/1901/1903/1818) before/after: `make winetest-x86` WINETEST_MODULE
 
 | Unit | Before failed / exit | After failed / exit | Fix / row |
 |---|---|---|---|
+
 | ntdll:path | 36 / 0x24 | 0 / pass | NT name element syntax (a48a53e62), KI-1901 |
 | ntdll:directory | 144 / 0x90 | 12 / 0x0c | search snapshot, 8.3 aliases, records, reparse tags (1c038a77c); rest KI-1932 |
 | ntdll:file | 578 / 0xff | 384 / 0xff | read/write offsets and reporting (e288606fe); rest KI-1933 |
@@ -1149,6 +1177,7 @@ Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=o
 | ws2_32:sock | not measured (socket() failed) | timeout, 160 failed checks | pass | KI-1962, KI-1963 (re-bind EADDRINUSE loop to the deadline) |
 | rpcrt4 cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
 
+
 ## B4012 Windows socket follow-ups (KI-1961..1964), 2026-12-07
 
 Same knobs as F1689; baseline reused from F1689 after2. Boot 1 `after1` = 790302b01 + 9732ebe57 (KI-1961, KI-1962); boot 2 `after2b` = + 3cf8066bc (KI-1968 handoff). Logs `/home/nd/oxide/lane-scratch/B4012/after1`, `/home/nd/oxide/lane-scratch/B4012/after2b`.
@@ -1198,6 +1227,7 @@ Same knobs as B4014 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 ## B4019 TCP connect semantics (KI-1984, KI-1985, KI-1980, KI-1964, KI-1986), 2026-12-07
 
 Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused from B4015 run2, WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server); before = B4015 run2. Boot `run1` = 689f8b49e (socket-level connect state, UDP6 connect source, queued AFD connect left to the pump, SYN-SENT close silent); boot `run2` = + 4efd790aa (queued connect hands off pending) faulted in the kernel before any unit ran (#DF in context switch, KI-2000). Logs `/home/nd/oxide/lane-scratch/B4019/run1`, `/home/nd/oxide/lane-scratch/B4019/run2`.
+
 
 | unit | B4015 run2 | run1 | baseline | note |
 |---|---|---|---|---|
@@ -1249,6 +1279,7 @@ Discriminating boot of origin/main 108f794bb (`main-run`, detached worktree), gd
 | ntdll:thread | 1 failed | 1 failed | pass | unchanged (451) |
 | ntdll:exception | 0 failed | 0 failed | exit 5 | unchanged |
 
+
 ## B4025 remote mlock owner, killable registry calls (KI-1934, KI-1891), 2026-12-07
 
 `make winetest-x86` WINETEST_MODULES=kernel32,ntdll,advapi32, WINETEST_UNITS=kernel32:virtual,ntdll:virtual,advapi32:registry,kernel32:process, standard deadlines. Kernel = db33fb0c2 (one mlock owner for any mm; remote NtLock/UnlockVirtualMemory admitted) + 08c3e805f (registry gate and reply reads killable) on origin/main 8669ee70c. Before = B4001 (virtual units), B4004 (registry), B4016 run2 (process). Boot `run1` hung system-wide before any unit finished (KI-2009); boot `run2` (same image) ran every unit. Logs `/home/nd/oxide/lane-scratch/B4025/run1`, `/home/nd/oxide/lane-scratch/B4025/run2`.
@@ -1298,6 +1329,7 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 |---|---|---|---|---|---|
 | rpcrt4:server | crash 0x6be after 2591 | pass (2271 checks) | crash 0x6be after 2591 | pass | KI-1999 intermittent (3/5 crash); run2 client response-header read fails with an error status, server sees no failure |
 | rpcrt4:rpc | pass | — | pass | pass | |
+
 | kernel32:pipe | 12 failed (2874 x4, 3131 x6, 3468, 3483) | — | pass (38455 checks) | pass | KI-1915 fixed by 9e7edf3dd |
 | ntdll:pipe | 7 failed (1688-1702, 2810) | — | 6 failed (515, 519, 1824, 1827 + 2) | pass | old lines pass; new lines are KI-2024 (own APC ends sync wait as STATUS_USER_APC), fixed unverified in f0f139970 |
 
@@ -1347,6 +1379,7 @@ Harness: `progress 0/4` is by design (the counter prints only at multiples of 10
 | kernel32:debugger | 189 failed, completes | timeout, 8 failed | 1741-1744, 1796, 1980-2184 cascade gone (stray int 0x2d thread); 1748 CreateRemoteThread 87 after uncontinued EXIT_THREAD (KI-2046); 1962 NO_MEMORY leaves 19 workers, 2006 loops to deadline (KI-2047); 691 (KI-2048); 559 passes |
 | kernel32:process | 145 failed | 151 failed | not in scope; same console/std-handle families |
 | ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |
+
 
 ## B4047 COM/OLE conformance: message wait arrivals, EMF DC, large fonts (KI-1894, KI-1945, KI-1946), 2026-12-07
 
@@ -1398,6 +1431,7 @@ No unit has a guest after-result except animate (0 → 0). B4054 fixes are hoste
 | comctl32:syslink | 2 / 0xc0000005 | ObjectFromLresult E_FAIL then null deref | KI-2086 |
 | comctl32:dpa | 1 / 0xc0000005 | StgCreateDocfile(NULL) in TEMP fails, null deref | KI-2081 |
 | propsheet 4, datetime 3, updown 2, trackbar 1, progress 1 | small | not classified | — |
+
 | 8 units | 0 | animate, ipaddress, mru, pager, subclass, taskdialog, toolbar, tooltips | pass |
 
 KI-1350: guest probe shows the 6.0 activation context binds C:\windows\winsxs\amd64_microsoft.windows.common-controls_…\comctl32.dll and LoadIconWithScaleDown resolves.
@@ -1448,6 +1482,7 @@ Teardown `system_powerdown` timeout (KI-2040) recurs, pre-existing on every run 
 | msi:package | fail 8 | 7 / 4635 | 0 / 4635 | KI-2179 |
 | msi:automation, db, format, patch, record, source, suminfo | pass | 0 | 0 | automation 865 vs 1036 and patch 124 vs 293 checks (skips) |
 | msxml3:httpreq | timeout | 0 / no output | 0 / 417 | KI-2181 |
+
 | msxml3:domdoc, saxreader, schema, xmldoc, xmlparser, xmlview | pass | 0 | 0 | |
 | gdiplus:font | crash 0xc000008e | 0 / no output | 0 / 770 | FP trap in a user callback, resume at unmapped rip (KI-2175) |
 | gdiplus:brush | timeout | 0 / no output | 0 / 1178 | KI-2175 (same fault at 23.559 s) |
@@ -1498,6 +1533,7 @@ Per unit, sweep1/sweep2 (failures: summary count; `*` = no summary line, failing
 | oleaut32:olepicture | 2 | 2 | 0 | IDI_APPLICATION icon (KI-2056) |
 | oleaut32: dispatch, safearray, tmarshal, typelib, usrmarshal, varformat, vartest, vartype | 0 | 0 | 0 | pass |
 | rpcrt4: cstub, generated, ndr_marshall, rpc, rpc_async, server | 0 | 0 | 0 | pass |
+
 | shell32:brsfolder | 0 | 0 | 3 |  |
 | shell32:ebrowser | 0 | 0 | 57 |  |
 | shell32:recyclebin | 2 | 2 | 0 | size/count 0 after delete-to-recycle (KI-2352) |

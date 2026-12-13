@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) enum ServerRequest { CloseHandle, CreateEvent, EventOp, QueryEvent, Select, CreateMutex, ReleaseMutex, QueryMutex, CreateSemaphore, ReleaseSemaphore, QuerySemaphore, CreateMapping, OpenMapping, GetMappingInfo, GetImageMapAddress, MapView, GetImageViewInfo, UnmapView, GetNextConsoleRequest }
+pub(super) enum ServerRequest { CloseHandle, CreateEvent, EventOp, QueryEvent, Select, CreateMutex, ReleaseMutex, QueryMutex, CreateSemaphore, ReleaseSemaphore, QuerySemaphore, CreateMapping, OpenMapping, GetMappingInfo, GetImageMapAddress, MapView, MapImageView, GetImageViewInfo, UnmapView, GetNextConsoleRequest }
 
 pub(super) fn select_opcode_kind(op: u32) -> Option<u32> {
     match op { SERVER_SELECT_WAIT => Some(0), SERVER_SELECT_WAIT_ALL => Some(1), _ => None }
@@ -25,6 +25,7 @@ pub(super) fn server_request_kind(request: u32) -> Option<ServerRequest> {
         SERVER_REQ_GET_MAPPING_INFO => Some(ServerRequest::GetMappingInfo),
         SERVER_REQ_GET_IMAGE_MAP_ADDRESS => Some(ServerRequest::GetImageMapAddress),
         SERVER_REQ_MAP_VIEW => Some(ServerRequest::MapView),
+        SERVER_REQ_MAP_IMAGE_VIEW => Some(ServerRequest::MapImageView),
         SERVER_REQ_GET_IMAGE_VIEW_INFO => Some(ServerRequest::GetImageViewInfo),
         SERVER_REQ_UNMAP_VIEW => Some(ServerRequest::UnmapView),
         SERVER_REQ_GET_NEXT_CONSOLE_REQUEST => Some(ServerRequest::GetNextConsoleRequest),
@@ -86,9 +87,16 @@ pub(super) fn unix_handle_to_fd(args: u64) -> u64 {
     let Ok(output_fd) = uaccess::get_user_u64(output_fd_address) else { return STATUS_INVALID_PARAMETER; };
     let Ok(output_options) = uaccess::get_user_u64(output_options_address) else { return STATUS_INVALID_PARAMETER; };
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    let object = match cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(raw_handle), None, access) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
-    // An object with no file descriptor behind it is the wrong type here.
-    let Some(file) = object.file() else { return STATUS_OBJECT_TYPE_MISMATCH; };
+    let object = match cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(raw_handle), None, access) {
+        Ok(object) => object,
+        Err(error) => return u64::from(error.status()),
+    };
+    // File mappings expose their file directly; image mappings expose the
+    // retained file through the section object. Wine's image mapper asks for
+    // this descriptor after `get_mapping_info` so it can copy PE spans into
+    // the view before publishing the image view back to the server.
+    let file = object.file().or_else(|| object.section().and_then(|section| section.file()));
+    let Some(file) = file else { return STATUS_OBJECT_TYPE_MISMATCH; };
     let Some(fdt) = cur.clone_fd_table() else { return STATUS_INVALID_PARAMETER; };
     let Ok(fd) = fdt.alloc(file) else { return STATUS_NO_MEMORY; };
     let options = object.file_info().map(|info| info.options).unwrap_or(0);
@@ -194,7 +202,7 @@ pub(super) fn server_call(args: u64) -> u64 {
     let Ok(request_size) = uaccess::get_user_u32(request_size_address) else { return STATUS_INVALID_PARAMETER; };
     if super::device::is_device_request(request) { return super::device::dispatch(request, args, request_size); }
     let Some(request) = server_request_kind(request) else { return server_reply(args, STATUS_NOT_IMPLEMENTED); };
-    if request_size != 0 && !matches!(request, ServerRequest::Select | ServerRequest::CreateEvent | ServerRequest::CreateMutex | ServerRequest::CreateSemaphore | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::GetNextConsoleRequest) { return server_reply(args, STATUS_INVALID_PARAMETER); }
+    if request_size != 0 && !matches!(request, ServerRequest::Select | ServerRequest::CreateEvent | ServerRequest::CreateMutex | ServerRequest::CreateSemaphore | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::MapImageView | ServerRequest::GetNextConsoleRequest) { return server_reply(args, STATUS_INVALID_PARAMETER); }
     if matches!(request, ServerRequest::Select) { return server_select(args); }
     if matches!(request, ServerRequest::GetNextConsoleRequest) { return super::console::next_console_request(args, request_size); }
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -203,6 +211,7 @@ pub(super) fn server_call(args: u64) -> u64 {
     if matches!(request, ServerRequest::OpenMapping) { return mapping::server_open_mapping(args, request_size, &table); }
     if matches!(request, ServerRequest::GetMappingInfo) { return mapping::server_get_mapping_info(args, &table); }
     if matches!(request, ServerRequest::MapView) { return server_reply(args, mapping::server_map_view(args, &table)); }
+    if matches!(request, ServerRequest::MapImageView) { return server_reply(args, mapping::server_map_image_view(args, &table)); }
     if matches!(request, ServerRequest::GetImageMapAddress) { return mapping::server_get_image_map_address(args, &table); }
     if matches!(request, ServerRequest::GetImageViewInfo) { return mapping::server_get_image_view_info(args, &table); }
     if matches!(request, ServerRequest::UnmapView) { return server_reply(args, mapping::server_unmap_view(args)); }
@@ -302,7 +311,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let (Some(current_address), Some(maximum_address)) = (wine_arg(args, SERVER_REPLY_VALUE), wine_arg(args, SERVER_REPLY_VALUE_TWO)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             if uaccess::put_user_u32(current_address, current).is_err() || uaccess::put_user_u32(maximum_address, maximum).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
         }
-        ServerRequest::Select | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::GetMappingInfo | ServerRequest::GetImageMapAddress | ServerRequest::MapView | ServerRequest::GetImageViewInfo | ServerRequest::UnmapView | ServerRequest::GetNextConsoleRequest => STATUS_INVALID_PARAMETER,
+        ServerRequest::Select | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::GetMappingInfo | ServerRequest::GetImageMapAddress | ServerRequest::MapView | ServerRequest::MapImageView | ServerRequest::GetImageViewInfo | ServerRequest::UnmapView | ServerRequest::GetNextConsoleRequest => STATUS_INVALID_PARAMETER,
     };
     server_reply(args, status)
 }
