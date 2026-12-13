@@ -150,6 +150,7 @@ impl GdiManager {
     /// Fill the interior of one closed point run with the selected brush.
     /// A null brush paints nothing. # C: O(DCs + objects + clipped area)
     pub fn brush_polygon(&mut self,dc:u32,points:&[crate::win32_gdi::Point],mode:u32,shared:Option<PenRasterState>)->Result<(),GdiError>{
+        if self.path_recording(dc)? { return Ok(()); }
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
         let BrushStyle::Solid(color)=self.solid_foreground(dc,state)? else {return Ok(());};
         let mut mapped=alloc::vec::Vec::new();

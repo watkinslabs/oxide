@@ -10,14 +10,14 @@ impl GdiManager {
         let state: &mut DeviceContext = &mut self.dcs.iter_mut().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
         let path = state.paths.closed.take().ok_or(GdiError::InvalidDimensions)?;
         let flat = flatten::flatten(&path)?;
-        let region = if interior { Some(flatten::to_region(&flat, mode)?) } else { None };
+        let region = if interior && !flat.is_empty() { Some(flatten::to_region(&flat, mode)?) } else { None };
         Ok((flat, region))
     }
 
     /// Paint the path interior with the selected brush; the path is consumed. # C: O(scan conversion + pixels)
     pub fn fill_path(&mut self, dc: u32) -> Result<(), GdiError> {
-        let (_, region) = self.take_flat_path(dc, true)?;
-        let region = region.ok_or(GdiError::NoSuchObject)?;
+        let (flat, region) = self.take_flat_path(dc, true)?;
+        let Some(region) = region else { return if flat.is_empty() { Ok(()) } else { Err(GdiError::NoSuchObject) }; };
         self.fill_region_coverage(dc, &region)
     }
 

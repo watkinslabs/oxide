@@ -140,12 +140,85 @@ impl GdiManager {
         if kind == PIE { points.push(centre); }
         if points.len() < 2 { return Ok(()); }
         let closed = kind == CHORD || kind == PIE;
+        if self.path_recording(dc)? {
+            self.record_arc_path(dc, device, start_device, end_device, attr.page.arc_direction,
+                kind == ARC_TO, kind == PIE, closed)?;
+            if kind == ARC_TO {
+                if let Some(last) = points.last().copied() {
+                    let logical = attr.dp_to_lp(last);
+                    self.set_text_position_without_path(dc, (logical.x, logical.y))?;
+                }
+            }
+            return Ok(());
+        }
         self.draw_run(dc, &points, closed, closed)?;
         if kind == ARC_TO {
             if let Some(last) = points.last().copied() {
                 let logical = attr.dp_to_lp(last);
-                self.set_text_position(dc, (logical.x, logical.y))?;
+                self.set_text_position_without_path(dc, (logical.x, logical.y))?;
             }
+        }
+        Ok(())
+    }
+
+    fn record_arc_path(&mut self, dc: u32, rect: Rect, start: Point, end: Point, direction: u32,
+        join: bool, pie: bool, close: bool) -> Result<(), GdiError> {
+        let left = f64::from(rect.left);
+        let top = f64::from(rect.top);
+        let right = f64::from(rect.right - 1);
+        let bottom = f64::from(rect.bottom - 1);
+        let normalize = |point: Point| {
+            ((f64::from(point.x) - left) / (right - left) * 2.0 - 1.0,
+                (f64::from(point.y) - top) / (bottom - top) * 2.0 - 1.0)
+        };
+        let (sx, sy) = normalize(start);
+        let (ex, ey) = normalize(end);
+        let angle_start = atan2_approx(sy, sx);
+        let mut angle_end = atan2_approx(ey, ex);
+        let clockwise = direction == crate::win32_gdi::AD_CLOCKWISE;
+        if clockwise { if angle_end <= angle_start { angle_end += 2.0 * core::f64::consts::PI; } }
+        else if angle_end >= angle_start { angle_end -= 2.0 * core::f64::consts::PI; }
+        let point = |angle: f64| {
+            let (cos, sin) = cos_sin(angle);
+            Point { x: crate::win32_gdi::gdi_round(left + (right - left) * 0.5 * (cos + 1.0)),
+                y: crate::win32_gdi::gdi_round(top + (bottom - top) * 0.5 * (sin + 1.0)) }
+        };
+        let mut controls = Vec::new();
+        controls.try_reserve(15).map_err(|_| GdiError::HandleLimit)?;
+        let mut first = true;
+        let mut angle = angle_start;
+        while first || (clockwise && angle < angle_end) || (!clockwise && angle > angle_end) {
+            let boundary_quadrant = if clockwise {
+                floor_f64(angle / (core::f64::consts::PI / 2.0)) + 1.0
+            } else {
+                ceil_f64(angle / (core::f64::consts::PI / 2.0)) - 1.0
+            };
+            let boundary = boundary_quadrant * (core::f64::consts::PI / 2.0);
+            let next = if clockwise { boundary.min(angle_end) } else { boundary.max(angle_end) };
+            let half = (next - angle) / 2.0;
+            let a = if half.abs() < 1.0e-8 { 0.0 }
+                else { let (cos_half, sin_half) = cos_sin(half);
+                    4.0 / 3.0 * (1.0 - cos_half) / sin_half };
+            let (c0, s0) = cos_sin(angle);
+            let (c3, s3) = cos_sin(next);
+            let p3 = point(next);
+            let c1 = point_from_norm(left, top, right, bottom, c0 - a * s0, s0 + a * c0);
+            let c2 = point_from_norm(left, top, right, bottom, c3 + a * s3, s3 - a * c3);
+            controls.extend_from_slice(&[c1, c2, p3]);
+            angle = next;
+            first = false;
+            if (angle - angle_end).abs() < 1.0e-8 { break; }
+        }
+        let start = point(angle_start);
+        let controls: Vec<crate::win32_gdi::region::scan::Point> = controls.into_iter()
+            .map(|point| crate::win32_gdi::region::scan::Point { x: point.x, y: point.y }).collect();
+        self.path_curve_run(dc, crate::win32_gdi::region::scan::Point { x: start.x, y: start.y },
+            &controls, join, close && !pie)?;
+        if pie {
+            let centre = crate::win32_gdi::region::scan::Point {
+                x: ((rect.left + rect.right) / 2), y: ((rect.top + rect.bottom) / 2) };
+            self.path_line_to(dc, centre.x, centre.y)?;
+            self.close_figure(dc)?;
         }
         Ok(())
     }
@@ -171,7 +244,7 @@ impl GdiManager {
         let result = self.arc_internal(dc, ARC_TO, rect, first, last);
         self.set_arc_direction(dc, previous)?;
         result?;
-        self.set_text_position(dc, (last.x, last.y))?;
+        self.set_text_position_without_path(dc, (last.x, last.y))?;
         Ok(())
     }
 
@@ -267,6 +340,14 @@ impl GdiManager {
                     device.try_reserve(run.len()).map_err(|_| GdiError::HandleLimit)?;
                     for point in run { device.push(attr.lp_to_dp(*point)); }
                     let polygon = function == POLY_POLYGON;
+                    if self.path_recording(dc)? {
+                        if device.len() >= 2 {
+                            self.path_move_to(dc, device[0].x, device[0].y)?;
+                            for point in &device[1..] { self.path_line_to(dc, point.x, point.y)?; }
+                            if polygon { self.close_figure(dc)?; }
+                        }
+                        continue;
+                    }
                     self.draw_run_with_pen(dc, &device, polygon, polygon, pen)?;
                 }
                 Ok(())
@@ -295,6 +376,30 @@ impl GdiManager {
             _ => Err(GdiError::InvalidDimensions),
         }
     }
+}
+
+fn point_from_norm(left: f64, top: f64, right: f64, bottom: f64, x: f64, y: f64) -> Point {
+    Point { x: crate::win32_gdi::gdi_round(left + (right - left) * 0.5 * (x + 1.0)),
+        y: crate::win32_gdi::gdi_round(top + (bottom - top) * 0.5 * (y + 1.0)) }
+}
+
+fn atan2_approx(y: f64, x: f64) -> f64 {
+    let pi = core::f64::consts::PI;
+    let half_pi = pi / 2.0;
+    if x == 0.0 { return if y >= 0.0 { half_pi } else { -half_pi }; }
+    let z = y / x;
+    let atan = z / (1.0 + 0.28 * z * z);
+    if x > 0.0 { atan } else if y >= 0.0 { atan + pi } else { atan - pi }
+}
+
+fn floor_f64(value: f64) -> f64 {
+    let integer = trunc(value);
+    if value < integer { integer - 1.0 } else { integer }
+}
+
+fn ceil_f64(value: f64) -> f64 {
+    let integer = trunc(value);
+    if value > integer { integer + 1.0 } else { integer }
 }
 
 /// A type array admits a move, a line with or without a close, or exactly

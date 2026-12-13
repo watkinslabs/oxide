@@ -28,6 +28,8 @@ pub(crate) fn fill_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.f
 pub(crate) fn stroke_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.stroke_path(dc)) }
 /// # C: O(processes + scan conversion + pixels)
 pub(crate) fn stroke_and_fill_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.stroke_and_fill_path(dc)) }
+/// Widen the closed path using the selected pen outline. # C: O(processes + path points)
+pub(crate) fn widen_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.widen_path(dc)) }
 
 /// Owned copy of the closed path, taken before any usercopy. # C: O(processes + DCs + path points)
 pub(crate) fn path_snapshot(dc: u32) -> Result<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>, usize), u64> {
@@ -43,6 +45,12 @@ pub(crate) fn path_snapshot(dc: u32) -> Result<(alloc::vec::Vec<u8>, alloc::vec:
 
 /// Convert and consume the closed path into an owned region. # C: O(processes + scan conversion)
 pub(crate) fn path_region(dc: u32) -> Result<PaintRegion, u64> { with_owner(|state| state.path_to_region(dc)) }
+
+/// Distinguish a deliberately empty closed path from an absent or open path;
+/// the former preserves LastError when a conversion refuses it. # C: O(DCs)
+pub(crate) fn empty_closed_path(dc: u32) -> Result<bool, u64> {
+    with_owner(|state| state.path_points(dc).map(|(points, _)| points.is_empty()))
+}
 
 /// Region shape creation publishes an identity through the shared lifetime transaction. # C: O(processes + shape rows)
 pub(crate) fn create_elliptic_region(rect: Rect) -> Result<u32, u64> {

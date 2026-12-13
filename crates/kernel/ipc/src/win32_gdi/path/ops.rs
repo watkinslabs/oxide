@@ -75,6 +75,18 @@ impl GdiManager {
         Ok(())
     }
 
+    /// Replace the closed path with its selected-pen outline. # C: O(N_points)
+    pub fn widen_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        let attr = self.dc_attr(dc)?;
+        let pen = self.selected_pen(dc)?;
+        let state = self.path_dc_mut(dc)?;
+        let path = state.paths.closed.as_ref().ok_or(GdiError::InvalidDimensions)?;
+        let flat = flatten::flatten(path)?;
+        let widened = super::super::pen::wide::outline_path(&flat, &pen, &attr)?;
+        state.paths.closed = Some(widened);
+        Ok(())
+    }
+
     /// Convert and consume the closed path, leaving the DC with no path. # C: O(scan conversion)
     pub fn path_to_region(&mut self, dc: u32) -> Result<PaintRegion, GdiError> {
         let mode = self.path_dc_ref(dc)?.paths.poly_fill_mode;
@@ -104,6 +116,21 @@ impl GdiManager {
         let state = self.path_dc_mut(dc)?;
         let Some(path) = state.paths.open.as_mut() else { return Ok(false); };
         path.line_to(&[Point { x, y }], record::PT_LINETO)?; Ok(true)
+    }
+
+    /// Record cubic arc controls, joining the first point or starting a figure. # C: O(segments)
+    pub fn path_curve_run(&mut self, dc: u32, start: Point, controls: &[Point], join: bool,
+        close: bool) -> Result<bool, GdiError> {
+        if controls.is_empty() || controls.len() % 3 != 0 { return Err(GdiError::InvalidDimensions); }
+        let state = self.path_dc_mut(dc)?;
+        let Some(path) = state.paths.open.as_mut() else { return Ok(false); };
+        if join { path.line_to(&[start], record::PT_LINETO)?; }
+        else { path.record_move_to(start)?; }
+        let segments = controls.len() / 3;
+        for (index, points) in controls.chunks_exact(3).enumerate() {
+            path.bezier_to(points, close && index + 1 == segments)?;
+        }
+        Ok(true)
     }
 
     /// Record a closed rectangle figure while a path is open. # C: O(DCs)

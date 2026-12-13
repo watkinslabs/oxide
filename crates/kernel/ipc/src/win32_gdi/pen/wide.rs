@@ -8,6 +8,7 @@ use crate::win32_window::{PaintRegion, WindowRect};
 use super::super::region::scan::{poly_polygon_region, Point, ALTERNATE};
 use super::super::region::shapes::elliptic_region;
 use super::super::GdiError;
+use super::super::{DcAttr, GdiPath};
 use super::ext::{PS_ENDCAP_MASK, PS_ENDCAP_ROUND, PS_ENDCAP_SQUARE, PS_ENDCAP_FLAT, PS_JOIN_MASK, PS_JOIN_ROUND,
     PS_JOIN_MITER, PS_JOIN_BEVEL, MAX_STYLE_ENTRIES, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE};
 use super::{Pen, PS_NULL};
@@ -357,6 +358,54 @@ pub fn device_width(attr: &crate::win32_gdi::DcAttr, width: u32) -> i32 {
     let (dx, dy) = (f64::from(end.x) - f64::from(origin.x), f64::from(end.y) - f64::from(origin.y));
     let length = sqrt(dx * dx + dy * dy);
     (if length >= f64::from(i32::MAX) { i32::MAX } else { length as i32 }).max(1)
+}
+
+fn offset(point: Point, dx: i32, dy: i32, radius: f64, side: f64) -> Point {
+    let length = hypot(dx, dy);
+    if length == 0.0 { return point; }
+    let x = f64::from(point.x) - f64::from(dy) * radius * side / length;
+    let y = f64::from(point.y) + f64::from(dx) * radius * side / length;
+    Point { x: super::super::gdi_round(x), y: super::super::gdi_round(y) }
+}
+
+fn join_offset(points: &[Point], index: usize, close: bool, radius: f64, side: f64) -> Point {
+    let count = points.len();
+    let previous = if index == 0 { if close { count - 1 } else { 0 } } else { index - 1 };
+    let next = if index + 1 == count { if close { 0 } else { count - 1 } } else { index + 1 };
+    let first = offset(points[index], points[index].x - points[previous].x, points[index].y - points[previous].y, radius, side);
+    let second = offset(points[index], points[next].x - points[index].x, points[next].y - points[index].y, radius, side);
+    Point { x: super::super::gdi_round((f64::from(first.x) + f64::from(second.x)) / 2.0),
+        y: super::super::gdi_round((f64::from(first.y) + f64::from(second.y)) / 2.0) }
+}
+
+/// Replace each flattened stroke with its two-sided pen outline. # C: O(N_points)
+pub fn outline_path(path: &GdiPath, pen: &Pen, attr: &DcAttr) -> Result<GdiPath, GdiError> {
+    if pen.style == PS_NULL { return Err(GdiError::InvalidDimensions); }
+    let radius = f64::from(device_width(attr, pen.width)) / 2.0;
+    let (points, flags) = (path.points(), path.flags());
+    let mut out = GdiPath::open(path.position());
+    let mut start = 0usize;
+    for end in 1..=points.len() {
+        if end != points.len() && flags[end] & !super::super::PT_CLOSEFIGURE != super::super::PT_MOVETO { continue; }
+        let figure = &points[start..end];
+        if figure.len() >= 2 {
+            let close = flags[end - 1] & super::super::PT_CLOSEFIGURE != 0;
+            let mut left = Vec::new();
+            let mut right = Vec::new();
+            left.try_reserve_exact(figure.len()).map_err(|_| GdiError::HandleLimit)?;
+            right.try_reserve_exact(figure.len()).map_err(|_| GdiError::HandleLimit)?;
+            for index in 0..figure.len() {
+                left.push(join_offset(figure, index, close, radius, 1.0));
+                right.push(join_offset(figure, index, close, radius, -1.0));
+            }
+            for (index, point) in left.iter().chain(right.iter().rev()).enumerate() {
+                out.push_raw(*point, if index == 0 { super::super::PT_MOVETO } else { super::super::PT_LINETO })?;
+            }
+            if close { out.close_figure(); }
+        }
+        start = end;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

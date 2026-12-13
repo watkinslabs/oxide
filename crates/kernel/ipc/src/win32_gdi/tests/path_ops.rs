@@ -20,6 +20,18 @@ fn a_path_is_readable_only_after_it_is_closed() {
 }
 
 #[test]
+fn widening_a_closed_polyline_replaces_it_with_an_outline() {
+    let (mut g, dc) = dc();
+    g.begin_path(dc).unwrap();
+    g.path_line_to(dc, 5, 5).unwrap();
+    g.path_line_to(dc, 20, 5).unwrap();
+    g.path_line_to(dc, 20, 20).unwrap();
+    g.end_path(dc).unwrap();
+    g.widen_path(dc).unwrap();
+    assert!(g.path_points(dc).unwrap().0.len() > 6);
+}
+
+#[test]
 fn ending_without_an_open_recording_fails() {
     let (mut g, dc) = dc();
     assert_eq!(g.end_path(dc), Err(GdiError::InvalidDimensions));

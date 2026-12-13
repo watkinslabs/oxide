@@ -1,3 +1,42 @@
+## B4186 GDI path quadrant-split arc and AngleArc cursor rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 114/3 | 0/0 | 2052 |
+
+The path recorder now follows the reference arc construction: one cubic per
+ellipse quadrant, with ArcTo and AngleArc cursor updates kept out of the path
+move state. `arcto_path` and `anglearc_path` pass; the remaining failures are
+in `all_funcs_path`, primarily mixed PolyBezier/PolyPolygon path ordering.
+Raw evidence: /home/nd/oxide/lane-scratch/B4186-gdi-path-anglearc-cursor/{baseline,oxide}/results.tsv.
+
+## B4180 GDI generic polyline path-recording experiment — reverted — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 176/4 | 0/0 | 2013 |
+
+Recording every internal pen polyline changed ArcTo and AngleArc flattened
+samples into hundreds of line entries. The wiring was replaced with entry-point
+path capture and the regression is retained only as negative evidence.
+Raw evidence: /home/nd/oxide/lane-scratch/B4180-gdi-path-polyline-widen/{baseline,oxide}/results.tsv.
+
+## B4178 GDI empty closed-path error rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 56/3 | 0/0 | 1855 |
+
+Empty closed paths now preserve LastError on conversion refusal, while missing/open paths report `ERROR_CAN_NOT_COMPLETE`. The four B4177 wrong-error failures are gone. Raw evidence: /home/nd/oxide/lane-scratch/B4178-gdi-path-empty-errors/{baseline,oxide}/results.tsv.
+
+## B4177 GDI path error-state and empty-path rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 60/3 | 0/0 | 1855 |
+
+Path failures now report `ERROR_CAN_NOT_COMPLETE`, and empty closed FillPath/StrokeAndFillPath consume successfully. Raw evidence: /home/nd/oxide/lane-scratch/B4177-gdi-path-error-state/{baseline,oxide}/results.tsv.
+
 ## B4176 GDI PolyDraw consecutive-moveto rerun — 2026-12-13
 
 Focused result from the full runner before its unrelated guest allocator fault:
