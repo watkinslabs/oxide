@@ -615,6 +615,13 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         Ok(_vp) if disposition.rejects_existing() => return STATUS_OBJECT_NAME_COLLISION,
         Ok(vp) => (vp, false),
         Err(rv) if disposition.allows_missing() && rv == -(Errno::Enoent.as_i32() as i64) => {
+            // Validate the spelling before creating the missing final name.
+            // A plain create of `name\\` is STATUS_OBJECT_NAME_INVALID; it
+            // must not leave a regular file behind for the following
+            // FILE_DIRECTORY_FILE create to collide with.
+            if let Some(status) = crate::nt_file_status::trailing_separator_status(syntax.trailing_separator, options, false) {
+                return status;
+            }
             let mut parent_flags = crate::nt_path::windows_lookup_flags();
             parent_flags.parent = true;
             let Ok(parent) = crate::pathresolve::resolve_parent_at_flags(crate::pathresolve::AT_FDCWD, path, parent_flags) else {
