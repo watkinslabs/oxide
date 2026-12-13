@@ -197,3 +197,40 @@ fn mirrored_blits_include_the_origin_pixel_at_either_end() {
         assert_eq!(gdi.pixels(dst).unwrap(), &[3, 2, 1]);
     }
 }
+
+#[test]
+fn gradient_retains_fractional_channel_bits_and_orders_reversed_vertices() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(2, 1).unwrap();
+    let vertices = [
+        TriVertex { x: 0, y: 0, red: 0x00ff, green: 0xffff, blue: 0, alpha: 0x2000 },
+        TriVertex { x: 2, y: 1, red: 0x01ff, green: 0, blue: 0xff00, alpha: 0x8000 },
+    ];
+    for indices in [[0, 1], [1, 0]] {
+        gdi.gradient_fill(dc, &vertices, &indices, GRADIENT_FILL_RECT_H).unwrap();
+        assert_eq!(gdi.pixels(dc).unwrap(), &[0x2000ff00, 0x50017f7f]);
+    }
+}
+
+#[test]
+fn gradient_triangle_shared_diagonal_has_one_owner_in_either_order() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(3, 3).unwrap();
+    let point = |x, y, red| TriVertex { x, y, red, green: 0, blue: 0, alpha: 0 };
+    let v = [point(0,0,256), point(3,0,256), point(0,3,256),
+        point(3,0,512), point(0,3,512), point(3,3,512)];
+    for indices in [[0,1,2,3,4,5], [5,4,3,2,1,0]] {
+        gdi.gradient_fill(dc, &v, &indices, GRADIENT_FILL_TRIANGLE).unwrap();
+        assert_eq!(gdi.pixels(dc).unwrap(), &[65536,65536,65536, 65536,65536,131072, 65536,131072,131072]);
+    }
+}
+
+#[test]
+fn gradient_clips_extreme_coordinates_without_changing_the_interpolation_origin() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1, 1).unwrap();
+    let v = [TriVertex { x: i32::MIN, y: 0, red: 0, green: 0, blue: 0, alpha: 0 },
+        TriVertex { x: i32::MAX, y: 1, red: 0xff00, green: 0, blue: 0, alpha: 0 }];
+    gdi.gradient_fill(dc, &v, &[0, 1], GRADIENT_FILL_RECT_H).unwrap();
+    assert_eq!(gdi.pixels(dc).unwrap(), &[0x007f0000]);
+}

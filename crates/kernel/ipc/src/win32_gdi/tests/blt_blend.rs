@@ -1,5 +1,6 @@
 //! Alpha compositing and gradient interpolation.
 use super::*;
+use super::super::{Rect, gradient::gradient_shapes};
 
 #[test]
 fn the_blend_record_unpacks_from_its_double_word_low_byte_first() {
@@ -78,8 +79,10 @@ fn a_triangle_covers_only_its_interior_and_interpolates_by_area() {
     let shapes = gradient_shapes(&vertices, &[0, 1, 2], GRADIENT_FILL_TRIANGLE).unwrap();
     assert_eq!(shapes[0].bounds(), Rect { left: 0, top: 0, right: 4, bottom: 4 });
     assert_eq!(shapes[0].color_at(0, 0), Some(0x00ff_0000));
-    assert_eq!(shapes[0].color_at(4, 0), Some(0x0000_ff00));
-    assert_eq!(shapes[0].color_at(0, 4), Some(0x0000_00ff));
+    assert_eq!(shapes[0].color_at(4, 0), None);
+    assert_eq!(shapes[0].color_at(3, 0), Some(0x003f_bf00));
+    assert_eq!(shapes[0].color_at(0, 4), None);
+    assert_eq!(shapes[0].color_at(0, 3), Some(0x003f_00bf));
     // A point past the hypotenuse is outside the shape.
     assert_eq!(shapes[0].color_at(3, 3), None);
 }

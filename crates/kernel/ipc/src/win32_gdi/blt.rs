@@ -1,7 +1,8 @@
 //! Source-dependent raster operations between device contexts; 31fk§4.
 //! Module manifest: `rop.rs` owns the ternary raster truth table and the
 //! stretch sampling; `pixel.rs` owns single-pixel read, write and flood fill;
-//! `blend.rs` owns per-pixel alpha, transparency and gradient interpolation;
+//! `blend.rs` owns per-pixel alpha, transparency and gradient inputs;
+//! `gradient.rs` owns gradient coverage, channel stepping and dithering;
 //! `mask.rs` owns the masked and parallelogram copies built on them;
 //! `mono.rs` owns monochrome/colour conversion of a copied source.
 use super::{GdiError, GdiManager, Rect, SharedDcColors};
@@ -11,6 +12,8 @@ mod rop;
 mod pixel;
 #[path = "blt/blend.rs"]
 mod blend;
+#[path = "blt/gradient.rs"]
+mod gradient;
 #[path = "blt/mask.rs"]
 mod mask;
 #[path = "blt/mono.rs"]
@@ -224,20 +227,18 @@ impl GdiManager {
     /// index must name a supplied vertex, and the mode must be one the
     /// reference names. # C: O(DCs + covered pixels)
     pub fn gradient_fill(&mut self, dc: u32, vertices: &[TriVertex], indexes: &[u32], mode: GradientMode) -> Result<(), GdiError> {
-        let shapes = blend::gradient_shapes(vertices, indexes, mode).ok_or(GdiError::InvalidDimensions)?;
+        let shapes = gradient::gradient_shapes(vertices, indexes, mode).ok_or(GdiError::InvalidDimensions)?;
         let mut covered = super::empty_bounds();
         for shape in &shapes { super::add_bounds_rect(&mut covered, &shape.bounds()); }
         self.add_clipped_bounds(dc, covered)?;
+        let format = gradient::Format::for_bitmap(self.dc_bitmap(dc).map(|id| self.bitmap(id)).transpose()?);
         let mut target = self.raster_dc(dc)?;
         let clip = target.bounds();
         for shape in &shapes {
-            let bounds = shape.bounds();
-            for y in bounds.top.max(clip.top)..bounds.bottom.min(clip.bottom) {
-                for x in bounds.left.max(clip.left)..bounds.right.min(clip.right) {
-                    let Some(color) = shape.color_at(x, y) else { continue; };
-                    target.update(x, y, |_| color);
-                }
-            }
+            shape.draw(clip, format, |x, y, color| {
+                let raw = target.pixel_value(color);
+                target.update_raw(x, y, raw);
+            });
         }
         Ok(())
     }
