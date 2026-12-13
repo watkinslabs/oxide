@@ -1,3 +1,15 @@
+## B4184 NT thread skip-attach TLS state — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:thread | 0/3 | 0/3 | unit-specific |
+
+Threads created with `THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH` now retain a
+null TEB TLS-vector pointer until loader initialization, matching suspended
+creation and both direct/native thread owners. The `thread.c:451` failure is
+gone. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4184-nt-thread-basic-status/run`.
+
 ## B4183 NT atom information bounded-copy contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
