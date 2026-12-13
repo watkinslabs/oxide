@@ -1,3 +1,22 @@
+## B4182 NT current full-module audit and environment capacity — 2026-12-13
+
+The fresh post-B4180 `ntdll` lane covered all 27 units. The environment
+capacity correction was then rerun in isolation.
+
+| scope | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll (27 units, before env correction) | 739/21 | 60/22 | 5,422,744 / 5,425,881 |
+| ntdll:env (after env correction) | 0/3 | 0/2 | unit-specific |
+
+The current-directory `UNICODE_STRING.MaximumLength` now uses the Win32
+`MAX_PATH` WCHAR capacity (520 bytes), removing `env.c:450`. The full audit's
+largest actionable rows are `ntdll:file` (255 failures), `ntdll:wow64` (137),
+`ntdll:om` (84), `ntdll:reg` (74), and `ntdll:threadpool` (32). The
+`ntdll:virtual` crash and the known `info.c:686` TEB gap remain separate.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4182-nt-dll-full-current-lane/run` and
+`/home/nd/oxide/lane-scratch/B4182-nt-dll-full-current-lane/env-rerun`.
+
 ## B4180 NT instrumentation-callback status contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
