@@ -40,8 +40,7 @@ pub(crate) fn select_pen_for_current(dc:u64,pen:u64)->u64 {
         let Some(entry)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&current.thread_group))) else {return 0;};
         let before=entry.state.live_handles();
         let Ok(previous)=entry.state.select_pen(dc,pen) else {return 0;};
-        let after=entry.state.live_handles();
-        (entry.client,previous,before.into_iter().filter(|h|!after.contains(h)).collect::<Vec<_>>())
+        (entry.client,previous,entry.state.retired_handles(before))
     };
     if let Some(binding)=binding {for handle in removed {if binding.delete_handle(&gate,handle).is_err(){return 0;}}}
     u64::from(previous)

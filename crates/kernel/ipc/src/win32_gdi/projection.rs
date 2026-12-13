@@ -74,12 +74,18 @@ impl GdiManager {
         self.window_dcs.iter().find(|(_,id)|*id==backing).copied()
     }
 
-    /// Object liveness derives only from canonical storage, including retained selections. # C: O(objects)
+    /// Only full identities are authoritative, including retained selections.
+    /// The owner releases the slot only when it drops the underlying object.
+    /// # C: O(1)
     pub fn contains_object(&self, handle: u32) -> bool {
-        self.stock_description(handle).is_some() || self.dcs.iter().any(|(id, _)| *id == handle)
-            || self.fonts.iter().any(|(id, _)| *id == handle) || self.brushes.iter().any(|(id, _)| *id == handle)
-            || self.regions.iter().any(|(id, _)| *id == handle) || self.pens.iter().any(|(id, _)| *id == handle)
-            || self.bitmaps.iter().any(|(id, _)| *id == handle) || self.palettes.iter().any(|(id, _)| *id == handle)
+        self.resolve_gdi_handle(handle) == Some(handle)
+    }
+
+    /// Filter the prior snapshot in place, including any dependent objects
+    /// collected when their last selection disappeared. # C: O(objects)
+    pub fn retired_handles(&self, mut before: Vec<u32>) -> Vec<u32> {
+        before.retain(|handle| !self.contains_object(*handle));
+        before
     }
 
     /// Owned identity snapshot; no borrowed object escapes publication setup. # C: O(objects)
@@ -88,7 +94,7 @@ impl GdiManager {
             .chain(self.dcs.iter().map(|(id, _)| *id)).chain(self.fonts.iter().map(|(id, _)| *id))
             .chain(self.brushes.iter().map(|(id, _)| *id)).chain(self.regions.iter().map(|(id, _)| *id))
             .chain(self.pens.iter().map(|(id, _)| *id)).chain(self.bitmaps.iter().map(|(id, _)| *id))
-            .chain(self.palettes.iter().map(|(id, _)| *id)).collect()
+            .chain(self.palettes.iter().map(|(id, _)| *id)).chain(self.client_objs.iter().copied()).collect()
     }
 }
 

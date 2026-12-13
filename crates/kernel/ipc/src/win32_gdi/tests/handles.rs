@@ -71,3 +71,26 @@ fn a_reused_slot_never_answers_to_its_retired_handle() {
         state.delete_pen(pen).unwrap();
     }
 }
+
+#[test]
+fn retirement_distinguishes_retained_selections_and_new_generations() {
+    let mut state = GdiManager::new();
+    let dc = state.create_dc(4,4).unwrap();
+    let pen = state.create_pen(0,1,0).unwrap();
+    let old = state.select_pen(dc,pen).unwrap();
+    let client = state.create_client_obj(0x0046_0000).unwrap();
+    let before = state.live_handles();
+    assert!(before.iter().all(|h| state.contains_object(*h)));
+    assert!(!state.contains_object(pen & SLOT_MASK));
+    state.delete_pen(pen).unwrap();
+    assert!(state.retired_handles(before.clone()).is_empty());
+    state.select_pen(dc,old).unwrap();
+    let next = state.create_pen(0,1,0).unwrap();
+    assert_eq!(next & SLOT_MASK, pen & SLOT_MASK);
+    state.delete_client_obj(client).unwrap();
+    let removed = state.retired_handles(before);
+    assert_eq!(removed.len(),2);
+    assert!(removed.contains(&pen) && removed.contains(&client));
+    assert!(state.contains_object(next));
+    assert!(!state.contains_object(pen));
+}

@@ -87,3 +87,34 @@ fn caption_viewport_shift_keeps_metrics_and_text_attributes_available(){
         assert_eq!(binding.set_text_position(dc,base.current_position).unwrap(),base.current_position);
     }
 }
+
+#[test]
+fn retirement_scrubs_client_data_and_cannot_clear_a_replacement_dc() {
+    let (mut g,_,binding) = fixture();
+    let gate = lifecycle::ClientGate;
+    let dc = g.create_dc(8,8).unwrap();
+    binding.publish_dc(&gate,dc,1,8,8,abi::DcText::default()).unwrap();
+    let address = abi::entry_address(binding.table_base,dc&0xffff).unwrap();
+    // The writable client copy is never the source of retired metadata.
+    put_user_u64(address,u64::MAX).unwrap();
+    copy_to_user(address+8,&u32::MAX.to_le_bytes()).unwrap();
+    put_user_u64(address+16,u64::MAX).unwrap();
+    g.delete_object(dc).unwrap();
+    binding.delete_handle(&gate,dc).unwrap();
+    let mut raw = [0;abi::ENTRY_SIZE];
+    copy_from_user(&mut raw,address).unwrap();
+    let retired = abi::HandleEntry::decode(&raw).unwrap();
+    assert_eq!((retired.object_id(),retired.kind,retired.owner,retired.user_pointer),(dc,0,1,0));
+    assert_eq!(bytes(binding,dc),[0;abi::DC_ATTR_SIZE]);
+    let next = g.create_dc(5,9).unwrap();
+    assert_eq!(next&0xffff,dc&0xffff);
+    assert_ne!(next,dc);
+    binding.publish_dc(&gate,next,1,5,9,abi::DcText::default()).unwrap();
+    let attrs = bytes(binding,next);
+    binding.delete_handle(&gate,dc).unwrap();
+    copy_from_user(&mut raw,address).unwrap();
+    let entry = abi::HandleEntry::decode(&raw).unwrap();
+    assert!(entry.client_matches(next));
+    assert!(!entry.client_matches(dc));
+    assert_eq!(bytes(binding,next),attrs);
+}

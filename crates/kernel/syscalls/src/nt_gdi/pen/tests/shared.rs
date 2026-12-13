@@ -21,7 +21,7 @@ fn typed_pen_client_projection_preserves_extended_type_and_has_no_object_pointer
     assert!(g.live_handles().contains(&p));
     let entry=abi::HandleEntry::for_handle(p,42,0).unwrap();let bytes=entry.encode().unwrap();
     let decoded=abi::HandleEntry::decode(&bytes).unwrap();assert_eq!(decoded.kind,0x10);assert_eq!(decoded.extended_type(),0x30);
-    assert_eq!(decoded.user_pointer,0);assert_eq!(&bytes[..8],&[0;8]);assert!(!decoded.stock());
+    assert_eq!(decoded.user_pointer,0);assert_eq!(&bytes[..8],&u64::from(p).to_le_bytes());assert!(!decoded.stock());
     for index in [6,7,8,19]{let h=g.stock_object(index).unwrap().handle;
         let entry=abi::HandleEntry::for_handle(h,42,0).unwrap();assert_eq!(entry.extended_type(),0x30);assert!(entry.stock());}
 }

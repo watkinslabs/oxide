@@ -16,7 +16,7 @@ pub(crate) fn revoke_window_leases_for_current(hwnd: u32) -> Result<(), u64> {
         let mut entries = GDI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)) else { return Ok(()); };
         let before = entry.state.live_handles(); entry.state.revoke_window_leases(hwnd);
-        let removed: Vec<_> = before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect();
+        let removed: Vec<_> = entry.state.retired_handles(before);
         (entry.client, removed)
     };
     let mut result = Ok(());
@@ -45,7 +45,7 @@ pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
         let Ok(dc) = entry.state.acquire_dc_lease(request) else { return 0; };
         let Ok(state) = entry.state.text_state(dc) else { return 0; };
         let reused = before.contains(&dc);
-        let removed: Vec<_> = before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect();
+        let removed: Vec<_> = entry.state.retired_handles(before);
         (dc, state, entry.client, removed, reused)
     };
     let (dc, state, binding, removed, reused) = prepared;
@@ -62,7 +62,7 @@ pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
             if let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)) {
                 let before = entry.state.live_handles();
                 let _ = entry.state.revoke_dc_lease(dc);
-                before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect::<Vec<_>>()
+                entry.state.retired_handles(before)
             } else { Vec::new() }
         };
         if let Some(binding) = binding {
@@ -88,7 +88,7 @@ fn release_current(dc:u32,paint:bool)->bool{
         if paint&&entry.state.clear_paint_clip(dc).is_err(){return false;}
         let Ok(reset) = entry.state.dc_lease_resets_on_release(dc) else { return false; };
         let Ok(state) = entry.state.release_dc_lease_state(dc) else { return false; };
-        let removed: Vec<_> = before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect();
+        let removed: Vec<_> = entry.state.retired_handles(before);
         (entry.client, state, removed, reset, entry.state.lease_window(dc).is_none())
     };
     if let Some(binding) = binding {
