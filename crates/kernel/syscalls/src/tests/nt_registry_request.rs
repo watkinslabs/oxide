@@ -12,6 +12,7 @@ fn record(length: u32, root: u64, attributes: u32) -> [u8; OBJECT_ATTRIBUTES_BYT
 fn the_record_needs_the_x64_length_and_names_root_name_and_attributes() {
     assert_eq!(key_attributes(&record(40, 0, 0)), Err(STATUS_INVALID_PARAMETER));
     assert_eq!(key_attributes(&record(48, 7, 0x140)), Ok(KeyAttributes { root: 7, object_name: 0x1000, attributes: 0x140 }));
+    assert_eq!(key_attributes(&record(56, 7, 0x140)), Err(STATUS_INVALID_PARAMETER));
 }
 
 #[test]
