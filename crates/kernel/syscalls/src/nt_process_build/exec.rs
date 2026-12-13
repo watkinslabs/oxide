@@ -176,6 +176,7 @@ fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Resul
     sched::initialize_current_process(cur);
     cur.set_nt_peb(process.environment.peb.as_u64());
     cur.set_nt_teb(process.environment.teb.as_u64());
+    cur.set_nt_start_address(process.image.entry.as_u64());
     cur.thread_group.set_nt_thread_start(process.thread_start);
     // The native side runs first and enters the runtime through `START`.
     cur.nt_native_thread.begin_start();
