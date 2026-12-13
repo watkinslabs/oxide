@@ -653,6 +653,11 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     // write access was asked for; the reference reaches the same result by
     // retrying the failed writable open.
     let is_directory = resolved.inode().file_type() == vfs::FileType::Directory;
+    // The overwrite-style dispositions are invalid for an existing directory
+    // opened with FILE_DIRECTORY_FILE; they are not writable directory opens.
+    if !created && is_directory && options & FILE_DIRECTORY_FILE != 0 && disposition.truncates_existing() {
+        return STATUS_INVALID_PARAMETER;
+    }
     if let Some(status) = crate::nt_file_status::trailing_separator_status(syntax.trailing_separator, options, is_directory) { return status; }
     // The directory options are answered from what the name turned out to be,
     // never from its spelling.
