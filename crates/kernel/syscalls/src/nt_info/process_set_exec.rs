@@ -96,6 +96,7 @@ fn set_affinity(target: &Task, mask: u64) -> u64 {
     for task in threads_of(target) {
         if task.set_user_affinity(want).is_err() { return INVALID_PARAMETER; }
     }
+    target.thread_group.set_nt_process_affinity(want);
     SUCCESS
 }
 

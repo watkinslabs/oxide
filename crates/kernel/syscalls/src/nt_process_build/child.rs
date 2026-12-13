@@ -125,6 +125,8 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
         Ok(task) => task,
         Err(_) => return Err(NO_MEMORY),
     };
+    let parent = parent.unwrap_or(cur);
+    child.thread_group.set_nt_process_affinity(parent.thread_group.nt_process_affinity());
     if child.alloc_pid_mappings(&[], true).is_err() { return Err(NO_MEMORY); }
     ids.process.bind_process(&child.thread_group);
     ids.thread.bind_thread(&child);
@@ -163,7 +165,6 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
     // child without membership could create no window that resolves against
     // the desktop root, and inheriting the objects rather than their names is
     // what keeps one canonical hierarchy instead of a per-process lookup.
-    let parent = parent.unwrap_or(cur);
     child.thread_group.nt_parent_pid.store(sched::nt_cid::process_id(&parent.thread_group), core::sync::atomic::Ordering::Release);
     if let Err(error) = crate::nt_process_create::inherit_desktop_membership(parent, &child) {
         return Err(crate::nt_process_create::refused(error.stage()));

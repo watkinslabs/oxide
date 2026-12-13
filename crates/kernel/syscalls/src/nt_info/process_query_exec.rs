@@ -49,7 +49,7 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32, ret_len: u64) -> u64
 fn produce(record: Record, cur: &Task, target: &Task) -> (Vec<u8>, Option<u64>) {
     let group = &target.thread_group;
     let config = group.nt_sched_config();
-    let affinity = target.affinity_snapshot().low_word() & system_affinity();
+    let affinity = target.thread_group.nt_process_affinity().low_word() & system_affinity();
     let bytes: Vec<u8> = match record {
         Record::Basic => {
             let exit = group.nt_exit_code.get().unwrap_or(records::STILL_ACTIVE);

@@ -53,6 +53,11 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
     if record == Record::IdealProcessor { return SUCCESS; }
     let Target::Handle(access) = contract.target else { return INVALID_PARAMETER; };
     let target = match thread(cur, handle, access) { Ok(target) => target, Err(status) => return status };
+    let requested_mask = cpu::CpuMask::from_words(&[mask]);
+    if matches!(record, Record::AffinityMask | Record::GroupInformation)
+        && !requested_mask.is_subset_of(target.thread_group.nt_process_affinity()) {
+        return INVALID_PARAMETER;
+    }
     if record == Record::ImpersonationToken { return impersonate(cur, &target, quad(0)); }
     let permit = cur.has_cap(sched::cap::SYS_NICE);
     let request = match record {

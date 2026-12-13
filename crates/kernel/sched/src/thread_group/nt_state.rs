@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use core::sync::atomic::Ordering;
 
 use sync::Spinlock;
 
@@ -6,6 +7,14 @@ use super::ThreadGroup;
 use crate::Task;
 
 impl ThreadGroup {
+    /// Read the process-wide NT affinity requested for this group. # C: O(words)
+    pub fn nt_process_affinity(&self) -> cpu::CpuMask {
+        self.nt_process_affinity.load(Ordering::Acquire)
+    }
+    /// Publish the process-wide NT affinity after all member threads accept it. # C: O(words)
+    pub fn set_nt_process_affinity(&self, mask: cpu::CpuMask) {
+        self.nt_process_affinity.store(mask, Ordering::Release);
+    }
     /// Access this process's native object table. # C: O(1)
     pub fn nt_handles(&self) -> &crate::nt_object::NtHandleTable { &self.nt_handles }
     pub(crate) fn with_nt_sched<R>(&self,
