@@ -72,3 +72,17 @@ fn a_polyline_adds_every_vertex_widened_by_the_pen_reach() {
     gdi.poly_poly_draw(dc, &points, &[3], POLY_POLYLINE).unwrap();
     assert_eq!(take(&mut gdi, dc), rect(91, 91, 210, 210));
 }
+
+#[test]
+fn memory_bounds_follow_the_bitmap_at_query_time_and_respect_explicit_clips() {
+    let (mut gdi, dc) = accumulating(1, 1);
+    let bitmap = gdi.create_bitmap(64, 64, 1, 32, None).unwrap();
+    gdi.set_text_position(dc,(20,20)).unwrap();
+    gdi.pen_line_to(dc,(50,40),None).unwrap();
+    assert_eq!(gdi.get_bounds_rect(dc,true,0).unwrap().1, rect(20,20,1,1));
+    gdi.select_bitmap(dc,bitmap).unwrap();
+    assert_eq!(take(&mut gdi,dc), rect(20,20,51,41));
+    gdi.intersect_clip_rect(dc,rect(10,10,32,32).unwrap()).unwrap();
+    gdi.pen_line_to(dc,(5,5),None).unwrap();
+    assert_eq!(take(&mut gdi,dc), rect(10,10,32,32));
+}

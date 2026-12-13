@@ -63,7 +63,7 @@ impl GdiManager {
     /// Canonical release policy; queried before disabling the lease. # C: O(DCs)
     pub fn dc_lease_resets_on_release(&self, dc:u32)->Result<bool,GdiError>{
         let state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
-        let lease=state.lease.as_ref().filter(|lease|lease.active).ok_or(GdiError::NoSuchObject)?;
+        let lease=state.lease.as_ref().filter(|lease|lease.active && lease.backing != 0).ok_or(GdiError::NoSuchObject)?;
         Ok(lease.owner==LeaseOwner::Cached&&lease.flags&DCX_NORESETATTRS==0)
     }
     /// Drawing/query admission excludes disabled cached DCEs but preserves their object identity. # C: O(DCs)
@@ -78,6 +78,22 @@ impl GdiManager {
         if backing.lease.is_some() || request.width < 0 || request.height < 0
             || request.origin.0.checked_add(request.width).is_none()
             || request.origin.1.checked_add(request.height).is_none() { return Err(GdiError::InvalidDimensions); }
+        let owner = if request.flags & DCX_CACHE != 0 { LeaseOwner::Cached } else { request.owner };
+        if owner != LeaseOwner::Cached { request.flags |= DCX_NORESETATTRS; }
+        let reuse = self.dcs.iter().position(|(_, state)| state.lease.as_ref().is_some_and(|lease|
+            lease.owner == owner && (owner != LeaseOwner::Cached || !lease.active)));
+        // A private or class DC retains its transferred screen region across
+        // plain GetDC calls on the same window. Recompute coverage against
+        // the fresh visibility and origin, never a previously clipped copy.
+        let previous = reuse.and_then(|i| self.dcs[i].1.lease.as_ref());
+        let same_window = previous.is_some_and(|lease| lease.hwnd == request.hwnd);
+        let clip_flags = DCX_INTERSECTRGN | DCX_EXCLUDERGN;
+        if owner != LeaseOwner::Cached && request.flags & clip_flags == 0 {
+            if let Some(lease) = previous.filter(|_| same_window) {
+                request.flags |= lease.flags & clip_flags;
+                request.clip_handle = lease.clip_handle.unwrap_or(0);
+            }
+        }
         let consumes = request.flags & (DCX_INTERSECTRGN | DCX_EXCLUDERGN) != 0;
         let clip_handle = (consumes && request.clip_handle != 0).then_some(request.clip_handle);
         if consumes {
@@ -85,10 +101,6 @@ impl GdiManager {
             if request.flags & DCX_INTERSECTRGN != 0 { intersect(&mut request.visible, &extra)?; }
             else { request.visible.subtract(&extra).map_err(|_| GdiError::HandleLimit)?; }
         }
-        let owner = if request.flags & DCX_CACHE != 0 { LeaseOwner::Cached } else { request.owner };
-        if owner != LeaseOwner::Cached { request.flags |= DCX_NORESETATTRS; }
-        let reuse = self.dcs.iter().position(|(_, state)| state.lease.as_ref().is_some_and(|lease|
-            lease.owner == owner && (owner != LeaseOwner::Cached || !lease.active)));
         let (handle, index) = if let Some(index) = reuse { (self.dcs[index].0, index) } else {
             self.dcs.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
             let handle = self.allocate(DcKind::Display.handle_type())?;
@@ -98,8 +110,11 @@ impl GdiManager {
             (handle, self.dcs.len() - 1)
         };
         let old_clip = self.dcs[index].1.lease.as_ref().and_then(|lease| lease.clip_handle);
-        if let Some(old) = old_clip.filter(|old| Some(*old) != clip_handle) { let _ = self.delete_region(old); }
+        // Switching a class DC to another window detaches the previous
+        // region without deleting the application's region handle.
+        if let Some(old) = old_clip.filter(|old| same_window && Some(*old) != clip_handle) { let _ = self.delete_region(old); }
         let state = &mut self.dcs[index].1;
+        if !same_window { state.paint_clip = None; }
         state.width = request.width; state.height = request.height;
         state.attr.set_vis_rect(request.width, request.height);
         state.lease = Some(DcLease { hwnd: request.hwnd, backing: request.backing, origin: request.origin,
@@ -111,7 +126,7 @@ impl GdiManager {
     /// # C: O(N_dcs)
     pub fn lease_window(&self, dc: u32) -> Option<u32> {
         let (_, state) = self.dcs.iter().find(|(id, _)| *id == dc)?;
-        state.lease.as_ref().filter(|lease| lease.active).map(|lease| lease.hwnd)
+        state.lease.as_ref().filter(|lease| lease.active && lease.backing != 0).map(|lease| lease.hwnd)
     }
 
     /// Release disables cached attributes, never the backing surface. HWND is intentionally not a lookup key.
@@ -125,7 +140,7 @@ impl GdiManager {
     pub fn release_dc_lease_state(&mut self, dc: u32) -> Result<super::TextState, GdiError> {
         let index = self.dcs.iter().position(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?;
         let state = &mut self.dcs[index].1;
-        let lease = state.lease.as_mut().filter(|lease| lease.active).ok_or(GdiError::NoSuchObject)?;
+        let lease = state.lease.as_mut().filter(|lease| lease.active && lease.backing != 0).ok_or(GdiError::NoSuchObject)?;
         if lease.owner != LeaseOwner::Cached { return self.text_state(dc); }
         let clip = lease.clip_handle.take();
         if lease.flags & DCX_NORESETATTRS == 0 {

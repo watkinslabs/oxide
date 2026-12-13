@@ -23,7 +23,13 @@ pub(crate) fn client_damage(bounds: ipc::win32_window::WindowRect, client: ipc::
 /// keeps the alpha byte the surface holds: GDI drawing leaves it zero, and the
 /// display reads it only inside an extended-frame band (`31gd§Extended frame`).
 /// # C: O(damage width * damage height)
+#[cfg(test)]
 pub(crate) fn snapshot(hwnd: u32, sequence: u64, width: i32, height: i32, pixels: &[u32], damage: Damage) -> Result<Record, Error> {
+    snapshot_display(hwnd,sequence,width,height,pixels,damage,None)
+}
+
+/// Apply the virtual display LUT only during frame encoding. # C: O(damage pixels)
+pub(crate) fn snapshot_display(hwnd: u32, sequence: u64, width: i32, height: i32, pixels: &[u32], damage: Damage, gamma: Option<&ipc::win32_gdi::GammaRamp>) -> Result<Record, Error> {
     let width = u32::try_from(width).map_err(|_| Error::Payload)?;
     let height = u32::try_from(height).map_err(|_| Error::Payload)?;
     let row = u32::try_from(damage.right.checked_sub(damage.left).ok_or(Error::Overflow)?).map_err(|_| Error::Payload)?.checked_mul(4).ok_or(Error::Overflow)?;
@@ -38,8 +44,11 @@ pub(crate) fn snapshot(hwnd: u32, sequence: u64, width: i32, height: i32, pixels
     payload.extend_from_slice(&damage.encode());
     for y in damage.top as usize..damage.bottom as usize {
         let start = y * width as usize + damage.left as usize;
-        for pixel in &pixels[start..start + (row / 4) as usize] {
-            payload.extend_from_slice(&pixel.to_le_bytes());
+        let source = &pixels[start..start + (row / 4) as usize];
+        if let Some(ramp) = gamma {
+            for pixel in source { payload.extend_from_slice(&ramp.bgra(pixel.to_le_bytes())); }
+        } else {
+            for pixel in source { payload.extend_from_slice(&pixel.to_le_bytes()); }
         }
     }
     Record::new(Opcode::Frame, sequence, hwnd as u64, payload)

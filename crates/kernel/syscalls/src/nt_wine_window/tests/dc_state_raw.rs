@@ -15,8 +15,8 @@ fn the_calls_the_reference_answers_without_state_report_their_own_constant() {
     assert_eq!(call(FLUSH, &[]), Some(Call::Constant(1)));
     assert_eq!(call(GET_COLOR_ADJUSTMENT, &[7, 0x2000]), Some(Call::Constant(0)));
     assert_eq!(call(SET_COLOR_ADJUSTMENT, &[7, 0x2000]), Some(Call::Constant(0)));
-    assert_eq!(call(GET_DEVICE_GAMMA_RAMP, &[7, 0x2000]), Some(Call::Constant(1)));
-    assert_eq!(call(SET_DEVICE_GAMMA_RAMP, &[7, 0x2000]), Some(Call::Constant(0)));
+    assert_eq!(call(GET_DEVICE_GAMMA_RAMP, &[7, 0x2000]), Some(Call::Gamma { dc:7, address:0x2000, write:false }));
+    assert_eq!(call(SET_DEVICE_GAMMA_RAMP, &[7, 0x2000]), Some(Call::Gamma { dc:7, address:0x2000, write:true }));
     assert_eq!(call(DESCRIBE_PIXEL_FORMAT, &[7, 1, 40, 0x2000]), Some(Call::Constant(0)));
     assert_eq!(call(SWAP_BUFFERS, &[7]), Some(Call::Constant(0)));
 }
@@ -91,6 +91,7 @@ fn a_metafile_dc_is_a_dc_the_attribute_block_can_publish() {
     let mut gdi = ipc::win32_gdi::GdiManager::new();
     let dc = OPEN_METAFILE_DC(&mut gdi, 640, 480).unwrap();
     assert_eq!(ipc::win32_gdi::DcKind::of_handle(dc), Some(ipc::win32_gdi::DcKind::EnhMetafile));
+    assert_eq!(gdi.logical_clip_box(dc), Ok((2, ipc::win32_gdi::Rect { left:0, top:0, right:640, bottom:480 })));
     let state = gdi.text_state(dc).unwrap();
     assert_eq!((state.width, state.height), (0, 0), "a metafile DC owns no surface");
     let attrs = state.attributes;

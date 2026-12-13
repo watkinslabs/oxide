@@ -226,7 +226,25 @@ impl GdiManager {
     pub fn add_clipped_bounds(&mut self,dc:u32,rect:Rect)->Result<(),GdiError>{
         let index=self.dcs.iter().position(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?;
         if !self.dcs[index].1.attr.bounds_enabled{return Ok(());}
-        let Some(clip)=self.dc_raster_clip(dc)?.bounds() else{return Ok(());};
+        // A memory DC can select a larger bitmap before GetBoundsRect.
+        // Its current surface limits stores, but only explicit clips constrain
+        // the accumulated geometry. GetBoundsRect clamps to the live extent.
+        let state = &self.dcs[index].1;
+        let clip = if DcKind::of_handle(dc) == Some(DcKind::Memory) {
+            let mut clips = [&state.clip, &state.meta_clip, &state.paint_clip].into_iter().flatten();
+            let Some(first) = clips.next() else {
+                drop(clips);
+                self.dcs[index].1.attr.accumulate_bounds(rect);
+                return Ok(());
+            };
+            if let Some(second) = clips.next() {
+                let mut region = first.try_copy().map_err(|_| GdiError::HandleLimit)?;
+                intersect(&mut region, second)?;
+                if let Some(last) = clips.next() { intersect(&mut region, last)?; }
+                region.bounds()
+            } else { first.bounds() }
+        } else { self.dc_raster_clip(dc)?.bounds() };
+        let Some(clip) = clip else { return Ok(()); };
         let clipped=Rect{left:rect.left.max(clip.left),top:rect.top.max(clip.top),right:rect.right.min(clip.right),bottom:rect.bottom.min(clip.bottom)};
         self.dcs[index].1.attr.accumulate_bounds(clipped);
         Ok(())

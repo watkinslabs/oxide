@@ -30,10 +30,35 @@ impl GdiManager {
         self.collect_lease_selections();Ok(())
     }
 
+    /// A class DC outlives each window. Class unregistration retires it.
+    /// # C: O(DCs + selected objects)
+    pub fn revoke_class_dc(&mut self, atom: u16) -> Result<(),GdiError> {
+        let dc = self.dcs.iter().find(|(_,state)| state.lease.as_ref()
+            .is_some_and(|lease| lease.owner == LeaseOwner::Class(atom))).map(|(id,_)| *id);
+        if let Some(dc) = dc { self.revoke_dc_lease(dc)?; }
+        Ok(())
+    }
+
     fn revoke_matching(&mut self,mut matches:impl FnMut(&DcLease)->bool){
         let mut index=0;
         while index<self.dcs.len(){
-            if self.dcs[index].1.lease.as_ref().is_some_and(&mut matches){
+            if let Some(lease) = self.dcs[index].1.lease.as_mut().filter(|lease| matches(lease)) {
+                if matches!(lease.owner, LeaseOwner::Class(_)) {
+                    // Keep selections and shared attributes, but sever every link to the HWND.
+                    lease.hwnd = 0;
+                    lease.backing = 0;
+                    lease.origin = (0,0);
+                    lease.visible = PaintRegion::default();
+                    let clip = lease.clip_handle.take();
+                    let state = &mut self.dcs[index].1;
+                    state.width = 0;
+                    state.height = 0;
+                    state.attr.set_vis_rect(0,0);
+                    state.paint_clip = None;
+                    if let Some(region) = clip { let _ = self.delete_region(region); }
+                    index += 1;
+                    continue;
+                }
                 let (handle,state)=self.dcs.remove(index);self.slots.release(handle);
                 if let Some(region)=state.lease.and_then(|lease|lease.clip_handle){let _=self.delete_region(region);}
             }else{index+=1;}

@@ -1,5 +1,33 @@
 # Wine conformance matrix
 
+## B4154 Device contexts and class DC lifetime, 2026-12-12
+
+The final Oxide x64 GNOME KVM run completed 3,969,763 checks with 21/27
+units passing. Stock Wine 11.16 passed 27/27 across 3,969,782 checks.
+Both finished without crashes or timeouts. The third boot reused the second
+boot's stock results for the same 15 upstream units and 12 PE probes.
+See `../lane-scratch/B4154/{vm,vm2,vm3,result3.md,verify.py,summary.txt}`.
+
+| Unit | Ordinary failures | Successful todo_wine assertions | Remaining work |
+|---|---:|---:|---|
+| gdi32:dc | 2 | 2 | WGL pixel formats, KI-2395 and KI-1478 |
+| user32:dce | 2 | 0 | Resize during paint and ScrollWindow viewport, KI-2398 |
+| gdi32:metafile | 62 | 0 | EMF recording and state restoration, KI-2058 |
+| gdi32:gdiobj | 17 | 1 | Object records and UnrealizeObject, KI-2396 |
+| gdi32:bitmap | 0 | 7 | Fixed D3DKMT selection |
+| gdi32:clipping | 0 | 2 | Verify short-header last error, KI-2383 |
+| Total | 83 | 12 | 95 raw Wine failures |
+
+Ordinary gdi32:dc failures fell from 14 to 3 to 2. The 23 other F1691
+units retained their check, skip and failure counts and failure locations.
+The second boot added user32:dce, gdi32:metafile and display_dc. The
+third boot cleared 21 of 23 DCE failures with the other 26 units unchanged.
+The new display_dc probe passed 27/27 on both systems, including class
+reuse, unregistration and gamma readback. Hosted checks covered actual
+frame bytes. Gamma is applied to the process's virtual GDI output only.
+Hardware and other processes' displays are outside this implementation.
+No games or Office applications were launched in this run.
+
 ## F1691 Memory-backed device contexts, 2026-12-12
 
 Stock Wine 11.16 passed 24/24 units across 3,935,681 checks. Oxide x64

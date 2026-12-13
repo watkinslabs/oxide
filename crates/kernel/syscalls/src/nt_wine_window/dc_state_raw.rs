@@ -69,6 +69,7 @@ pub(crate) const MAX_ARGUMENTS: usize = 11;
 pub(crate) enum Call {
     /// A call whose result the reference reports without consulting any state.
     Constant(u64),
+    Gamma { dc:u32, address:u64, write:bool },
     SaveDc { dc: u32 },
     RestoreDc { dc: u32, level: i32 },
     ResetDc { dc: u32 },
@@ -87,10 +88,10 @@ pub(crate) enum Call {
 /// An enhanced-metafile DC is a device context like any other: it is built
 /// through the DC constructor path, so its handle entry carries the shared
 /// attribute block the client records the metafile through. It owns no
-/// surface; the dimensions are ignored. # C: O(1)
+/// surface. Its initial clip comes from the reference display. # C: O(1)
 pub(crate) const OPEN_METAFILE_DC: ipc::win32_gdi::DcConstructor = open_metafile_dc;
-fn open_metafile_dc(state: &mut ipc::win32_gdi::GdiManager, _: i32, _: i32) -> Result<u32, ipc::win32_gdi::GdiError> {
-    state.create_metafile_dc()
+fn open_metafile_dc(state: &mut ipc::win32_gdi::GdiManager, width: i32, height: i32) -> Result<u32, ipc::win32_gdi::GdiError> {
+    state.create_metafile_dc_with_extent(width,height)
 }
 
 /// Every call in this family reports zero when its device context cannot be
@@ -117,10 +118,9 @@ pub(crate) fn decode(ordinal: u64, args: &[u64]) -> Option<Call> {
         FLUSH => Call::Constant(TRUE),
         // No colour adjustment is carried by any device context.
         GET_COLOR_ADJUSTMENT | SET_COLOR_ADJUSTMENT => Call::Constant(FALSE),
-        // The gamma ramp read reports success and writes nothing; the write is
-        // refused by every driver.
-        GET_DEVICE_GAMMA_RAMP => Call::Constant(TRUE),
-        SET_DEVICE_GAMMA_RAMP => Call::Constant(FALSE),
+        GET_DEVICE_GAMMA_RAMP | SET_DEVICE_GAMMA_RAMP => Call::Gamma {
+            dc: dc(0)?, address: *args.get(1)?, write: ordinal == SET_DEVICE_GAMMA_RAMP,
+        },
         // No pixel format is described and no back buffer is presented without
         // an accelerated driver.
         DESCRIBE_PIXEL_FORMAT => Call::Constant(0),
