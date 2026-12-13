@@ -25,6 +25,7 @@ pub const MODULE_EX_RECORD_BYTES: usize = 320;
 /// Logical-processor relationship values.
 pub const RELATION_CORE: u32 = 0;
 pub const RELATION_NUMA_NODE: u32 = 1;
+pub const RELATION_CACHE: u32 = 2;
 pub const RELATION_PACKAGE: u32 = 3;
 pub const RELATION_GROUP: u32 = 4;
 pub const RELATION_ALL: u32 = 0xffff;
@@ -231,6 +232,16 @@ pub fn logical_processors_ex(cpus: u32, relation: u32) -> Vec<u8> {
         put(&mut out, at + 30, &1u16.to_le_bytes());
         put(&mut out, at + 32, &all.to_le_bytes());
     }
+    if wants(RELATION_CACHE) {
+        let at = ex_header(&mut out, RELATION_CACHE, 56);
+        out[at + 8] = 3;
+        out[at + 9] = 0xff;
+        put(&mut out, at + 10, &64u16.to_le_bytes());
+        put(&mut out, at + 12, &32u32.to_le_bytes());
+        put(&mut out, at + 16, &1u32.to_le_bytes());
+        put(&mut out, at + 40, &1u16.to_le_bytes());
+        put(&mut out, at + 48, &all.to_le_bytes());
+    }
     if wants(RELATION_GROUP) {
         let at = ex_header(&mut out, RELATION_GROUP, 80);
         put(&mut out, at + 8, &1u16.to_le_bytes());
@@ -344,7 +355,7 @@ pub fn code_integrity() -> [u8; 8] {
 
 /// `SYSTEM_LEAP_SECOND_INFORMATION`: NT time here carries no leap seconds.
 /// # C: O(1)
-pub fn leap_second() -> [u8; 8] { [0u8; 8] }
+pub fn leap_second() -> [u8; 8] { [1u8, 0, 0, 0, 0, 0, 0, 0] }
 
 /// `SYSTEM_KERNEL_DEBUGGER_INFORMATION` (and its extended form) for a kernel
 /// that hosts no kernel debugger. # C: O(1)
