@@ -42,6 +42,9 @@ pub(crate) fn check(name: &str, rooted: bool) -> Result<NameSyntax, u64> {
         return check_elements(name, false);
     }
     if !name.starts_with('\\') { return Err(STATUS_OBJECT_PATH_SYNTAX_BAD); }
+    // `\\?\` is the Win32 extended-length spelling, not an NT object name;
+    // native file services report it as a malformed object name.
+    if name.starts_with("\\\\?\\") { return Err(STATUS_OBJECT_NAME_INVALID); }
     let Some(rest) = dos_rest(name) else { return object_name_syntax(name); };
     if rest.is_empty() { return Err(STATUS_OBJECT_NAME_INVALID); }
     let prefix_end = rest.find('\\').unwrap_or(rest.len());

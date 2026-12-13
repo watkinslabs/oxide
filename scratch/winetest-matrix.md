@@ -1,3 +1,19 @@
+## B4196 NT extended-prefix syntax admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 235/2 | 54/2 | 2,934 / 2,940 |
+
+The malformed Win32 extended-length spelling `\\\\?\\` now returns
+`STATUS_OBJECT_NAME_INVALID` at the native file-name boundary. The focused
+lane removed the create and full-attributes failures at `file.c:292` and
+`file.c:296`; excess over Wine dropped from `+237` to `+235`. The next
+remaining difference is a `todo_wine` success at `file.c:365`, not a hard
+failure.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4196-nt-extended-prefix` and
+`/home/nd/oxide/lane-scratch/B4196-nt-extended-prefix/report.md`.
+
 ## B4194 NT directory disposition admission — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
@@ -8,8 +24,8 @@ Existing directories opened with `FILE_DIRECTORY_FILE` now reject
 `FILE_SUPERSEDE`, `FILE_OVERWRITE`, and `FILE_OVERWRITE_IF` with
 `STATUS_INVALID_PARAMETER`, matching Wine. The focused lane removed the three
 failures at `file.c:206`, `file.c:210`, and `file.c:214`; the excess over Wine
-dropped from `+240` to `+237`. The next remaining first gap is the path-syntax
-contract at `file.c:292`.
+dropped from `+240` to `+237`. B4196 follows this row and closes the
+extended-prefix path-syntax gap at `file.c:292` and `file.c:296`.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4194-nt-directory-disposition` and
 `/home/nd/oxide/lane-scratch/B4194-nt-directory-disposition/report.md`.
