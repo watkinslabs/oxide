@@ -1,3 +1,14 @@
+## B4206 GDI metafile owner-routing validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+Moving the EMF decision into the canonical owner transaction did not change
+the result. The remaining failures are still outline-font `GetPath` and EMF
+path `StrokeAndFillPath`; that routing experiment was discarded. Raw evidence:
+/home/nd/oxide/lane-scratch/B4206-gdi-metafile-owner-path/{baseline,oxide}/results.tsv.
+
 ## B4205 GDI metafile closed-path consume rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
