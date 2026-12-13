@@ -1,3 +1,15 @@
+## B4208 GDI metafile path-routing trace — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+The bounded ordinal trace confirms `StrokeAndFillPath` reaches the enhanced
+metafile DC, but the owner reports no consumable closed path after `GetPath`
+and the deliberately failing second `EndPath`. This identifies the remaining
+failure as client-page/path-state synchronization, not missing ordinal routing.
+Raw evidence: /home/nd/oxide/lane-scratch/B4208-gdi-metafile-trace/{baseline,oxide}/results.tsv.
+
 ## B4207 GDI pen priority validation rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
