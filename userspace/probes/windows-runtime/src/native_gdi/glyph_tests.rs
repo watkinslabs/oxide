@@ -11,10 +11,10 @@ impl Sink for Surface {
         self.fills += 1;
         self.owner.fill_rect(dc as u32, ipc::win32_gdi::Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, color).map_err(|_| ())
     }
-    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface, _: Option<Rect>, alpha: bool) -> Result<(), ()> {
+    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface<u8>, paint: abi::GlyphPaint) -> Result<(), ()> {
         self.uploads += 1;
-        assert!(alpha);
-        self.owner.blend_pixels(dc as u32, x, y, raster.width, raster.height, &raster.pixels).map_err(|_| ())
+        assert!(paint.background.is_none());
+        self.owner.draw_glyph_mask(dc as u32, x, y, raster.width, raster.height, &raster.pixels, paint).map_err(|_| ())
     }
 }
 fn request(dc: u32, count: usize) -> abi::TextRequest {

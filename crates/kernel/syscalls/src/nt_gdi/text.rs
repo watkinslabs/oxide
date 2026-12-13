@@ -122,3 +122,22 @@ pub(crate) fn blend_surface_for_current(dc: u64, source: u64, x: i32, y: i32, wi
         Ok(()) => STATUS_SUCCESS, Err(status) => status,
     }
 }
+
+/// Copy the request and mask before acquiring the surface. # C: O(pixels + processes + DCs)
+pub(crate) fn glyph_surface_for_current(dc: u64, header: u64, x: i32, y: i32, width: u32, height: u32) -> u64 {
+    use syscall::nt_native_gdi::GlyphPaint;
+    if dc > u32::MAX as u64 { return STATUS_INVALID_HANDLE; }
+    let Some(count) = (width as usize).checked_mul(height as usize)
+        .filter(|count| *count > 0 && *count <= 16 * 1024 * 1024) else { return STATUS_INVALID_PARAMETER; };
+    let mut bytes = [0; GlyphPaint::HEADER_SIZE];
+    if uaccess::copy_from_user(&mut bytes, header).is_err() { return STATUS_INVALID_PARAMETER; }
+    let Some((source, paint)) = GlyphPaint::decode(&bytes) else { return STATUS_INVALID_PARAMETER; };
+    if source == 0 || source.checked_add(count as u64).is_none() { return STATUS_INVALID_PARAMETER; }
+    let mut mask = Vec::new();
+    if mask.try_reserve_exact(count).is_err() { return 0xc000_0017; }
+    mask.resize(count, 0);
+    if uaccess::copy_from_user(&mut mask, source).is_err() { return STATUS_INVALID_PARAMETER; }
+    match with_dc(dc, |state, dc| state.draw_glyph_mask(dc, x, y, width, height, &mask, paint)) {
+        Ok(()) => STATUS_SUCCESS, Err(status) => status,
+    }
+}

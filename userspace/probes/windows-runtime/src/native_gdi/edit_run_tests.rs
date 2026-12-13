@@ -30,14 +30,9 @@ impl Sink for Surface {
     fn fill(&mut self, dc: u64, rect: Rect, color: u32) -> Result<(), ()> {
         self.owner.fill_rect(dc as u32, ipc::win32_gdi::Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, color).map_err(|_| ())
     }
-    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface, clip: Option<Rect>, alpha: bool) -> Result<(), ()> {
+    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface<u8>, paint: abi::GlyphPaint) -> Result<(), ()> {
         self.uploads += 1;
-        if alpha {
-            let Some((x, y, tile)) = render::alpha_tile(x, y, raster, clip)? else { return Ok(()); };
-            return self.owner.blend_pixels(dc as u32, x, y, tile.width, tile.height, &tile.pixels).map_err(|_| ());
-        }
-        self.owner.blit_pixels(dc as u32, x, y, raster.width as i32, raster.height as i32,
-            raster.width as i32, &raster.pixels).map_err(|_| ())
+        self.owner.draw_glyph_mask(dc as u32, x, y, raster.width, raster.height, &raster.pixels, paint).map_err(|_| ())
     }
 }
 

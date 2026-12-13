@@ -13,11 +13,9 @@ const GGO_GRAY4_BITMAP: u32 = 5;
 const GGO_GRAY8_BITMAP: u32 = 6;
 const GGO_GLYPH_INDEX: u32 = 0x80;
 const GGO_UNHINTED: u32 = 0x100;
-/// Coverage at or above half opacity sets a bit in the monochrome form.
-const MONO_THRESHOLD: u8 = 128;
+/// Monochrome rows are DWORD aligned, measured in bits.
 const MONO_ALIGNMENT: usize = 32;
 const GRAY_ALIGNMENT: usize = 4;
-const COVERAGE_LEVELS: u32 = 256;
 /// The identity transform, as the eight words of a 2-by-2 fixed-point matrix.
 const IDENTITY: [u16; 8] = [0, 1, 0, 0, 0, 0, 0, 1];
 
@@ -41,7 +39,7 @@ fn mono(raster: &windows_gdi::GlyphRaster) -> (usize, Vec<u8>) {
     let mut bits = vec![0u8; pitch * raster.height];
     for row in 0..raster.height {
         for column in 0..raster.width {
-            if raster.coverage[row * raster.width + column] >= MONO_THRESHOLD {
+            if raster.coverage[row * raster.width + column] >= abi::MONO_THRESHOLD {
                 bits[row * pitch + column / 8] |= 0x80 >> (column % 8);
             }
         }
@@ -55,8 +53,8 @@ fn gray(raster: &windows_gdi::GlyphRaster, format: u32) -> (usize, Vec<u8>) {
     let mut bytes = vec![0u8; pitch * raster.height];
     for row in 0..raster.height {
         for column in 0..raster.width {
-            let coverage = u32::from(raster.coverage[row * raster.width + column]);
-            bytes[row * pitch + column] = (coverage * (level + 1) / COVERAGE_LEVELS) as u8;
+            let coverage = raster.coverage[row * raster.width + column];
+            bytes[row * pitch + column] = abi::gray_level(coverage, level as u8);
         }
     }
     (pitch * raster.height, bytes)

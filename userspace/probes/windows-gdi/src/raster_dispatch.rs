@@ -7,9 +7,38 @@ impl RasterFont {
     /// # C: O(N_text + pixels)
     pub fn rasterize_positioned(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
         foreground: u32, background: Option<u32>) -> Result<(i32, i32, RasterSurface), RasterError> {
+        self.positioned(text, advances, flags, background.unwrap_or(0), |old, coverage| {
+            let alpha = u32::from(coverage);
+            match background {
+                Some(_) => super::blend(foreground, old, alpha),
+                None => (alpha + ((old >> 24) * (255 - alpha) + 127) / 255) << 24 | foreground & 0xffffff,
+            }
+        })
+    }
+
+    /// Keep coverage separate from ink until the destination format is known.
+    /// # C: O(N_text + pixels)
+    pub fn rasterize_coverage(&self, text: &[u16], advances: Option<&[i32]>, flags: u32, quality: u8)
+        -> Result<(i32, i32, RasterSurface<u8>), RasterError> {
+        use syscall::nt_native_gdi::{NONANTIALIASED_QUALITY, MONO_THRESHOLD};
+        if quality == NONANTIALIASED_QUALITY {
+            // Union the individual binary outlines. Repeated glyphs at the
+            // same position must never darken a sub-threshold edge.
+            return self.positioned(text, advances, flags, 0u8, |old, coverage| {
+                if coverage >= MONO_THRESHOLD { 255 } else { old }
+            });
+        }
+        self.positioned(text, advances, flags, 0u8, |old, coverage| {
+            let alpha = u32::from(coverage);
+            (alpha + (u32::from(old) * (255 - alpha) + 127) / 255) as u8
+        })
+    }
+
+    fn positioned<T: Copy>(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
+        blank: T, paint: impl Fn(T, u8) -> T) -> Result<(i32, i32, RasterSurface<T>), RasterError> {
         match &self.kind {
-            Kind::Outline(o) => o.rasterize_positioned(text, advances, flags, foreground, background),
-            Kind::Bitmap(b) => b.rasterize_positioned(text, advances, flags, foreground, background),
+            Kind::Outline(o) => o.positioned(text, advances, flags, blank, paint),
+            Kind::Bitmap(b) => b.positioned(text, advances, flags, blank, paint),
         }
     }
 

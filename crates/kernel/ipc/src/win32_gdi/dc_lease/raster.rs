@@ -114,6 +114,11 @@ impl DcRaster<'_> {
     /// the destination's stored pixel words, every stored bit included.
     /// # C: O(colour table)
     pub fn pixel_value(&self, color: u32) -> u32 { self.target.encode(color) }
+
+    /// Indexed destinations cannot represent arbitrary gray text levels. # C: O(1)
+    pub fn is_indexed(&self) -> bool {
+        matches!(self.target, RasterTarget::Bitmap { bpp: 1..=8, .. })
+    }
     /// XRGB colour one stored value of this destination names. # C: O(1)
     pub fn value_color(&self, raw: u32) -> u32 { self.target.decode(raw) }
     /// Combine one admitted position's stored value through `operation`, whose

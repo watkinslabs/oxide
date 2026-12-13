@@ -1,5 +1,83 @@
 //! Source-over glyph coverage into the canonical XRGB DC surface.
 use super::*;
+use syscall::nt_native_gdi::{GlyphPaint, MONO_THRESHOLD, gray_level, NONANTIALIASED_QUALITY, ANTIALIASED_QUALITY};
+
+impl GdiManager {
+    /// Composite a tightly packed glyph mask in logical coordinates. Resolve the
+    /// destination format under the same raster lease as the write.
+    /// # C: O(visible pixels * clip rectangles + palette size)
+    pub fn draw_glyph_mask(&mut self, dc: u32, x: i32, y: i32, width: u32, height: u32,
+        mask: &[u8], paint: GlyphPaint) -> Result<(), GdiError> {
+        if mask.is_empty() || mask.len() > MAX_SURFACE_PIXELS
+            || (width as usize).checked_mul(height as usize) != Some(mask.len()) {
+            return Err(GdiError::InvalidDimensions);
+        }
+        let mut target = self.raster_dc(dc)?;
+        let mono = paint.quality == NONANTIALIASED_QUALITY || target.is_indexed();
+        let bounds = target.bounds();
+        let left = x.max(bounds.left);
+        let top = y.max(bounds.top);
+        let right = i64::from(bounds.right).min(i64::from(x) + i64::from(width)) as i32;
+        let bottom = i64::from(bounds.bottom).min(i64::from(y) + i64::from(height)) as i32;
+        if left >= right || top >= bottom { return Ok(()); }
+        let ink = target.pixel_value(paint.foreground);
+        let paper = paint.background.map(|color| target.pixel_value(color));
+        let gray = !mono && paint.quality == ANTIALIASED_QUALITY;
+        // Opaque runs have one background. Encode each intermediate shade once.
+        let mut shades = [0; 17];
+        if let Some(bg) = paint.background.filter(|_| gray) {
+            for level in 2..16 {
+                shades[level] = target.pixel_value(gray_color(paint.foreground, bg, level));
+            }
+        }
+        for dy in top..bottom {
+            let start = (dy - y) as usize * width as usize + (left - x) as usize;
+            for (dx, &coverage) in (left..right).zip(&mask[start..]) {
+                let alpha = if mono { if coverage >= MONO_THRESHOLD { 255 } else { 0 } }
+                    else if gray { gray_level(coverage, 16) } else { coverage };
+                let raw = match alpha {
+                    0 => paper,
+                    1 if gray => paper,
+                    255 => Some(ink),
+                    16 if gray => Some(ink),
+                    _ if gray => match paper {
+                        Some(_) => Some(shades[alpha as usize]),
+                        None => {
+                            target.update(dx, dy, |old| gray_color(paint.foreground, old, alpha as usize));
+                            None
+                        }
+                    },
+                    _ => {
+                        let source = (u32::from(alpha) << 24) | paint.foreground;
+                        target.update(dx, dy, |old| source_over(source, paint.background.unwrap_or(old)));
+                        None
+                    }
+                };
+                if let Some(value) = raw { target.update_raw(dx, dy, value); }
+            }
+        }
+        Ok(())
+    }
+}
+
+// GDI's 17 gray levels use complementary light and dark transfer curves.
+// Interpolate each channel between the ink and its black or white endpoint.
+fn gray_color(ink: u32, background: u32, level: usize) -> u32 {
+    const RAMP: [u32; 17] = [0,77,104,124,140,154,167,178,189,199,208,217,225,233,240,248,255];
+    let channel = |shift: u32| {
+        let f = (ink >> shift) & 255;
+        let d = (background >> shift) & 255;
+        if d > f {
+            let light = RAMP[16 - level];
+            let high = light + (255 - light) * f / 255;
+            f + (d - f) * (high - f) / (255 - f)
+        } else if d < f {
+            let low = RAMP[level] * f / 255;
+            f - (f - d) * (f - low) / f
+        } else { f }
+    };
+    channel(16) << 16 | channel(8) << 8 | channel(0)
+}
 
 impl GdiManager {
     /// Source is contiguous non-premultiplied ARGB; destination remains XRGB.
@@ -57,3 +135,7 @@ mod tests {
         assert_eq!(gdi.pixels(dc).unwrap(), &[0x00ff00, 0]);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/glyph_coverage.rs"]
+mod glyph_coverage;

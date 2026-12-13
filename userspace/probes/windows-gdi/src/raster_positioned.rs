@@ -1,10 +1,10 @@
-use super::{Outline, RasterError, RasterSurface, MAX_TEXT_PIXELS, blend};
+use super::{Outline, RasterError, RasterSurface, MAX_TEXT_PIXELS};
 use syscall::nt_native_gdi as abi;
 
 impl Outline {
     /// Rasterize caller glyph IDs or UTF-16 with signed paired placement, retaining tile origin.
-    pub fn rasterize_positioned(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
-        foreground: u32, background: Option<u32>) -> Result<(i32, i32, RasterSurface), RasterError> {
+    pub(super) fn positioned<T: Copy>(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
+        blank: T, paint: impl Fn(T, u8) -> T) -> Result<(i32, i32, RasterSurface<T>), RasterError> {
         let paired = flags & abi::PDY != 0;
         let stride = if paired { 2 } else { 1 };
         if flags & !(abi::OPAQUE | abi::CLIPPED | abi::GLYPH_INDEX | abi::PDY | abi::IGNORE_LANGUAGE) != 0
@@ -42,17 +42,16 @@ impl Outline {
         let width = usize::try_from(bounds[2] - bounds[0]).map_err(|_| RasterError::TooLarge)?;
         let height = usize::try_from(bounds[3] - bounds[1]).map_err(|_| RasterError::TooLarge)?;
         let pixels = width.checked_mul(height).filter(|n| *n <= MAX_TEXT_PIXELS).ok_or(RasterError::TooLarge)?;
-        let mut pixels = vec![background.unwrap_or(0); pixels];
+        let mut pixels = vec![blank; pixels];
         for (x, y, scaled_width, m, index) in glyphs {
             if m.width == 0 || m.height == 0 { continue; }
             let (_, bitmap) = self.font.rasterize_indexed(index, self.size);
             for row in 0..m.height { for col in 0..scaled_width {
                 let source = (((col as f32 + 0.5) / self.width_scale) as usize).min(m.width - 1);
-                let alpha = bitmap[row * m.width + source] as u32;
+                let alpha = bitmap[row * m.width + source];
                 if alpha == 0 { continue; }
                 let dest = &mut pixels[(y - bounds[1] + row as i64) as usize * width + (x - bounds[0] + col as i64) as usize];
-                *dest = match background { Some(_) => blend(foreground, *dest, alpha),
-                    None => (alpha + ((*dest >> 24) * (255 - alpha) + 127) / 255) << 24 | foreground & 0xffffff };
+                *dest = paint(*dest, alpha);
             } }
         }
         let x = i32::try_from(bounds[0]).map_err(|_| RasterError::TooLarge)?;
