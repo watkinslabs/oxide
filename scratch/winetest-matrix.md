@@ -10,6 +10,17 @@ and the deliberately failing second `EndPath`. This identifies the remaining
 failure as client-page/path-state synchronization, not missing ordinal routing.
 Raw evidence: /home/nd/oxide/lane-scratch/B4208-gdi-metafile-trace/{baseline,oxide}/results.tsv.
 
+## B4215 GDI metafile closed-path shadow experiment — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+Adding a one-shot closed-path shadow marker did not change the result and was
+discarded. The remaining failures are still outline-font `GetPath`, the EMF
+path count, and `StrokeAndFillPath`. Raw evidence:
+/home/nd/oxide/lane-scratch/B4215-gdi-metafile-closed-ready/{baseline,oxide}/results.tsv.
+
 ## B4207 GDI pen priority validation rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
