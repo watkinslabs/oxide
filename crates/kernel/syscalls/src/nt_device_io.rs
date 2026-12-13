@@ -67,7 +67,9 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, sharing: u32, o
     if device.driver_device().is_some() { return crate::nt_driver_io::open(cur, output, desired, sharing, options, &device); }
     let table = cur.thread_group.nt_handles();
     // Every open of the socket device is a new, not yet created socket.
-    let object = if sched::nt_object::object_name(&device).as_deref() == Some(sched::nt_object::namespace::AFD_DEVICE) {
+    let object = if sched::nt_object::object_name(&device).as_deref() == Some(sched::nt_object::namespace::MOUNT_MANAGER_DEVICE) {
+        table.new_fs_device_file(sched::nt_object::NtFsDevice::MountManager, options)
+    } else if sched::nt_object::object_name(&device).as_deref() == Some(sched::nt_object::namespace::AFD_DEVICE) {
         table.new_socket(options)
     } else { device };
     let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else {

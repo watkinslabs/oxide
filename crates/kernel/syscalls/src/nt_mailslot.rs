@@ -81,10 +81,10 @@ pub(crate) fn create(call: NtCall) -> u64 {
 /// A file open naming the mailslot device or one mailslot: open a writer,
 /// or the device itself. `None` for names off the device.
 /// # C: O(N_namespace)
-pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, sharing: u32, rejects_existing: bool) -> Option<u64> {
+pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: u32, sharing: u32, rejects_existing: bool) -> Option<u64> {
     let status = match target(cur, attrs)? {
         MailslotTarget::Device => {
-            let device = cur.thread_group.nt_handles().new_fs_device_file(NtFsDevice::Mailslot);
+            let device = cur.thread_group.nt_handles().new_fs_device_file(NtFsDevice::Mailslot, options);
             put_handle(cur, output, device, crate::nt_file_policy::granted_access(desired), 0)
         }
         MailslotTarget::Slot(path) => match sched::nt_object::lookup_mailslot(&path) {

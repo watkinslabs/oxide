@@ -563,7 +563,7 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         if status != STATUS_SUCCESS { report_open_failure(owner, "<named-pipe>", status); }
         return inherit_on_success(cur, status, output, attrs);
     }
-    if let Some(status) = crate::nt_mailslot::open(cur, output, desired, attrs, sharing, disposition.rejects_existing()) { return inherit_on_success(cur, status, output, attrs); }
+    if let Some(status) = crate::nt_mailslot::open(cur, output, desired, attrs, options, sharing, disposition.rejects_existing()) { return inherit_on_success(cur, status, output, attrs); }
     if let Some(status) = crate::nt_condrv::open_at_root(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
     // A by-id open's name is the binary id, not a path.
     let by_id = options & crate::nt_file_name_syntax::FILE_OPEN_BY_FILE_ID != 0;
@@ -846,6 +846,21 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         // Another object with no file behind it is the wrong type; a file
         // is not a pipe.
         return if object.file().is_some() { STATUS_INVALID_PARAMETER } else { crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH };
+    }
+    if let Some(device) = object.device_file() {
+        if class == FILE_MODE_INFORMATION {
+            if length < core::mem::size_of::<u32>() as u32 {
+                write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let mode = crate::nt_file_policy::file_mode_from_options(device.options());
+            if uaccess::put_user_u32(information, mode).is_err() {
+                write_io_status(io_status, STATUS_ACCESS_VIOLATION, 0);
+                return STATUS_ACCESS_VIOLATION;
+            }
+            write_io_status(io_status, STATUS_SUCCESS, core::mem::size_of::<u32>() as u64);
+            return STATUS_SUCCESS;
+        }
     }
     // An object with no file behind it answers no file class.
     let Some(file) = object.file() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };

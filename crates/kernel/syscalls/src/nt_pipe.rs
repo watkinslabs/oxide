@@ -155,7 +155,7 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
         // device file does, so its generic rights map as a file's.
         PipeTarget::Device { root } => {
             let kind = if root { sched::nt_object::NtFsDevice::NamedPipeRoot } else { sched::nt_object::NtFsDevice::NamedPipe };
-            let device = cur.thread_group.nt_handles().new_fs_device_file(kind);
+            let device = cur.thread_group.nt_handles().new_fs_device_file(kind, options);
             put_handle(cur, output, device, desired, 0)
         }
         PipeTarget::Pipe(path) => match sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::NamedPipe).and_then(|object| object.pipe()) {
@@ -332,7 +332,7 @@ pub(crate) fn default_information(table: &sched::nt_object::NtHandleTable, nativ
     if !info::answers(class) { return None; }
     let (synchronous, alertable) = if let Some(endpoint) = object.pipe_endpoint() { (endpoint.synchronous(), endpoint.alertable()) }
         else if let Some(end) = object.mailslot_end() { (end.synchronous(), end.alertable()) }
-        else if object.fs_device().is_some() { (false, false) }
+        else if let Some(options) = object.fs_device_options() { (options & 0x30 != 0, options & 0x10 != 0) }
         else { return None; };
     let access = table.access(native).unwrap_or(0);
     let record = match info::encode(class, length, access, info::mode(synchronous, alertable), object.completion_modes()) {
