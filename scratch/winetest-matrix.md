@@ -2438,3 +2438,17 @@ The focused `ntdll:info` run still has independent failures (91 failed checks
 of 2593), but its prior `info.c:3101` stack allocation-protection failure is
 absent. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4159-pe-stack-allocation-protection/`.
+## B4209 NT append-only write mode — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 205/2 | 54/2 | 2,942 / 2,940 |
+
+Append-only NT opens now carry both `O_WRONLY` and `O_APPEND`. Previously the
+append flag alone left the VFS descriptor without `FMODE_WRITE`, so synchronous
+`NtWriteFile` returned `STATUS_INVALID_HANDLE`. The focused lane removed the
+12-check append-write cluster at `file.c:811–822`, reducing failures 271→259
+and excess over Wine `+217`→`+205`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4209-nt-append-open/report.md`.
+
