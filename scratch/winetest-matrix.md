@@ -1981,3 +1981,55 @@ Oxide failures are the DDAG dependency-order checks and known-DLL/module-path
 checks at `module.c:2035-2055`.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4250-suspended-thread-tls-pointer/{baseline,oxide}`.
+
+## B4253 kernel32 time timezone surface — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| kernel32:time | 13/3 | 0/1 | 2358 |
+
+The ordinary clock and date checks pass. The Oxide-only failures are the empty
+`DynamicTimeZoneKeyName` at `time.c:789` and both
+`GetTimeZoneInformationForYear` calls at `time.c:988-1011`, which return false
+with error 2 and leave the timezone record unusable. The kernel already has
+the underlying NT timezone information classes; this row needs the PE runtime's
+Win32 timezone implementation, not a kernel clock change.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4253-kernel32-time/`.
+
+## B4254 kernel32 environ recheck — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| kernel32:environ | 0/3 | 0/3 | 432 |
+
+The registry/profile environment path matches stock Wine for this unit. The
+two skips are shared; no source change was needed.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4254-kernel32-environ/`.
+
+## B4255 kernel32 volume recheck — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| kernel32:volume | 22/8 | 0/54 | 433 / 760 |
+
+The failures are volume/device semantics, not a generic process or filesystem
+startup failure: volume information on the Wine test mount, physical-drive
+opening, and volume-query status/metadata diverge. This is an open storage
+compatibility row; no workaround was applied.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4255-kernel32-volume/`.
+
+## B4256 kernel32 power recheck — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| kernel32:power | 1/1 | 0/0 | 1 / 5 |
+
+`GetSystemPowerStatus` is not implemented or working in the PE runtime on
+Oxide, so the remaining battery checks are skipped after the first failure.
+Wine reports no battery but still returns success. This is a runtime power
+API gap, not a kernel scheduler or clock regression.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4256-kernel32-power/`.
