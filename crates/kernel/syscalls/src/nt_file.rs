@@ -552,7 +552,12 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     };
     if let Some(status) = object_name(attrs).and_then(|(root, raw)| crate::nt_device_io::open_dos_device(cur, output,
         desired, sharing, options, disposition.rejects_existing(), attrs, root, &raw)) { return inherit_on_success(cur, status, output, attrs); }
-    let Some(path) = object_path_with_root(attrs, &cur.thread_group.nt_handles()) else {
+    let path = if by_id {
+        object_path_by_id(attrs, &cur.thread_group.nt_handles())
+    } else {
+        object_path_with_root(attrs, &cur.thread_group.nt_handles())
+    };
+    let Some(path) = path else {
         report_open_failure(owner, "<undecodable-object-name>", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     };
@@ -1038,6 +1043,28 @@ pub(crate) fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHand
     if file.inode().file_type() != vfs::FileType::Directory { return None; }
     let base = String::from_utf8(file.dentry().absolute_path()).ok()?;
     crate::nt_path::resolve_object_path(Some(&base), &path)
+}
+
+fn object_path_by_id(attrs: u64, table: &sched::nt_object::NtHandleTable) -> Option<String> {
+    use crate::nt_object_name as record;
+    if !record::attributes_declare_a_name(read_u32_at(attrs, record::ATTRIBUTES_LENGTH).ok()?) { return None; }
+    let root = read_u64_at(attrs, record::ATTRIBUTES_ROOT_DIRECTORY).ok()?;
+    if root == 0 || root > u32::MAX as u64 { return None; }
+    let name = read_u64_at(attrs, record::ATTRIBUTES_OBJECT_NAME).ok()?;
+    if name == 0 { return None; }
+    let len = read_u16_at(name, record::NAME_LENGTH).ok()?;
+    if len < 8 || len & 1 != 0 { return None; }
+    let buffer = read_u64_at(name, record::NAME_BUFFER).ok()?;
+    let mut bytes = [0u8; 8];
+    uaccess::copy_from_user(&mut bytes, buffer).ok()?;
+    let wanted = u64::from_ne_bytes(bytes);
+    if wanted == 0 { return None; }
+    let object = table.get(sched::nt_object::NtHandle::from_raw(root as u32), 0)?;
+    let file = object.file()?;
+    if file.inode().file_type() != vfs::FileType::Directory { return None; }
+    let inode = file.inode().i_sb()?.ilookup_hold(wanted)?;
+    let dentry = vfs::d_find_hashed_alias(inode.as_ref())?;
+    String::from_utf8(dentry.absolute_path()).ok()
 }
 
 pub(crate) fn object_name(attrs: u64) -> Option<(u64, String)> {
