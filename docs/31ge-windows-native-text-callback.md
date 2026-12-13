@@ -1,6 +1,6 @@
 # Native GDI text callback
 
-FROZEN 2026-12-01. Dep:`31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54`.
+FROZEN 2026-12-12. Dep:`31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54`.
 
 ## 1
 
@@ -9,7 +9,7 @@ FROZEN 2026-12-01. Dep:`31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54`.
 - Callback registration resides in existing process callback registrations; each call is a `31fd` `Routine` level on the calling Task. No second DC, thread or TLS registry.
 - Bootstrap registers after native NTDLL attachment and native thread factory installation. Child callbacks require Running native attachment; initial Task requires registered native factory. FS/TPIDR_EL0 remain libc-owned, GS/x18 remain TEB-owned.
 - Kernel copies header, UTF-16 text and optional advances into the callback payload before entering the helper; payload pointers name the copy. Counts, address arithmetic, flags and font size validate before allocation/copy. Usercopy failure enters no helper.
-- Native callback uses existing `windows-gdi::RasterFont` and `Gdi` upload façade. Font bytes come from installed userspace font files through the §12 font list; no kernel font parsing. A request no listed face realizes fails.
+- Native callback uses existing `windows-gdi::RasterFont` and the native glyph upload below. Font bytes come from installed userspace font files through the §12 font list; no kernel font parsing. A request no listed face realizes fails.
 - The helper's return leg answers through `NtCallbackReturn(&result, 8, 0)`; the waiting call resumes per `31fd§4`. Drawing answers BOOL success only after all requested fill/blit operations succeed. Measurement and query answer the address of their output record (0 on failure); the record and the data it names stay live in the helper's thread-local slot until its next callback, and the waiting kernel call validates and copies them out before returning to user mode.
 - Metrics and extents use the same cached realization (§12) as drawing, including width=0. Kernel does not synthesize character width. UTF-16 cumulative extents repeat the completed glyph position for both units of a surrogate pair; malformed units use the renderer's replacement glyph. Measurement sums the same unkerned floating-point advances as rasterization, rounding cumulative positions upward.
 - TEXTMETRICW is 60 bytes. Outline face: actual font line ascent/descent/gap, alphabet average advance, maximum mapped-glyph advance, request weight/italic, cmap first/last BMP character, available replacement/space characters, DPI 96. Bitmap face: §12 header metrics. Both: pitch and family byte and charset of the §12 realization; underline/strikeout 0xff when the logical font asks for them.
@@ -22,6 +22,9 @@ FROZEN 2026-12-01. Dep:`31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54`.
 | Selector | `NtQueryVirtualMemory`, information class 1007 |
 | REGISTER | a0=0, a1=entry, a3=return entry, a4=version 2; NTSTATUS |
 | ALPHA_UPLOAD | a0=2, a1=dc, a3=non-premultiplied ARGB pixels, a4=width low32/height high32, a5=x low32/y high32; contiguous rows; NTSTATUS |
+| GLYPH_UPLOAD | a0=3, a1=dc, a3=header address, a4 and a5 as ALPHA_UPLOAD. Returns NTSTATUS. |
+| Glyph header | 24 bytes little endian. Mask address u64 at 0, foreground and background XRGB u32 at 8 and 12, effective LOGFONT quality byte at 16, opaque byte 0 or 1 at 17, six zero bytes at 18. Ignore background when transparent. |
+| Glyph mask | Nonempty contiguous rows of unsigned coverage bytes, one per pixel. Validate dimensions and copy header and mask before taking the GDI surface lock. Reject invalid flags, inaccessible storage and oversized tiles before drawing the mask. |
 | MeasureRequest | repr(C), 168 bytes: version/size u32, dc u64, kind/count u32, height/width/weight i32, italic u32, max_extent i32, flags u32, text/metrics/extent/fit/cumulative u64, break_extra/break_rem i32, logical face (§12); kind 1=metrics, 2=extent; same version 2 |
 | MeasureOutput | repr(C), 88 bytes: metrics[60] bytes, width/height i32, fit/count/reserved u32, cumulative pointer u64; reserved=0 |
 | Measurement bounds | same 4096-unit/font limits; metrics requires count=0 and metrics pointer, ignores flags; extent requires SIZE pointer; flags=0 selects UTF-16, any nonzero flags select glyph indices; all pointer additions checked before allocation/copy |
@@ -33,7 +36,8 @@ FROZEN 2026-12-01. Dep:`31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54`.
 | Font | height absolute 0..32767 pixels, zero selects default positive cell height 16; positive height chooses integer em size using resource unitsPerEm/(OS/2 winAscent+winDescent), hhea ascent-descent when sum is zero, rounded then reduced if rounded cell exceeds requested height; negative height directly specifies em size. Width absolute 0..32767, weight=0..1000, italic=0/1; width=0 uses resource advances; nonzero width scales glyph X coordinates/coverage and natural advances by requested width divided by resource alphabet-average advance; explicit lpDx remains caller logical units |
 | Face selection | the §12 ladder over the §12 font list; the size row above applies to outline faces, §12 scaling to bitmap faces |
 | Raster | existing renderer's 16M-pixel tile bound; existing GDI blit bounds and DC clipping |
-| Background | mode 1 retains glyph coverage in ARGB and source-over blends into canonical DC; mode 2 uploads opaque XRGB; ETO_OPAQUE still fills explicit rectangle in either mode |
+| Background | Mode 1 composites coverage over the destination. Mode 2 composites over the supplied background. ETO_OPAQUE independently fills the explicit rectangle, including empty runs. |
+| Coverage | Indexed targets and NONANTIALIASED_QUALITY combine binary outlines at threshold 128. ANTIALIASED_QUALITY on direct color uses the 17 GGO_GRAY4_BITMAP levels with GDI channel interpolation. Other qualities retain linear source-over. |
 | Alignment | left/top value 0; other values rejected before drawing, never silently treated as left/top; current position copied but not mutated |
 
 ## 3
