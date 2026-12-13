@@ -300,14 +300,22 @@ mod pages {
 mod server_record {
     use super::super::super::*;
     use crate::fixture::{paged_image, OPT};
-    use crate::server_image::{server_image, PE_IMAGE_INFO_BYTES};
+    use crate::server_image::{server_image, DirReader, PE_IMAGE_INFO_BYTES};
+
+    #[test]
+    fn a_directory_that_fills_its_section_extent_is_readable() {
+        let bytes = paged_image(0x1_8000_0000, true);
+        let image = parse(&bytes).unwrap();
+        let reader = DirReader::of(&image);
+        assert_eq!(reader.load(0x6000, 0x1000, 0x1000).map(<[u8]>::len), Some(0x1000));
+    }
 
     /// `paged_image` with a version resource in `.data`: type 16 -> name 1 ->
     /// en-US leaf -> six bytes at RVA 0x3080.
     fn versioned() -> alloc::vec::Vec<u8> {
         let mut b = paged_image(0x1_8000_0000, true);
         let dir = OPT + 112 + 2 * 8;
-        b[dir..dir + 4].copy_from_slice(&0x3000u32.to_le_bytes()); b[dir + 4..dir + 8].copy_from_slice(&0x100u32.to_le_bytes());
+        b[dir..dir + 4].copy_from_slice(&0x3000u32.to_le_bytes()); b[dir + 4..dir + 8].copy_from_slice(&0x1000u32.to_le_bytes());
         let res = 0x3000usize;
         b[res..res + 0x100].fill(0);
         for (at, id, target) in [(0usize, 16u32, 0x8000_0018u32), (0x18, 1, 0x8000_0030), (0x30, 0x409, 0x48)] {

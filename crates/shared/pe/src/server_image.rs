@@ -136,7 +136,7 @@ impl<'a> DirReader<'a> {
             let map_size = span.checked_add(self.align_mask)? & !self.align_mask;
             let file_start = sec.raw_offset & !SECTOR_MASK;
             let file_size = ((sec.raw_size + (sec.raw_offset & SECTOR_MASK)).checked_add(SECTOR_MASK)? & !SECTOR_MASK).min(map_size);
-            if size >= map_size || va - sec.virtual_address >= map_size - size { continue; }
+            if size > map_size || va - sec.virtual_address > map_size - size { continue; }
             let len = (size as usize).min(max).min(file_size as usize);
             let from = file_start as usize + (va - sec.virtual_address) as usize;
             let file = self.raw.get(from..).unwrap_or(&[]);
