@@ -68,6 +68,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         _ => return None,
     };
     let type_access = if thread { &crate::nt_access::THREAD } else { &crate::nt_access::PROCESS };
+    // NT clears a valid output slot before resolving the client id. This
+    // also ensures failed opens never expose a stale caller handle.
+    if uaccess::put_user_u64(handle.as_u64(), 0).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
     if !valid_object_attributes(attributes) { return Some(STATUS_INVALID_PARAMETER); }
     let process_id = match uaccess::get_user_u64(client_id.as_u64()) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
     let Some(thread_id_address) = client_id.as_u64().checked_add(8) else { return Some(STATUS_INVALID_PARAMETER); };
