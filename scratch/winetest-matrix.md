@@ -1,3 +1,15 @@
+## B4166 Current NT info baseline — 2026-12-13
+
+| unit | oxide result | baseline result | checks |
+|---|---|---|---:|
+| ntdll:info | timeout after 12 checks | pass | 12 / 3693 |
+
+The clean post-merge rerun rebuilt the guest from `main` and reached the known
+TEB failure at `info.c:686`; the unit then timed out before emitting a parent
+summary. This is a measurement of the current harness/guest lifecycle, not a
+claim that the ThreadIsTerminated fix has been validated in the full unit.
+Raw evidence: `/home/nd/oxide/lane-scratch/B4166-current-baseline/`.
+
 ## B4165 NT power-information records — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
