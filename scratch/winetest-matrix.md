@@ -1950,3 +1950,13 @@ EMF path before that call. This isolates the remaining issue to the failed
 `EndPath` owner/projection lifecycle. Raw evidence:
 /home/nd/oxide/lane-scratch/B4246-path-end-trace/{baseline,oxide}/results.tsv
 and `boot/uart.log`.
+## B4247 GDI metafile path-region lifecycle fix — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 0/0 | 0/0 | 33862 |
+
+Keeping the pending EMF record after the owner path is converted to a region
+matches the Wine EMF driver sequence: the subsequent `StrokeAndFillPath`
+consumes that record. Raw evidence:
+/home/nd/oxide/lane-scratch/B4247-gdi-emf-path-region-lifecycle/{baseline,oxide}/results.tsv.

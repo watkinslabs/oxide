@@ -102,14 +102,17 @@ impl GdiManager {
         Ok(())
     }
 
-    /// Convert and consume the closed path, leaving the DC with no path. # C: O(scan conversion)
+    /// Convert and consume the owner path. An enhanced-metafile driver keeps
+    /// its client record available for the following EMF draw call. # C: O(scan conversion)
     pub fn path_to_region(&mut self, dc: u32) -> Result<PaintRegion, GdiError> {
         let mode = self.path_dc_ref(dc)?.paths.poly_fill_mode;
         let path = {
             let state = self.path_dc_mut(dc)?;
             state.paths.closed.take().ok_or(GdiError::InvalidDimensions)?
         };
-        self.pending_emf_paths.retain(|handle| *handle != dc);
+        if DcKind::of_handle(dc) != Some(DcKind::EnhMetafile) {
+            self.pending_emf_paths.retain(|handle| *handle != dc);
+        }
         let flat = flatten::flatten(&path)?;
         flatten::to_region(&flat, mode)
     }
