@@ -1,5 +1,41 @@
 # Wine conformance matrix
 
+## B4148 Native glyph coverage and font argument widths, 2026-12-12
+
+Repeat B4147 with `WINETEST_PROBES=text_coverage,palette_draw,draw_map,clip_map,blit_map`.
+The same nine Wine units and five probes ran on x64 Oxide GNOME and
+stock Wine 11.16 under Xvfb. Logs live in `../lane-scratch/B4148/{vm,vm2,vm3}`
+with `result.md`, `result2.md` and `result3.md` in their parent.
+
+The first boot passed all 49 single-glyph checks with 150 DIB failures.
+The second also passed overlapping monochrome glyphs. Its first ANSI
+outline size query returned GDI_ERROR. Stock Wine reproduced the probe's
+incorrect assumption that a run width equals the sum of rounded glyph
+advances (42 versus 43 pixels). The final probe compares ANSI and Unicode
+measurements and separately checks every pixel against the glyph records.
+No Wine test changed.
+
+The x64 caller writes four bytes for the fifth argument of
+`NtGdiGetGlyphOutline`. Checking eight bytes rejected valid calls before
+the font callback. Hosted tests reproduced the rejection with nonzero
+upper bits and still reject oversized DWORD and SIZE_T inputs.
+The native renderer combines binary outlines before overprinting, clips
+a byte mask in place and passes a 24-byte paint header. The previous
+transparent tile used four bytes per pixel. No throughput benchmark.
+
+Final VM and stock each executed 2,383,846 parent checks. Oxide passed
+12/14 units and stock passed 14/14. Both passed 93/93 text probe checks.
+The 2,369,703-check DIB unit dropped from 150 to 100 failures. Only the
+two text comparisons changed, each from 25 to zero (KI-2386). The 100
+graphics hashes and two clipping successes inside todo remain. The probe
+checks internal glyph consistency. Its sample run measured 43 pixels on
+Oxide and 42 on stock, so exact cross-system font metrics remain open
+(KI-2364).
+
+Hosted checks passed 1,985 IPC, 1,879 NT syscall, 40 client ABI, 9 pen,
+91 Windows call surface, 30 raster and 162 runtime tests, including the
+source-built ntdll thread test. No Office or gameplay run in this change.
+
 ## B4147 Palette colors and bitmap storage, 2026-12-12
 
 Repeat B4146 with `WINETEST_PROBES=palette_draw,draw_map,clip_map,blit_map`
