@@ -202,8 +202,19 @@ fn realization_maps_nothing_on_a_direct_colour_device_and_is_skipped_when_repeat
     assert!(gdi.unrealize_object(handle));
     assert_eq!(gdi.realize_palette(dc), Ok(0));
     assert_eq!(gdi.realize_palette(99), Err(GdiError::NoSuchObject));
-    // Unrealizing an object with no realization state still reports success.
-    assert!(gdi.unrealize_object(99));
+    // Live objects without realization state still succeed. Invalid slots fail.
+    assert!(gdi.unrealize_object(dc));
+    assert!(gdi.unrealize_object(handle & 0xffff));
+    assert!(gdi.unrealize_object(DEFAULT_PALETTE_HANDLE));
+    assert!(!gdi.unrealize_object(99));
+    assert!(!gdi.unrealize_object(0));
+    let pen = gdi.create_pen(0,1,0).unwrap();
+    gdi.delete_pen(pen).unwrap();
+    assert!(!gdi.unrealize_object(pen & 0xffff));
+    let next = gdi.create_pen(0,1,0).unwrap();
+    assert_ne!(next,pen);
+    assert!(!gdi.unrealize_object(pen));
+    assert!(gdi.unrealize_object(next));
 }
 
 #[test]

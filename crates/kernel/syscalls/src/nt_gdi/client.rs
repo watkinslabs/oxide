@@ -124,8 +124,8 @@ impl ClientBinding {
     /// Publish a canonical DC.  Attributes are initialized before the handle
     /// entry becomes visible, matching Wine's lookup ordering.
     ///
-    /// Every entry publish and clear takes `&ClientGate`: the process gate
-    /// serialises them, so a clear's read-check-zero never interleaves with a
+    /// Every entry publish and retirement takes `&ClientGate`: the process gate
+    /// serialises them, so retiring a generation never interleaves with a
     /// publish into the same reused slot.
     pub fn publish_dc(&self, gate: &ClientGate, handle: u32, process_id: u16, width: i32, height: i32,
         text: abi::DcText) -> Result<(), ClientError> {
@@ -198,9 +198,8 @@ impl ClientBinding {
         uaccess::put_user_u64(address, self.table_base).map_err(|_| ClientError::UserCopy)
     }
 
-    /// Clear a projection after the canonical owner has deleted the object.
-    /// The entry is cleared only while it still names `handle`; the gate keeps
-    /// that check and the clear one step against any publish.
+    /// Retire only the deleted generation under the publication gate. Rebuild
+    /// the inactive entry from canonical values, ignoring client payloads.
     pub fn delete_handle(&self, _gate: &ClientGate, handle: u32) -> Result<(), ClientError> {
         self.validate_current()?;
         let entry_address = abi::entry_address(self.table_base, handle & 0xffff)
@@ -208,7 +207,9 @@ impl ClientBinding {
         let mut entry = [0u8; abi::ENTRY_SIZE];
         uaccess::copy_from_user(&mut entry, entry_address).map_err(|_| ClientError::UserCopy)?;
         if !abi::HandleEntry::bytes_name(&entry, handle) { return Ok(()); }
-        memory::zero(entry_address, abi::ENTRY_SIZE)?;
+        let retired = abi::HandleEntry::retired(handle, current_process_id()?)
+            .and_then(|entry| entry.encode()).map_err(|_| ClientError::Codec)?;
+        memory::write(entry_address, &retired)?;
         if ((handle & abi::HANDLE_TYPE_MASK) >> 16) as u8 & 0x1f == 1 {
             let attr_address = self.dc_attr_address(handle)?;
             memory::zero(attr_address, abi::DC_ATTR_SIZE)?;

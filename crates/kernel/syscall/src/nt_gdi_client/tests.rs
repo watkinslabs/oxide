@@ -4,7 +4,7 @@ use super::*;
 fn entry_fixture_has_unique_type_stock_and_no_object_pointer() {
     let entry = HandleEntry::for_handle(0x12c10040, 0x1234, 0x12345678).unwrap();
     let bytes = entry.encode().unwrap();
-    assert_eq!(bytes, [0,0,0,0,0,0,0,0,0x34,0x12,0,0,0xc1,0x12,1,0,0x78,0x56,0x34,0x12,0,0,0,0]);
+    assert_eq!(bytes, [0x40,0,0xc1,0x12,0,0,0,0,0x34,0x12,0,0,0xc1,0x12,1,0,0x78,0x56,0x34,0x12,0,0,0,0]);
     assert_eq!(HandleEntry::decode(&bytes), Ok(entry));
     assert_eq!((entry.extended_type(), entry.stock(), entry.generation()), (0x41, true, 0x12));
     assert!(entry.client_matches(0x12c10040)); assert!(entry.client_matches(0x40));
@@ -18,7 +18,8 @@ fn malformed_entries_and_kernel_pointers_are_rejected() {
     assert_eq!(HandleEntry::for_handle(64, 1, 0), Err(Error::Handle));
     assert_eq!(HandleEntry::for_handle(TYPE_DC | 64, 1, u64::MAX), Err(Error::Pointer));
     let mut bytes = HandleEntry::for_handle(TYPE_DC | 64, 1, 0).unwrap().encode().unwrap();
-    bytes[0] = 1; assert_eq!(HandleEntry::decode(&bytes), Err(Error::ObjectPointer)); bytes[0] = 0;
+    bytes[7] = 0xff; assert_eq!(HandleEntry::decode(&bytes), Err(Error::ObjectPointer)); bytes[7] = 0;
+    bytes[2] ^= 1; assert_eq!(HandleEntry::decode(&bytes), Err(Error::ObjectPointer)); bytes[2] ^= 1;
     bytes[14] = 10; assert_eq!(HandleEntry::decode(&bytes), Err(Error::Handle));
     bytes[14] = 0; assert!(!HandleEntry::decode(&bytes).unwrap().client_matches(TYPE_DC | 64));
     for n in 0..ENTRY_SIZE { assert_eq!(HandleEntry::decode(&bytes[..n]), Err(Error::Length)); }
@@ -152,7 +153,7 @@ fn pinned_c_headers_match_every_offset_and_encoded_bytes() {
         ("emf_bounds",dc::EMF_BOUNDS),("emf",dc::EMF),("abort_proc",dc::ABORT_PROC),("print",dc::PRINT)] {
         source.push_str(&format!("_Static_assert(offsetof(DC_ATTR,{field})=={offset},\"{field}\");\n"));
     }
-    source.push_str("int main(void) { GDI_HANDLE_ENTRY e={0}; e.Owner.ProcessId=0x1234; e.ExtType=0x41; e.StockFlag=1; e.Generation=0x12; e.Type=1; e.UserPointer=0x12345678; fwrite(&e,1,sizeof(e),stdout);\n");
+    source.push_str("int main(void) { GDI_HANDLE_ENTRY e={0}; e.Object=0x12c10040; e.Owner.ProcessId=0x1234; e.ExtType=0x41; e.StockFlag=1; e.Generation=0x12; e.Type=1; e.UserPointer=0x12345678; fwrite(&e,1,sizeof(e),stdout);\n");
     source.push_str("DC_ATTR d={0}; d.hdc=0x10040; d.background_color=d.brush_color=0xffffff; d.graphics_mode=GM_COMPATIBLE; d.arc_direction=AD_COUNTERCLOCKWISE; d.background_mode=OPAQUE; d.poly_fill_mode=ALTERNATE; d.rop_mode=R2_COPYPEN; d.rel_abs_mode=ABSOLUTE; d.stretch_blt_mode=BLACKONWHITE; d.map_mode=MM_TEXT; d.vis_rect.right=640; d.vis_rect.bottom=480; d.miter_limit=10.0f; d.wnd_ext.cx=d.wnd_ext.cy=d.vport_ext.cx=d.vport_ext.cy=1; fwrite(&d,1,sizeof(d),stdout); return 0; }\n");
     for compiler in ["gcc", "aarch64-linux-gnu-gcc"] {
         let mut command = Command::new(compiler);
@@ -333,4 +334,24 @@ fn raster_preserves_logical_brush_colors_until_the_destination_is_known() {
         put32(&mut bytes, dc::BRUSH_COLOR, color);
         assert_eq!(decode_raster(&bytes, handle).unwrap().brush, color);
     }
+}
+
+#[test]
+fn retirement_retains_only_identity_and_owner_until_slot_reuse() {
+    let handle = 0x01010040;
+    let old = HandleEntry::for_handle(handle, 17, 0x12345678).unwrap();
+    assert!(!old.client_matches(handle+1));
+    let bytes = HandleEntry::retired(handle,17).unwrap().encode().unwrap();
+    let dead = HandleEntry::decode(&bytes).unwrap();
+    assert_eq!(dead.object_id(),handle);
+    assert_eq!((dead.unique,dead.owner,dead.kind,dead.user_pointer),(old.unique,17,0,0));
+    assert!(!dead.client_matches(handle));
+    assert!(!dead.client_matches(64));
+    assert!(!HandleEntry::bytes_name(&bytes,handle));
+    let new = HandleEntry::for_handle(handle+0x01000000,17,0).unwrap();
+    assert_ne!(old.object_id(),new.object_id());
+    assert!(!new.client_matches(handle));
+    assert!(new.client_matches(64));
+    assert!(!HandleEntry::bytes_name(&new.encode().unwrap(),handle));
+    assert_eq!(HandleEntry::decode(&[0;ENTRY_SIZE]).unwrap().object_id(),0);
 }

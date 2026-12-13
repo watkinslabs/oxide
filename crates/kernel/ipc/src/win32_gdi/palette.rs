@@ -237,6 +237,7 @@ impl GdiManager {
     /// record when it names this palette. Objects with no realization state
     /// report success unchanged. # C: O(palettes)
     pub fn unrealize_object(&mut self, handle: u32) -> bool {
+        let Some(handle) = self.resolve_gdi_handle(handle) else { return false; };
         if let Some(palette) = self.palettes.iter_mut().find(|(id, _)| *id == handle).map(|(_, palette)| palette) {
             palette.realized = false;
         }

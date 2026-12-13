@@ -48,7 +48,7 @@ pub const fn owner_process_id(tgid: u32) -> u16 { (tgid & OWNER_PROCESS_ID_MASK)
 const OWNER_PROCESS_ID_MASK: u32 = 0xffff;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HandleEntry { pub owner: u32, pub unique: u16, pub kind: u8, pub flags: u8, pub user_pointer: u64 }
+pub struct HandleEntry { slot: u16, pub owner: u32, pub unique: u16, pub kind: u8, pub flags: u8, pub user_pointer: u64 }
 
 impl HandleEntry {
     /// Project a caller-validated canonical identity; never allocate one. # C: O(1)
@@ -56,13 +56,29 @@ impl HandleEntry {
         let kind = ((handle >> 16) as u8) & BASE_TYPE_MASK;
         if handle & SLOT_MASK == 0 || kind == 0 { return Err(Error::Handle); }
         if user_pointer != 0 { user_range(user_pointer, 1)?; }
-        Ok(Self { owner: process_id as u32, unique: (handle >> 16) as u16, kind, flags: 0, user_pointer })
+        Ok(Self { slot: handle as u16, owner: process_id as u32, unique: (handle >> 16) as u16, kind, flags: 0, user_pointer })
     }
-    /// Object is always zero; no native/kernel object address is representable. # C: O(1)
+    /// Object is the opaque process-local GDI identity, including its generation.
+    /// Never expose a pointer to a native object or use this field for lookup.
+    /// # C: O(1)
+    pub fn object_id(self) -> u32 { (u32::from(self.unique) << 16) | u32::from(self.slot) }
+
+    /// Keep the last identity until the slot is reused. Type zero excludes
+    /// both full and legacy handle lookup. No client attribute mapping survives.
+    /// # C: O(1)
+    pub fn retired(handle: u32, process_id: u16) -> Result<Self, Error> {
+        let mut entry = Self::for_handle(handle, process_id, 0)?;
+        entry.kind = 0;
+        Ok(entry)
+    }
+
+    /// # C: O(1)
     pub fn encode(self) -> Result<[u8; ENTRY_SIZE], Error> {
         if self.kind != 0 && self.kind != (self.unique as u8 & BASE_TYPE_MASK) { return Err(Error::Handle); }
         if self.user_pointer != 0 { user_range(self.user_pointer, 1)?; }
+        if self.kind == 0 && self.user_pointer != 0 { return Err(Error::Pointer); }
         let mut out = [0; ENTRY_SIZE];
+        put32(&mut out, 0, self.object_id());
         put32(&mut out, 8, self.owner); put16(&mut out, 12, self.unique);
         out[14] = self.kind; out[15] = self.flags;
         out[16..24].copy_from_slice(&self.user_pointer.to_le_bytes());
@@ -71,8 +87,12 @@ impl HandleEntry {
     /// Decode untrusted projection bytes, never an ownership lookup. # C: O(1)
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != ENTRY_SIZE { return Err(Error::Length); }
-        if bytes[..8] != [0; 8] { return Err(Error::ObjectPointer); }
-        let out = Self { owner: get32(bytes, 8), unique: get16(bytes, 12), kind: bytes[14], flags: bytes[15],
+        let object = get32(bytes, 0);
+        if get32(bytes, 4) != 0 || object >> 16 != u32::from(get16(bytes, 12)) {
+            return Err(Error::ObjectPointer);
+        }
+        if object & SLOT_MASK == 0 && bytes != [0; ENTRY_SIZE] { return Err(Error::Handle); }
+        let out = Self { slot: object as u16, owner: get32(bytes, 8), unique: get16(bytes, 12), kind: bytes[14], flags: bytes[15],
             user_pointer: u64::from_le_bytes(bytes[16..24].try_into().map_err(|_| Error::Length)?) };
         out.encode()?;
         Ok(out)
@@ -80,7 +100,7 @@ impl HandleEntry {
     /// Caller selects this entry by low-16 slot. Legacy client matching only,
     /// NOT canonical kernel admission. # C: O(1)
     pub fn client_matches(self, handle: u32) -> bool {
-        self.kind != 0 && (handle >> 16 == 0 || handle >> 16 == self.unique as u32)
+        self.kind != 0 && self.slot == handle as u16 && (handle >> 16 == 0 || handle >> 16 == self.unique as u32)
     }
     /// Whether undecoded entry bytes still carry `handle`'s unique word: a
     /// retired handle never clears the entry of the object reusing its slot.

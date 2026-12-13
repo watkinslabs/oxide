@@ -167,8 +167,7 @@ pub fn select_font_for_current(dc: u32, font: u32) -> Result<u32, LifecycleError
         let binding = entries[index].client;
         let before = entries[index].state.live_handles();
         let previous = entries[index].state.select_font(dc, font).map_err(LifecycleError::Canonical)?;
-        let after = entries[index].state.live_handles();
-        let removed = before.into_iter().filter(|candidate| !after.contains(candidate)).collect::<Vec<_>>();
+        let removed = entries[index].state.retired_handles(before);
         (binding, previous, removed)
     };
     if let Some(binding) = binding {
@@ -260,8 +259,7 @@ pub fn delete_with_for_current(delete: impl FnOnce(&mut ipc::win32_gdi::GdiManag
         let binding = entries[index].client;
         let before = entries[index].state.live_handles();
         delete(&mut entries[index].state).map_err(LifecycleError::Canonical)?;
-        let after = entries[index].state.live_handles();
-        let removed = before.into_iter().filter(|candidate| !after.contains(candidate)).collect::<Vec<_>>();
+        let removed = entries[index].state.retired_handles(before);
         (binding, removed)
     };
     // A freed DIB section's bits leave the process with the object.
@@ -286,8 +284,7 @@ pub fn destroy_window_dc_for_current(hwnd: u32, handle: u32) -> Result<(), Lifec
         }
         let before = entries[index].state.live_handles();
         entries[index].state.destroy_window_dc(hwnd).map_err(LifecycleError::Canonical)?;
-        let after = entries[index].state.live_handles();
-        let removed = before.into_iter().filter(|candidate| !after.contains(candidate)).collect::<Vec<_>>();
+        let removed = entries[index].state.retired_handles(before);
         (binding, removed)
     };
     if let Some(binding) = binding {

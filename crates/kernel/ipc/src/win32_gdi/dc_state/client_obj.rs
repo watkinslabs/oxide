@@ -9,7 +9,7 @@ impl GdiManager {
     /// Allocate a handle of a caller-chosen object type. Type zero marks a free
     /// table entry and is never allocated. # C: O(1) amortized
     pub fn create_client_obj(&mut self, kind: u32) -> Result<u32, GdiError> {
-        if kind == 0 { return Err(GdiError::InvalidDimensions); }
+        if kind & 0x001f_0000 == 0 { return Err(GdiError::InvalidDimensions); }
         self.client_objs.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
         let handle = self.allocate(kind & !crate::win32_gdi::SLOT_MASK)?;
         self.client_objs.push(handle);
