@@ -54,6 +54,10 @@ const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
+const FILE_OPENED: u64 = 1;
+const FILE_CREATED: u64 = 2;
+const FILE_OVERWRITTEN: u64 = 3;
+const FILE_SUPERSEDED: u64 = 0;
 const FSCTL_GET_OBJECT_ID: u32 = 0x0009_009c;
 const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
 const FSCTL_DELETE_REPARSE_POINT: u32 = 0x0009_00ac;
@@ -247,8 +251,11 @@ fn native_create(call: NtCall) -> u64 {
     };
     let Some(disposition) = CreateDisposition::decode(request.disposition) else { return STATUS_INVALID_PARAMETER; };
     let status = open_path(cur, request.handle_out, request.desired, request.attributes,
-        request.options, request.share, request.file_attributes, disposition);
-    if request.io_status != 0 { let _ = uaccess::put_user_u64(request.io_status, status); let _ = uaccess::put_user_u64(request.io_status + 8, 0); }
+        request.options, request.share, request.file_attributes, disposition, request.io_status);
+    if request.io_status != 0 {
+        let _ = uaccess::put_user_u64(request.io_status, status);
+        if status != STATUS_SUCCESS { let _ = put_io_status_information(request.io_status, 0); }
+    }
     status
 }
 
@@ -258,8 +265,11 @@ fn native_open(call: NtCall) -> u64 {
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
     let Some(request) = crate::nt_file_args::native_open(args) else { return STATUS_INVALID_PARAMETER; };
     let status = open_path(cur, request.handle_out, request.desired, request.attributes,
-        request.options, request.share, 0, CreateDisposition::Open);
-    if request.io_status != 0 { let _ = uaccess::put_user_u64(request.io_status, status); let _ = uaccess::put_user_u64(request.io_status + 8, 0); }
+        request.options, request.share, 0, CreateDisposition::Open, request.io_status);
+    if request.io_status != 0 {
+        let _ = uaccess::put_user_u64(request.io_status, status);
+        if status != STATUS_SUCCESS { let _ = put_io_status_information(request.io_status, 0); }
+    }
     status
 }
 
@@ -459,7 +469,7 @@ fn open_create(cur: &sched::Task, addr: u64) -> u64 {
     if request.handle == 0 || request.object_attributes == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(disposition) = CreateDisposition::decode(request.disposition) else { return STATUS_INVALID_PARAMETER; };
     open_path(cur, request.handle, request.desired_access, request.object_attributes,
-        request.options, request.share_access, request.file_attributes, disposition)
+        request.options, request.share_access, request.file_attributes, disposition, 0)
 }
 
 fn open_existing(cur: &sched::Task, addr: u64, _create: bool) -> u64 {
@@ -471,7 +481,7 @@ fn open_existing(cur: &sched::Task, addr: u64, _create: bool) -> u64 {
     };
     if request.handle == 0 || request.object_attributes == 0 { return STATUS_INVALID_PARAMETER; }
     open_path(cur, request.handle, request.desired_access, request.object_attributes, request.options,
-        request.share_access, 0, CreateDisposition::Open)
+        request.share_access, 0, CreateDisposition::Open, 0)
 }
 
 /// Failing NT opens the boot log has already named, and the process they were
@@ -523,7 +533,7 @@ pub(crate) fn lookup_failure_status(path: &str, rv: i64) -> u64 {
 }
 
 fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: u32,
-             sharing: u32, file_attributes: u32, disposition: CreateDisposition) -> u64 {
+             sharing: u32, file_attributes: u32, disposition: CreateDisposition, io_status: u64) -> u64 {
     // A name the kernel cannot decode is itself a failing open and must say so;
     // reporting only decodable ones leaves the worst case silent.
     let owner = cur.thread_group.leader_pid().tid as u64;
@@ -553,7 +563,7 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     let device = crate::nt_device_io::device_named(attrs, &path, &cur.thread_group.nt_handles());
     let status = match device {
         Some(device) => crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device),
-        None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition, syntax),
+        None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition, syntax, io_status),
     };
     if status != STATUS_SUCCESS { report_open_failure(owner, &path, status); }
     inherit_on_success(cur, status, output, attrs)
@@ -575,12 +585,12 @@ fn inherit_on_success(cur: &sched::Task, status: u64, output: u64, attrs: u64) -
 /// File open of a device backed by Unix path `path` (`\Device\Null`): the
 /// open is of that path, as an existing file. # C: O(path)
 pub(crate) fn open_unix_device(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32, sharing: u32) -> u64 {
-    open_path_resolved(cur, output, desired, path, options, sharing, 0, CreateDisposition::Open, Default::default())
+    open_path_resolved(cur, output, desired, path, options, sharing, 0, CreateDisposition::Open, Default::default(), 0)
 }
 
 fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32,
              sharing: u32, file_attributes: u32, disposition: CreateDisposition,
-             syntax: crate::nt_file_name_syntax::NameSyntax) -> u64 {
+             syntax: crate::nt_file_name_syntax::NameSyntax, io_status: u64) -> u64 {
     if sharing & !0x7 != 0 { return STATUS_INVALID_PARAMETER; }
     let delete = match crate::nt_file_policy::delete_on_close_admission(options, desired) {
         Some(delete) => delete,
@@ -666,6 +676,14 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     // A mapped image cannot be opened to be deleted on close.
     if delete && sched::nt_object::NtFileShare::is_image_mapped(file.as_ref()) { return STATUS_CANNOT_DELETE; }
     if delete && crate::nt_file_policy::delete_on_close_read_only(disposition.allows_missing(), u32::from(file.inode().i_mode())) { return STATUS_CANNOT_DELETE; }
+    // Overwrite-style dispositions cannot truncate an existing read-only file
+    // unless the caller supplies FILE_ATTRIBUTE_READONLY, which is the NT
+    // create contract used by the overwrite matrix.
+    if !created && matches!(disposition, CreateDisposition::Overwrite | CreateDisposition::OverwriteIf)
+        && u32::from(file.inode().i_mode()) & 0o222 == 0
+        && file_attributes & 0x0000_0001 == 0 {
+        return STATUS_ACCESS_DENIED;
+    }
     if !created && disposition.truncates_existing() {
         if let Some(status) = crate::nt_file_mapped::open_truncate_status(sched::nt_object::NtFileShare::is_user_mapped(file.as_ref())) { return status; }
         if file.inode().truncate(0).is_err() { return STATUS_ACCESS_DENIED; }
@@ -684,6 +702,16 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         let readonly = u32::from(resolved.inode().i_mode()) & 0o222 == 0;
         let word = crate::nt_file_policy::created_attribute_word(file_attributes, is_directory, readonly);
         if let Some(word) = vfs::WindowsFileAttributes::from_raw(word, is_directory) { resolved.inode().set_windows_attributes(word); }
+    }
+    if io_status != 0 {
+        let information = if created { FILE_CREATED } else {
+            match disposition {
+                CreateDisposition::Supersede => FILE_SUPERSEDED,
+                CreateDisposition::Overwrite | CreateDisposition::OverwriteIf => FILE_OVERWRITTEN,
+                CreateDisposition::Open | CreateDisposition::OpenIf | CreateDisposition::Create => FILE_OPENED,
+            }
+        };
+        let _ = put_io_status_information(io_status, information);
     }
     STATUS_SUCCESS
 }

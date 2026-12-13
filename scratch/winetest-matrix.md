@@ -1,3 +1,20 @@
+## B4187 NT file create/open disposition writeback — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 241/2 | 54/2 | 2,934 / 2,940 |
+
+`NtCreateFile` now writes the native `IO_STATUS_BLOCK.Information` disposition
+result (`FILE_OPENED`, `FILE_CREATED`, `FILE_OVERWRITTEN`, or
+`FILE_SUPERSEDED`), rejects overwrite of an existing read-only file unless the
+caller supplies the read-only attribute, and uses the correct native value
+`FILE_SUPERSEDED = 0`. The focused lane removed the create/disposition cluster
+from the first 255 excess failures. The next remaining contract is delete and
+cleanup behavior at `file.c:5021`; it is intentionally left for the next row.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4187-nt-file-io-contract/rerun5` and
+`/home/nd/oxide/lane-scratch/B4187-nt-file-io-contract/rerun5-report.md`.
+
 ## B4186 NT directory reparse-control and file-ID contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
