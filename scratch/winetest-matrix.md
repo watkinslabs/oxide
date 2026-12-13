@@ -1,3 +1,7 @@
+# B4159 GDI DCE resize follow-up — 2026-12-13
+
+Focused Wine 11.16 result: the active private/class DC resize case now reports the new 200x200 client clip (the prior dce.c:482 stale 50x50 failure is gone). The transformed ScrollWindow case remains failing at dce.c:603; Oxide reports 2 failed checks / 6 todo checks in user32:dce versus baseline 0 failed / 1 todo. Raw evidence: /home/nd/oxide/lane-scratch/B4159-dce-final4/{baseline,oxide}/results.tsv and oxide/logs/user32/dce.log.
+
 ## B4158 MUI resource rerun, 2026-12-13
 
 The focused `kernel32:resource` rerun now passes the previously blocking MUI path. Stock Wine passed the matched unit (`0` failures, `1` todo); Oxide passed with `0` failures and `12` todos in `mui-rerun11`, exiting normally with `0x00000000`. The root cause was the generated resource PE declaring a `SizeOfHeaders` shorter than its present section table; PE admission now maps the actual header extent through that table. The request-69 private server gate and image-resource policy remain covered for the separate private route.
