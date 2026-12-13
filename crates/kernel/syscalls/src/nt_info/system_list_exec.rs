@@ -42,7 +42,17 @@ pub fn variable(record: Record, info: u64, length: u32, ret_len: u64) -> u64 {
             answer(bytes, SUCCESS)
         }
         Record::NumaProcessorMap => match rec::numa(system_affinity(), length) {
-            Ok(bytes) => answer(bytes, SUCCESS),
+            Ok(bytes) => {
+                // `SYSTEM_NUMA_INFORMATION` contains reserved bytes between
+                // the node header and GROUP_AFFINITY. Windows leaves those
+                // caller bytes untouched; copying a zero-filled record would
+                // incorrectly erase them.
+                if uaccess::copy_to_user(info, &bytes[..4]).is_err()
+                    || (bytes.len() > 8 && uaccess::copy_to_user(info + 8, &bytes[8..]).is_err()) {
+                    return ACCESS_VIOLATION;
+                }
+                report(ret_len, Some(bytes.len() as u32), SUCCESS)
+            }
             Err((status, len)) => report(ret_len, Some(len), status),
         },
         Record::LogicalProcessor => {
