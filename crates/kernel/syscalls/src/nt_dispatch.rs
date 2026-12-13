@@ -169,6 +169,8 @@ const STATUS_NOT_MAPPED_DATA: u64 = 0xc000_001d;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
+#[cfg(target_os = "oxide-kernel")]
+const STATUS_DEBUGGER_INACTIVE: u64 = 0xc000_0354;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
 const SECTION_MAX_BYTES: u64 = 1 << 30;
 const SECTION_QUERY: u32 = 0x0001;
@@ -426,6 +428,13 @@ fn dispatch_service(call: NtCall) -> u64 {
     }
     if let Some(result) = crate::nt_power::dispatch(call) { return result; }
     if let Some(result) = crate::nt_debug_object::dispatch(call) { return result; }
+    if call.service == syscall::nt::NtService::NtSystemDebugControl {
+        // Oxide has no kernel debugger endpoint. Windows reports an inactive
+        // debugger for the zero-input probe used by callers; this is distinct
+        // from an unimplemented system service and keeps the probe contract
+        // honest without fabricating debugger state.
+        return STATUS_DEBUGGER_INACTIVE;
+    }
     if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile) {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
