@@ -80,27 +80,28 @@ impl DerefMut for SectionBits {
 
 /// Storage of one bitmap object: a device-dependent bitmap keeps its bits on
 /// the kernel heap, a DIB section in a mappable run.
-pub enum Storage { Heap(Vec<u8>), Section(SectionBits) }
+pub enum Storage { Heap(Vec<u8>), Section(SectionBits), Caller(super::CallerPixels) }
 
 impl Storage {
     /// The section this storage is, if any. # C: O(1)
-    pub fn section(&self) -> Option<&SectionBits> { match self { Self::Section(bits) => Some(bits), Self::Heap(_) => None } }
+    pub fn section(&self) -> Option<&SectionBits> { match self { Self::Section(bits) => Some(bits), Self::Heap(_) | Self::Caller(_) => None } }
     /// # C: O(1)
-    pub fn section_mut(&mut self) -> Option<&mut SectionBits> { match self { Self::Section(bits) => Some(bits), Self::Heap(_) => None } }
+    pub fn section_mut(&mut self) -> Option<&mut SectionBits> { match self { Self::Section(bits) => Some(bits), Self::Heap(_) | Self::Caller(_) => None } }
 }
 
 impl Deref for Storage {
     type Target = [u8];
-    fn deref(&self) -> &[u8] { match self { Self::Heap(bits) => bits, Self::Section(bits) => bits } }
+    fn deref(&self) -> &[u8] { match self { Self::Heap(bits) => bits, Self::Section(bits) => bits, Self::Caller(bits) => bits } }
 }
 
 impl DerefMut for Storage {
-    fn deref_mut(&mut self) -> &mut [u8] { match self { Self::Heap(bits) => bits, Self::Section(bits) => bits } }
+    fn deref_mut(&mut self) -> &mut [u8] { match self { Self::Heap(bits) => bits, Self::Section(bits) => bits, Self::Caller(bits) => bits } }
 }
 
 impl core::fmt::Debug for Storage {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Caller(bits) => write!(f, "Caller({})", bits.len()),
             Self::Heap(bits) => write!(f, "Heap({})", bits.len()),
             Self::Section(bits) => write!(f, "Section({}, {:?})", bits.len, bits.view),
         }

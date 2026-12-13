@@ -53,7 +53,7 @@ impl Bitmap {
             query.count = BITMAP_BYTES;
             return query;
         };
-        bitmap_record(&mut query.bytes, self.width, self.height, self.stride(), self.planes, self.bpp, self.user_bits());
+        bitmap_record(&mut query.bytes, self.width, self.height, self.width_bytes, self.planes, self.bpp, self.user_bits());
         if count < DIBSECTION_BYTES { query.count = BITMAP_BYTES; return query; }
         let bytes = &mut query.bytes;
         put32(bytes, DS_BMIH, INFO_HEADER_BYTES);

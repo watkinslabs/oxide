@@ -111,6 +111,8 @@ name = "cpufreq"
 version = "0.1.0"
 dependencies = [
  "cpu",
+ "hal-aarch64",
+ "hal-x86_64",
  "kstrtox",
  "sync",
  "timekeeper",
@@ -139,6 +141,7 @@ version = "0.1.0"
 name = "crng"
 version = "0.1.0"
 dependencies = [
+ "hal-x86_64",
  "sync",
 ]
 
@@ -224,6 +227,7 @@ dependencies = [
  "hal-aarch64",
  "hal-x86_64",
  "klog",
+ "mmio-map",
  "namespace-identity",
  "netlink",
  "pmm",
@@ -277,6 +281,15 @@ name = "lsm"
 version = "0.1.0"
 dependencies = [
  "sync",
+]
+
+[[package]]
+name = "mmio-map"
+version = "0.1.0"
+dependencies = [
+ "hal",
+ "hal-aarch64",
+ "hal-x86_64",
 ]
 
 [[package]]
@@ -378,6 +391,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntsec"
+version = "0.1.0"
+
+[[package]]
 name = "p256"
 version = "0.1.0"
 
@@ -386,6 +403,7 @@ name = "paint-pending-control"
 version = "0.1.0"
 dependencies = [
  "ipc",
+ "klog",
  "syscall",
 ]
 
@@ -456,6 +474,7 @@ dependencies = [
  "landlock",
  "namespace-identity",
  "network-namespace",
+ "ntsec",
  "pe",
  "selinux",
  "selinux-runtime",
@@ -562,12 +581,15 @@ dependencies = [
  "hal-aarch64",
  "hal-x86_64",
  "sync",
+ "syscall",
 ]
 
 [[package]]
 name = "timer"
 version = "0.1.0"
 dependencies = [
+ "hal-aarch64",
+ "hal-x86_64",
  "sync",
 ]
 

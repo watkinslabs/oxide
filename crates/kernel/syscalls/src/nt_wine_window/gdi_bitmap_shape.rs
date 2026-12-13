@@ -11,6 +11,8 @@ pub const CREATE_DIBITMAP: u64 = 0x10b1;
 pub const CREATE_HALFTONE_PALETTE: u64 = 0x10b3;
 pub const CREATE_HATCH_BRUSH: u64 = 0x10b4;
 pub const CREATE_PALETTE: u64 = 0x10b8;
+pub const CREATE_DC_FROM_MEMORY: u64 = 0x10de;
+pub const DESTROY_DC_FROM_MEMORY: u64 = 0x10ef;
 pub const DO_PALETTE: u64 = 0x1195;
 pub const DRAW_STREAM: u64 = 0x1197;
 pub const EXT_FLOOD_FILL: u64 = 0x11c6;
@@ -49,7 +51,8 @@ pub const MAX_ARGUMENTS: usize = 16;
 pub const ORDINALS: &[(u64, usize)] = &[
     (ALPHA_BLEND, 12), (BIT_BLT, 11), (CREATE_COMPATIBLE_BITMAP, 3), (CREATE_DIB_BRUSH, 6),
     (CREATE_DIB_SECTION, 9), (CREATE_DIBITMAP, 11), (CREATE_HALFTONE_PALETTE, 1), (CREATE_HATCH_BRUSH, 3),
-    (CREATE_PALETTE, 2), (DO_PALETTE, 6), (DRAW_STREAM, 3), (EXT_FLOOD_FILL, 5), (GET_BITMAP_BITS, 3),
+    (CREATE_PALETTE, 2), (CREATE_DC_FROM_MEMORY, 1), (DESTROY_DC_FROM_MEMORY, 1),
+    (DO_PALETTE, 6), (DRAW_STREAM, 3), (EXT_FLOOD_FILL, 5), (GET_BITMAP_BITS, 3),
     (GET_BITMAP_DIMENSION, 2), (GET_DIBITS, 9), (GET_NEAREST_COLOR, 2), (GET_NEAREST_PALETTE_INDEX, 2),
     (GET_PIXEL, 3), (GET_SYSTEM_PALETTE_USE, 1), (GRADIENT_FILL, 6), (ICM_BRUSH_INFO, 8), (MASK_BLT, 13),
     (PLG_BLT, 11), (RESIZE_PALETTE, 2), (SELECT_BITMAP, 2), (SET_BITMAP_BITS, 3), (SET_BITMAP_DIMENSION, 4),
@@ -69,6 +72,8 @@ pub struct Rect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
+    CreateDcFromMemory { descriptor: u64 },
+    DestroyDcFromMemory { descriptor: u64 },
     CreateCompatibleBitmap { dc: u64, width: i32, height: i32 },
     CreateDibSection { dc: u64, section: u64, offset: u32, info: u64, usage: u32, bits_out: u64 },
     CreateDibitmap { dc: u64, width: i32, height: i32, init: u32, bits: u64, info: u64, usage: u32 },
@@ -123,6 +128,8 @@ fn rect(args: &[u64], at: usize) -> Rect {
 pub fn decode(ordinal: u64, args: &[u64]) -> Option<Operation> {
     if args.len() < argument_count(ordinal)? { return None; }
     Some(match ordinal {
+        CREATE_DC_FROM_MEMORY => Operation::CreateDcFromMemory { descriptor: args[0] },
+        DESTROY_DC_FROM_MEMORY => Operation::DestroyDcFromMemory { descriptor: args[0] },
         CREATE_COMPATIBLE_BITMAP => Operation::CreateCompatibleBitmap { dc: args[0], width: scalar(args, 1), height: scalar(args, 2) },
         CREATE_DIB_SECTION => Operation::CreateDibSection { dc: args[0], section: args[1], offset: dword(args, 2), info: args[3], usage: dword(args, 4), bits_out: args[8] },
         CREATE_DIBITMAP => Operation::CreateDibitmap { dc: args[0], width: scalar(args, 1), height: scalar(args, 2),

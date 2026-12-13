@@ -18,6 +18,9 @@
 //! `rle.rs` owns expanding a run-length-compressed image.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
+#[path = "bitmap/memory_dc.rs"]
+mod memory_dc;
+pub use memory_dc::{CallerPixels, MemoryDcLayout};
 #[path = "bitmap/pixels.rs"]
 pub mod pixels;
 #[path = "bitmap/bits.rs"]
@@ -138,7 +141,12 @@ impl Bitmap {
     pub fn section(&self) -> Option<&SectionBits> { self.bits.section() }
     /// Address the creating process reads and writes the bits at; zero until
     /// mapped and for every device-dependent bitmap. # C: O(1)
-    pub fn user_bits(&self) -> u64 { self.section().map_or(0, SectionBits::user_bits) }
+    pub fn user_bits(&self) -> u64 {
+        match &self.bits {
+            Storage::Caller(pixels) => pixels.address(),
+            _ => self.section().map_or(0, SectionBits::user_bits),
+        }
+    }
     /// Whether stored 32-bit words carry an alpha byte above 8-8-8 channels. # C: O(1)
     pub fn stores_alpha(&self) -> bool { pixels::stores_alpha(self.bpp, self.masks()) }
     /// Whether this bitmap reads back as an A8R8G8B8 image: 32-bit 8-8-8 storage

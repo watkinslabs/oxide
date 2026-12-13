@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1091** — 1073 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 1090** — 1072 `OPEN`, 18 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1534,4 +1534,3 @@ representation, including every subauthority.
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |
 | KI-2395 | OPEN | DEFECT | med | Device context bounds and capability queries differ from Windows | B4151 vm3 gdi32:dc 14 failures in 1652 checks. See dc.c 1131-1180 and 1687 for bounds, 729,744,913,915 and 1293 for format and device capabilities. | win32u |
 | KI-2396 | OPEN | DEFECT | med | GDI object records and UnrealizeObject return values diverge from Windows | B4151 vm3 gdi32:gdiobj 18 failures in 170 checks. See gdiobj.c 105 for NULL, 404 and 444 for missing object and 440 for uniqueness. | win32u |
-| KI-2397 | OPEN | MISSING | med | D3DKMT memory-backed device context creation and destruction are missing | B4152 vm gdi32:bitmap lines 5857-6087, 108 failures. NtGdiDdDDICreateDCFromMemory returns STATUS_INVALID_SYSTEM_SERVICE. Check format, pitch, backing storage lifetime and paired destruction. Keep caller pages committed. | win32u |

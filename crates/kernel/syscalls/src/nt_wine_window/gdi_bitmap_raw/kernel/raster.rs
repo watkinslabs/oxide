@@ -21,6 +21,14 @@ fn coords(rect: Rect) -> BltCoords { BltCoords { x: rect.x, y: rect.y, width: re
 
 pub(super) fn dispatch(operation: Operation) -> u64 {
     match operation {
+        Operation::BitBlt { dst, dst_rect, code, .. } | Operation::StretchBlt { dst, dst_rect, code, .. }
+            if !ipc::win32_gdi::rop_uses_source(code) => {
+            let Ok(handle) = u32::try_from(dst) else { return 0; };
+            let Ok(target) = crate::nt_gdi::raster_dc(dst) else { return 0; };
+            let Some(rect) = target.map.rect(coords(dst_rect),code) else { return 0; };
+            u64::from(crate::nt_gdi::with_gdi(|state| state.pat_blt_shared_colors(handle,rect.x,rect.y,
+                rect.width,rect.height,code & !ipc::win32_gdi::NOMIRRORBITMAP,target.colors)).is_ok())
+        }
         Operation::BitBlt { dst, dst_rect, src, src_x, src_y, code } => {
             let source = BltCoords { x: src_x, y: src_y, width: dst_rect.width, height: dst_rect.height };
             let Some(p) = pair(dst, coords(dst_rect), src, source, code) else { return 0; };

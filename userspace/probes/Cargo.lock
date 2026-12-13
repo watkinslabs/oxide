@@ -387,6 +387,7 @@ dependencies = [
  "hal-aarch64",
  "hal-x86_64",
  "klog",
+ "mmio-map",
  "namespace-identity",
  "netlink",
  "pmm",
@@ -466,6 +467,15 @@ name = "lsm"
 version = "0.1.0"
 dependencies = [
  "sync",
+]
+
+[[package]]
+name = "mmio-map"
+version = "0.1.0"
+dependencies = [
+ "hal",
+ "hal-aarch64",
+ "hal-x86_64",
 ]
 
 [[package]]

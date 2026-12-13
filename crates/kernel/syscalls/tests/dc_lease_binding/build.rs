@@ -14,8 +14,8 @@ fn main(){
             .replace("#[cfg(target_os = \"oxide-kernel\")]","");
         if name=="dc_lease/projection.rs"{
             match env::var("OXIDE_LEASE_MUTATION").as_deref(){
-                Ok("reuse")=>text=text.replace("if reused {binding.geometry(dc,state.width,state.height)}else{binding.initialize(dc,pid,state)}","let _=reused;binding.initialize(dc,pid,state)"),
-                Ok("release")=>text=text.replace("if reset {binding.initialize(dc,pid,state)}else{Ok(())}","let _=reset;binding.initialize(dc,pid,state)"),
+                Ok("reuse")=>{let hook="if reused {binding.geometry(dc,state.width,state.height)}else{binding.initialize(gate,dc,pid,state)}";assert_eq!(text.matches(hook).count(),1);text=text.replace(hook,"let _=reused;binding.initialize(gate,dc,pid,state)");},
+                Ok("release")=>{let hook="if reset {binding.initialize(gate,dc,pid,state)}else{Ok(())}";assert_eq!(text.matches(hook).count(),1);text=text.replace(hook,"let _=reset;binding.initialize(gate,dc,pid,state)");},
                 _=>{}
             }
         }
@@ -23,5 +23,5 @@ fn main(){
     }
     println!("cargo:rerun-if-changed=memory.rs");
     fs::copy(here.join("memory.rs"),out.join("client/memory.rs")).unwrap();
-    fs::write(out.join("modules.rs"),format!("pub mod nt_gdi {{ #[path={:?}] pub mod client; }}\n#[path={:?}] mod projection;",out.join("client.rs"),out.join("dc_lease/projection.rs"))).unwrap();
+    fs::write(out.join("modules.rs"),format!("pub mod nt_gdi {{ pub use crate::lifecycle; #[path={:?}] pub mod client; }}\n#[path={:?}] mod projection;",out.join("client.rs"),out.join("dc_lease/projection.rs"))).unwrap();
 }

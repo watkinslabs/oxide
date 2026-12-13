@@ -10,6 +10,9 @@ use syscall::nt::{self, NtCall, NtGdiCall, NtGdiFont, NtGdiTextExtent, NtGdiText
 mod client;
 #[path = "nt_gdi/lifecycle.rs"]
 mod lifecycle;
+#[path = "nt_gdi/memory_dc.rs"]
+mod memory_dc;
+pub(crate) use memory_dc::create_memory_dc_for_current;
 pub(crate) use lifecycle::initialize_for_current as initialize_client_for_current;
 pub(crate) use lifecycle::{create_object_for_current, delete_with_for_current, LifecycleError};
 #[path = "nt_gdi/owner.rs"]
