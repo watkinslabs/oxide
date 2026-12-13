@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1091** — 1072 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 1092** — 1072 `OPEN`, 20 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1535,3 +1535,4 @@ representation, including every subauthority.
 | KI-2385 | OPEN | MISSING | med | Advanced text output cannot transform glyph outlines for a rotated, sheared or unequal-axis world transform | B4146 mapped the page and axis-aligned text placement in KI-2004. DcAttr::font_space rejects nonzero m12/m21 or unequal m11/m22 under GM_ADVANCED. map_text_run propagates that refusal for runs with glyphs. See KI-0515 for the outline backend. Verify glyph orientation, advances, clipping and current position in a native PE test. | win32u |
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |
 | KI-2390 | IN-PROGRESS B4149-gdi-gradient | DEFECT | med | [CLAIMED B4149-gdi-gradient 2026-12-12] GradientFill truncates vertex channels before interpolation, discards alpha and includes both triangle edges | B4148 vm3 gdi32:dib reports 16 gradient hash failures across eight direct-color formats under KI-2167. The raster path shifts vertices before weighting and samples the closed triangle. | win32u |
+| KI-2391 | IN-PROGRESS B4149-gdi-gradient | DEFECT | med | [CLAIMED B4149-gdi-gradient 2026-12-12] Bulk copies to 8-bit targets and blending to 4/8-bit targets resolve palette entries at full precision instead of RGB555 cell centers | B4148 vm3 gdi32:dib shows 16 direct source BitBlt and 19 AlphaBlend failures on indexed color and grayscale destinations in KI-2167. Inspect conversion before palette lookup separately from SetPixel and indexed transfers. | win32u |

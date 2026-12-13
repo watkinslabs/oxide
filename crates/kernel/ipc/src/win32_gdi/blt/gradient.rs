@@ -37,7 +37,8 @@ pub fn gradient_shapes(vertices: &[TriVertex], indexes: &[u32], mode: GradientMo
         }
         let (mut from, mut to) = (at(0), at(1));
         let vertical = mode == GRADIENT_FILL_RECT_V;
-        if if vertical { from.y > to.y } else { from.x > to.x } { core::mem::swap(&mut from, &mut to); }
+        let reversed = if vertical { from.y > to.y } else { from.x > to.x };
+        if reversed { core::mem::swap(&mut from, &mut to); }
         shapes.push(Shape::Rect { rect: Rect { left: from.x.min(to.x), top: from.y.min(to.y), right: from.x.max(to.x), bottom: from.y.max(to.y) },
             vertical, from, to });
     }
@@ -60,10 +61,11 @@ impl Format {
     // Retain all 16 bits through interpolation. Low-depth targets use ordered
     // dithering anchored in device space, independent of clipping and winding.
     fn color(self, [r, g, b, a]: [i64; 4], x: i32, y: i32) -> u32 {
-        let rgb = |c: fn(i64) -> u32| c(r) << 16 | c(g) << 8 | c(b);
         match self {
-            Self::Argb => rgb(|v| (v >> 8) as u32) | ((a as u32 >> 8) << 24),
-            Self::Rgb => rgb(|v| (v >> 8) as u32),
+            Self::Argb | Self::Rgb => {
+                let alpha = if matches!(self, Self::Argb) { (a >> 8) << 24 } else { 0 };
+                (alpha | ((r >> 8) << 16) | ((g >> 8) << 8) | (b >> 8)) as u32
+            }
             Self::HighColor => {
                 let threshold = bayer(2, x, y);
                 let channel = |v: i64| {
@@ -136,7 +138,7 @@ impl Components {
             remainder: values.map(|v| v.rem_euclid(denominator) as u64) }
     }
 
-    // The residual is always positive even on a descending ramp. Comparing
+    // The residual is nonnegative even on a descending ramp. Comparing
     // against the distance to carry avoids overflow for very large triangles.
     fn advance(&mut self, step: &Self, denominator: u64) {
         for i in 0..4 {

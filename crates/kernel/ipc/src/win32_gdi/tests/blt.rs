@@ -234,3 +234,31 @@ fn gradient_clips_extreme_coordinates_without_changing_the_interpolation_origin(
     gdi.gradient_fill(dc, &v, &[0, 1], GRADIENT_FILL_RECT_H).unwrap();
     assert_eq!(gdi.pixels(dc).unwrap(), &[0x007f0000]);
 }
+
+#[test]
+fn clipped_triangle_steps_equal_exact_area_weights_for_every_vertex_order() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(19, 17).unwrap();
+    let v = [
+        TriVertex { x: -3, y: -5, red: 65535, green: 37, blue: 751, alpha: 0x5566 },
+        TriVertex { x: 24, y: -5, red: 3, green: 0xabe2, blue: 159, alpha: 0xfffe },
+        TriVertex { x: -3, y: 20, red: 879, green: 0x99ab, blue: 65500, alpha: 13 },
+    ];
+    for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] {
+        gdi.fill_rect(dc, Rect { left: 0, top: 0, right: 19, bottom: 17 }, 0).unwrap();
+        gdi.gradient_fill(dc, &v, &order, GRADIENT_FILL_TRIANGLE).unwrap();
+        for y in 0..17 {
+            for x in 0..19 {
+                let b = (x + 3) * 25;
+                let c = (y + 5) * 27;
+                let a = 27 * 25 - b - c;
+                let component = |get: fn(TriVertex) -> u16| {
+                    ((a * i32::from(get(v[0])) + b * i32::from(get(v[1])) + c * i32::from(get(v[2]))) / (27 * 25 * 256)) as u32
+                };
+                let expected = if a <= 0 { 0 } else { component(|p| p.alpha) << 24 | component(|p| p.red) << 16
+                    | component(|p| p.green) << 8 | component(|p| p.blue) };
+                assert_eq!(gdi.pixels(dc).unwrap()[(19 * y + x) as usize], expected, "{order:?} at {x},{y}");
+            }
+        }
+    }
+}

@@ -183,7 +183,8 @@ impl GdiManager {
             raster.push(if inside { image.pixel(column, row).unwrap_or(0) } else { 0 });
         } }
         if dst.width == 0 || dst.height == 0 || src.width == 0 || src.height == 0 { return Err(GdiError::InvalidDimensions); }
-        self.blt_values(dc, dst, src, &raster, header.width, height, code, colors, mode, false, written)?;
+        self.blt_values(dc, dst, src, &raster, header.width, height, code, colors, mode,
+            super::super::blt::SourcePixels::from_depth(u32::from(header.bit_count)), written)?;
         Ok(result)
     }
 }

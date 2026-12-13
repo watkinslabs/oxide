@@ -13,7 +13,7 @@ impl GdiManager {
             return Err(GdiError::InvalidDimensions);
         }
         let mut target = self.raster_dc(dc)?;
-        let mono = paint.quality == NONANTIALIASED_QUALITY || target.is_indexed();
+        let mono = paint.quality == NONANTIALIASED_QUALITY || target.index_depth().is_some();
         let bounds = target.bounds();
         let left = x.max(bounds.left);
         let top = y.max(bounds.top);
