@@ -1,3 +1,19 @@
+## B4206 NT empty rooted-file open — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 221/2 | 54/2 | 2,942 / 2,940 |
+
+An empty `UNICODE_STRING` with a regular-file `RootDirectory` now opens the
+root file itself, including the null buffer form used by Wine. Non-empty
+children of a regular-file root retain `STATUS_OBJECT_PATH_NOT_FOUND`. The
+focused lane removed the rooted-file open/read/offset cluster at
+`file.c:532–549`, reducing failures 283→275 and excess over Wine `+229`→`+221`.
+The next hard difference is the directory-delete contract at `file.c:595`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4206-nt-root-file-empty` and
+`/home/nd/oxide/lane-scratch/B4206-nt-root-file-empty/report.md`.
+
 ## B4203 NT non-directory root status — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

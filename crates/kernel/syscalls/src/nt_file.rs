@@ -1039,6 +1039,7 @@ pub(crate) fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHand
     if !crate::nt_object_name::attributes_declare_a_name(read_u32_at(attrs, crate::nt_object_name::ATTRIBUTES_LENGTH).ok()?) { return None; }
     let root = read_u64_at(attrs, crate::nt_object_name::ATTRIBUTES_ROOT_DIRECTORY).ok()?;
     let (_, raw) = object_name(attrs)?;
+    let raw_is_empty = raw.is_empty();
     let path = crate::nt_path::normalize_path(&crate::nt_file_name_vfs::drive_spelling(raw))?;
     if path.starts_with('/') { return Some(path); }
     if root == 0 { return None; }
@@ -1046,7 +1047,7 @@ pub(crate) fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHand
     let object = table.get(sched::nt_object::NtHandle::from_raw(root as u32), 0)?;
     let file = object.file()?;
     let base = String::from_utf8(file.dentry().absolute_path()).ok()?;
-    if file.inode().file_type() != vfs::FileType::Directory { return None; }
+    if file.inode().file_type() != vfs::FileType::Directory && !raw_is_empty { return None; }
     crate::nt_path::resolve_object_path(Some(&base), &path)
 }
 
@@ -1095,9 +1096,11 @@ pub(crate) fn object_name(attrs: u64) -> Option<(u64, String)> {
     } else {
         record::name_bytes(raw_len)?
     };
-    let buffer = read_u64_at(name, record::NAME_BUFFER).ok()?;
     let mut bytes = vec![0u8; len];
-    uaccess::copy_from_user(&mut bytes, buffer).ok()?;
+    if len != 0 {
+        let buffer = read_u64_at(name, record::NAME_BUFFER).ok()?;
+        uaccess::copy_from_user(&mut bytes, buffer).ok()?;
+    }
     let path = utf16_string(&bytes)?;
     Some((root, path))
 }
