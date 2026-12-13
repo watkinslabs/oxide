@@ -11,7 +11,7 @@ use super::status::{INVALID_PARAMETER, NOT_IMPLEMENTED, NOT_SUPPORTED};
 pub const DEFAULT_STATUS: u64 = NOT_IMPLEMENTED;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Record { HardErrorMode, AffinityMask, PriorityClass, BasePriority, PriorityBoost, StackAllocation, PowerThrottling, MakeSystem, AccessToken, GrantAdminToken }
+pub enum Record { HardErrorMode, AffinityMask, PriorityClass, BasePriority, PriorityBoost, StackAllocation, PowerThrottling, MakeSystem, AccessToken, GrantAdminToken, InstrumentationCallback }
 
 pub const BASE_PRIORITY: u32 = 5;
 pub const ACCESS_TOKEN: u32 = 9;
@@ -71,8 +71,9 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         ACCESS_TOKEN => decided(set(Exact(ACCESS_TOKEN_BYTES), Fault, Handle(SET)), Record::AccessToken),
         // No record: the process is given an administrator token.
         WINE_GRANT_ADMIN_TOKEN => decided(set(Variable, Skip, Handle(SET)), Record::GrantAdminToken),
-        // No per-syscall instrumentation return hook in the dispatcher.
-        INSTRUMENTATION_CALLBACK => Some(Class::Unsupported(NOT_IMPLEMENTED)),
+        // The callback record is accepted and validated, but callback entry
+        // is not installed until the dispatcher has a return-hook owner.
+        INSTRUMENTATION_CALLBACK => decided(set(Minimum(8), Fault, Local), Record::InstrumentationCallback),
         // Marks the named process system and answers the shutdown event (`31fl§6`).
         WINE_MAKE_PROCESS_SYSTEM => decided(set(Exact(MAKE_SYSTEM_BYTES), Fault, Handle(SET)), Record::MakeSystem),
         _ => None,

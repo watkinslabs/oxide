@@ -38,6 +38,16 @@ fn process_set_refusals_follow_the_reference() {
     assert!(ps::class(crate::nt_info::process_query::HANDLE_COUNT).is_none());
 }
 
+#[test]
+fn instrumentation_callback_accepts_native_record_sizes() {
+    let (contract, record) = decided(ps::class(ps::INSTRUMENTATION_CALLBACK));
+    assert_eq!(record, ps::Record::InstrumentationCallback);
+    assert_eq!((contract.length, contract.target), (Length::Minimum(8), Target::Local));
+    assert_eq!(crate::nt_info::contract::decide(contract, 0, true, true, |_| Ok(())).status, INFO_LENGTH_MISMATCH);
+    assert_eq!(crate::nt_info::contract::decide(contract, 8, false, true, |_| Ok(())).status, SUCCESS);
+    assert_eq!(crate::nt_info::contract::decide(contract, 12, false, true, |_| Ok(())).status, SUCCESS);
+}
+
 /// The service manager's marking: an exact handle-sized buffer, else
 /// LENGTH_MISMATCH; the named process admitted for SET_INFORMATION.
 #[test]
