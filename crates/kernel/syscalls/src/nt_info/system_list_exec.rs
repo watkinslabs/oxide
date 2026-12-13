@@ -263,6 +263,7 @@ fn processes() -> Vec<list::Process> {
 /// `SystemProcessIdInformation`: the image path of one process id into the
 /// caller's string buffer. # C: O(path)
 fn process_id(info: u64, length: u32, ret_len: u64) -> u64 {
+    if info == 0 && length != 0 { return ACCESS_VIOLATION; }
     if ret_len != 0 && uaccess::put_user_u32(ret_len, list::PROCESS_ID_BYTES).is_err() { return ACCESS_VIOLATION; }
     let read = |at: u64| uaccess::get_user_u64(info + at).ok();
     let (pid, header, buffer) = if length >= list::PROCESS_ID_BYTES {
@@ -281,6 +282,7 @@ fn process_id(info: u64, length: u32, ret_len: u64) -> u64 {
     if let Err(status) = fit { return status; }
     let mut out = bytes.clone();
     out.extend_from_slice(&[0, 0]);
-    if buffer == 0 || !write(buffer, &out) || uaccess::copy_to_user(header_at, &(bytes.len() as u16).to_le_bytes()).is_err() { return ACCESS_VIOLATION; }
+    if uaccess::copy_to_user(header_at, &(bytes.len() as u16).to_le_bytes()).is_err() { return ACCESS_VIOLATION; }
+    if buffer == 0 || !write(buffer, &out) { return ACCESS_VIOLATION; }
     SUCCESS
 }
