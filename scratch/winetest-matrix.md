@@ -1,3 +1,19 @@
+## B4189 NT trailing-separator create admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 240/2 | 54/2 | 2,934 / 2,940 |
+
+Missing-name creation now validates a trailing separator before creating the
+final node. A plain create of `name\\` returns `STATUS_OBJECT_NAME_INVALID`
+without leaving a regular file behind for the following directory create. The
+focused lane dropped the Oxide/Wine excess from `+241` to `+240`; the prior
+collision at `file.c:5021` is gone. The next remaining first gap is the access
+and status contract at `file.c:206`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4189-nt-delete-close-trace/final` and
+`/home/nd/oxide/lane-scratch/B4189-nt-delete-close-trace/final-report.md`.
+
 ## B4187 NT file create/open disposition writeback — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
@@ -9,8 +25,8 @@ result (`FILE_OPENED`, `FILE_CREATED`, `FILE_OVERWRITTEN`, or
 `FILE_SUPERSEDED`), rejects overwrite of an existing read-only file unless the
 caller supplies the read-only attribute, and uses the correct native value
 `FILE_SUPERSEDED = 0`. The focused lane removed the create/disposition cluster
-from the first 255 excess failures. The next remaining contract is delete and
-cleanup behavior at `file.c:5021`; it is intentionally left for the next row.
+from the first 255 excess failures. B4189 follows this row and closes the
+trailing-separator collision that was previously at `file.c:5021`.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4187-nt-file-io-contract/rerun5` and
 `/home/nd/oxide/lane-scratch/B4187-nt-file-io-contract/rerun5-report.md`.
