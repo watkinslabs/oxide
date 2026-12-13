@@ -71,6 +71,10 @@ const FSCTL_DELETE_REPARSE_POINT: u32 = 0x0009_00ac;
 const STATUS_INVALID_USER_BUFFER: u64 = 0xc000_00e8;
 const STATUS_NOT_A_REPARSE_POINT: u64 = 0xc000_0275;
 const STATUS_DIRECTORY_NOT_EMPTY: u64 = 0xc000_0101;
+const STATUS_INVALID_BUFFER_SIZE: u64 = 0xc000_0206;
+const STATUS_IO_REPARSE_TAG_INVALID: u64 = 0xc000_0276;
+const STATUS_IO_REPARSE_TAG_MISMATCH: u64 = 0xc000_0277;
+const STATUS_IO_REPARSE_DATA_INVALID: u64 = 0xc000_0278;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const REGISTRY_HIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -256,6 +260,17 @@ fn native_fs_control(call: NtCall) -> u64 {
     if code == FSCTL_SET_REPARSE_POINT || code == FSCTL_DELETE_REPARSE_POINT {
         let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
         if code == FSCTL_DELETE_REPARSE_POINT {
+            if input == 0 || input_length == 0 { return STATUS_INVALID_BUFFER_SIZE; }
+            if input_length != 8 { return STATUS_IO_REPARSE_DATA_INVALID; }
+            let mut delete_data = [0u8; 8];
+            if uaccess::copy_from_user(&mut delete_data, input).is_err() { return STATUS_INVALID_PARAMETER; }
+            let tag = u32::from_le_bytes(delete_data[0..4].try_into().unwrap_or([0; 4]));
+            let length = u16::from_le_bytes(delete_data[4..6].try_into().unwrap_or([0; 2]));
+            if length != 0 { return STATUS_IO_REPARSE_DATA_INVALID; }
+            if tag == 0 { return STATUS_IO_REPARSE_TAG_INVALID; }
+            let current = file.inode().reparse_tag();
+            if current == 0 { return STATUS_NOT_A_REPARSE_POINT; }
+            if tag != current { return STATUS_IO_REPARSE_TAG_MISMATCH; }
             file.inode().set_reparse_tag(0);
             file.inode().set_reparse_data(alloc::vec::Vec::new());
             return STATUS_SUCCESS;
