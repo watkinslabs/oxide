@@ -1,3 +1,19 @@
+## B4207 NT delete-file service admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 217/2 | 54/2 | 2,942 / 2,940 |
+
+`NtDeleteFile` is now published through the NT service catalog and dispatches
+to the shared VFS unlink/rmdir owners. Empty directories are removed;
+non-empty directories return success as a pending-delete operation. The lane
+removed the failures at `file.c:595`, `597`, and `605`, reducing failures
+275→271 and excess over Wine `+221`→`+217`. The next hard cluster begins at
+`file.c:811` in synchronous file writes.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4207-nt-delete-file` and
+`/home/nd/oxide/lane-scratch/B4207-nt-delete-file/report.md`.
+
 ## B4206 NT empty rooted-file open — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

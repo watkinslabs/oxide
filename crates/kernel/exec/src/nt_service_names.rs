@@ -9,7 +9,7 @@
 use syscall::nt::NtService as S;
 
 /// `(export name, service)` for every system service the kernel serves.
-pub const SERVICES: [(&[u8], S); 207] = [
+pub const SERVICES: [(&[u8], S); 208] = [
     (b"NtAccessCheck", S::NtAccessCheck),
     (b"NtAddAtom", S::AddAtom),
     (b"NtAdjustGroupsToken", S::NtAdjustGroupsToken),
@@ -59,6 +59,7 @@ pub const SERVICES: [(&[u8], S); 207] = [
     (b"NtDebugContinue", S::NtDebugContinue),
     (b"NtDelayExecution", S::NtDelayExecution),
     (b"NtDeleteAtom", S::DeleteAtom),
+    (b"NtDeleteFile", S::NtDeleteFile),
     (b"NtDeleteKey", S::NtDeleteKey),
     (b"NtDeleteValueKey", S::NtDeleteValueKey),
     (b"NtDeviceIoControlFile", S::DeviceIoControlFile),
