@@ -19,6 +19,20 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 fn execute(call: Call) -> u64 {
     match call {
         Call::Constant(value) => value,
+        Call::Gamma { dc, address, write } => {
+            use ipc::win32_gdi::{GammaRamp, GAMMA_BYTES};
+            let mut buffer = alloc::vec::Vec::new();
+            if address == 0 || buffer.try_reserve_exact(GAMMA_BYTES).is_err() { return 0; }
+            buffer.resize(GAMMA_BYTES,0);
+            if write {
+                if uaccess::copy_from_user(&mut buffer,address).is_err() { return 0; }
+                let Ok(ramp) = GammaRamp::decode(buffer) else { return 0; };
+                u64::from(with_dc_page(dc, |state| state.set_gamma(dc,ramp)).is_ok())
+            } else {
+                u64::from(with_dc_page(dc, |state| state.read_gamma(dc,&mut buffer)).is_ok()
+                    && uaccess::copy_to_user(address,&buffer).is_ok())
+            }
+        }
         Call::SaveDc { dc } => u64::from(with_dc_page(dc, |state| state.save_dc(dc)).unwrap_or(0)),
         Call::RestoreDc { dc, level } => u64::from(with_dc_page(dc, |state| state.restore_dc(dc, level)).is_ok()),
         Call::ResetDc { dc } => u64::from(with_dc_page(dc, |state| state.reset_device_mode(dc)).unwrap_or(false)),
@@ -56,7 +70,10 @@ fn execute(call: Call) -> u64 {
         // Published as a DC, attribute block included: the client finds its
         // recording state through that block, so a bare handle entry would
         // make every metafile DC unusable.
-        Call::CreateMetafileDc => crate::nt_gdi::create_display_dc_for_current(0, 0, super::OPEN_METAFILE_DC).map(u64::from).unwrap_or(0),
+        Call::CreateMetafileDc => {
+            let Some((width,height)) = crate::nt_wine_window::metrics::virtual_screen_size(crate::nt_compositor::monitors_current) else { return 0; };
+            crate::nt_gdi::create_display_dc_for_current(width, height, super::OPEN_METAFILE_DC).map(u64::from).unwrap_or(0)
+        }
         Call::ExtCreatePen { style, width, brush_style, color: colorref, client_hatch, hatch, style_count, style_bits } => {
             use ipc::win32_gdi::{PS_STYLE_MASK, PS_USERSTYLE, MAX_STYLE_ENTRIES};
             if style & PS_STYLE_MASK == PS_USERSTYLE {

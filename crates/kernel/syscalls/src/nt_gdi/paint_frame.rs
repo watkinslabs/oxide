@@ -24,5 +24,5 @@ pub(crate) fn capture_region(state: &mut GdiManager, hwnd: u32, dc: u32, region:
     // backing coordinates, not the whole surface.
     let damage = crate::nt_gdi_frame::client_damage(region.bounds().ok_or(())?, layout.client).ok_or(())?;
     let (width, height, pixels) = state.surface(backing).ok_or(())?;
-    crate::nt_gdi_frame::snapshot(hwnd, 1, width, height, pixels, damage).map_err(|_| ())
+    crate::nt_gdi_frame::snapshot_display(hwnd, 1, width, height, pixels, damage,state.output_gamma()).map_err(|_| ())
 }

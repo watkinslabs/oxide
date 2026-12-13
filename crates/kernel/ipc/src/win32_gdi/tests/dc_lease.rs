@@ -243,3 +243,31 @@ fn a_leased_window_context_is_a_display_context_by_its_handle_type() {
     assert_eq!((memory & HANDLE_TYPE_MASK, g.dc_kind(memory)), (TYPE_MEMDC, Ok(DcKind::Memory)));
     assert_eq!(g.select_bitmap(memory, bitmap), Ok(crate::win32_gdi::DEFAULT_BITMAP_HANDLE));
 }
+
+#[test]
+fn a_class_dc_retains_attributes_but_no_pixels_between_windows() {
+    let mut g = GdiManager::new();
+    let backing = g.acquire_window_dc(7, 9, 10).unwrap();
+    let mut r = request(backing);
+    r.owner = LeaseOwner::Class(9);
+    r.flags = 0;
+    let dc = g.acquire_dc_lease(r).unwrap();
+    g.set_text_attribute(dc, crate::win32_gdi::TextAttribute::Foreground, 0x123456).unwrap();
+    g.destroy_window_dc(7).unwrap();
+    assert_eq!(g.lease_window(dc), None);
+    assert!(g.write_dc_pixel(dc, 1, 1, 1).is_err());
+    assert_eq!(g.text_state(dc).unwrap().attributes.foreground, 0x123456);
+    let second = g.acquire_window_dc(8, 9, 10).unwrap();
+    let mut r = request(second);
+    r.hwnd = 8;
+    r.backing_hwnd = 8;
+    r.owner = LeaseOwner::Class(9);
+    r.flags = 0;
+    assert_eq!(g.acquire_dc_lease(r), Ok(dc));
+    assert_eq!(g.text_state(dc).unwrap().attributes.foreground, 0x123456);
+    g.write_dc_pixel(dc, 1, 1, 1).unwrap();
+    assert_eq!(g.pixels(second).unwrap()[4 * 9 + 3], 1);
+    g.destroy_window_dc(8).unwrap();
+    g.revoke_class_dc(9).unwrap();
+    assert!(g.text_state(dc).is_err());
+}

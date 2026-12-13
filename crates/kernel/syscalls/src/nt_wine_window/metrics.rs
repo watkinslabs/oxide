@@ -110,7 +110,7 @@ pub(crate) fn screen_size(snapshot: impl FnOnce() -> Option<alloc::vec::Vec<Moni
 
 /// A display device context spans the whole virtual screen, which is the
 /// desktop resolution the reference reports for one. # C: O(monitors)
-pub(super) fn virtual_screen_size(snapshot: impl FnOnce() -> Option<alloc::vec::Vec<Monitor>>) -> Option<(i32, i32)> {
+pub(crate) fn virtual_screen_size(snapshot: impl FnOnce() -> Option<alloc::vec::Vec<Monitor>>) -> Option<(i32, i32)> {
     let monitors = snapshot()?;
     let primary = primary(&monitors);
     let width = from_snapshot(SM_CXVIRTUALSCREEN as i64 as u64, primary, &monitors) as i32;

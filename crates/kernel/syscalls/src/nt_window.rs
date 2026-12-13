@@ -342,6 +342,10 @@ pub(crate) fn unregister_class_for_current(name: &[u16], instance: u64) -> Resul
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))).ok_or(WindowError::NoSuchClass)?;
     let class = entries[index].windows.lock().unregister_class_from(name, instance)?;
     drop(entries);
+    // Retire the class DC before releasing its atom for reuse.
+    if class.style & 0x0040 != 0 {
+        let _ = crate::nt_gdi::delete_with_for_current(|state| state.revoke_class_dc(class.atom));
+    }
     release_class_atoms(&class);
     if class.icon_internal != 0 { let _ = user_input::destroy_cursor_for_current(class.icon_internal); }
     Ok(())

@@ -96,3 +96,22 @@ fn resetting_a_context_drops_every_saved_level() {
     assert_eq!(gdi.restore_dc(dc, 1), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.clear_saved_dc(dc), Ok(()));
 }
+
+#[test]
+fn restore_preserves_live_bounds_and_the_tracking_switch() {
+    let (accumulate, disable, enable, reset) = (2, 8, 4, 1);
+    let (mut gdi, dc) = context();
+    let first = Rect { left: 8, top: 8, right: 23, bottom: 23 };
+    let next = Rect { left: 6, top: 6, right: 30, bottom: 30 };
+    gdi.set_bounds_rect(dc, Some(first), accumulate | enable).unwrap();
+    gdi.save_dc(dc).unwrap();
+    gdi.set_bounds_rect(dc, Some(next), accumulate | disable).unwrap();
+    gdi.restore_dc(dc, -1).unwrap();
+    assert!(!gdi.dc_attr(dc).unwrap().bounds_enabled);
+    assert_eq!(gdi.get_bounds_rect(dc, true, 0).unwrap().1, Some(next));
+    gdi.save_dc(dc).unwrap();
+    gdi.set_bounds_rect(dc, None, enable | reset).unwrap();
+    gdi.restore_dc(dc, 1).unwrap();
+    assert!(gdi.dc_attr(dc).unwrap().bounds_enabled);
+    assert_eq!(gdi.get_bounds_rect(dc, true, 0).unwrap().0, reset);
+}

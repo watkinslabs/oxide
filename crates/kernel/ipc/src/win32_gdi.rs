@@ -12,6 +12,9 @@ mod backing;
 pub use backing::PaintBacking;
 #[path = "win32_gdi/output.rs"]
 mod output;
+#[path = "win32_gdi/gamma.rs"]
+mod gamma;
+pub use gamma::{GammaRamp, GAMMA_BYTES};
 pub use output::{OutputToken, PendingOutput};
 #[path = "win32_gdi/dc_lease.rs"]
 mod dc_lease;
@@ -159,7 +162,7 @@ impl Default for PathState {
 struct DeviceContext { width: i32, height: i32, attr: DcAttr, font: Option<u32>, brush: Option<u32>, dc_brush_color: u32, pen: u32, dc_pen_color: u32, text: TextAttributes, clip: Option<crate::win32_window::PaintRegion>, meta_clip: Option<crate::win32_window::PaintRegion>, paths: PathState, paint_clip: Option<crate::win32_window::PaintRegion>, pixels: Vec<u32>, lease: Option<DcLease>, pending_output: PendingOutput, saved: Vec<SavedDc>, palette: Option<u32>, bitmap: Option<u32>, justification: (i32, i32) }
 
 
-pub struct GdiManager { slots: handles::HandleSlots, dcs: Vec<(u32, DeviceContext)>, fonts: Vec<(u32, FontRecord)>, brushes: Vec<(u32, Brush)>, bitmaps: Vec<(u32, Bitmap)>, pens: Vec<(u32, pen::PenRecord)>, system_brushes: SystemBrushes, system_pens: SystemPens, window_dcs: Vec<(u32, u32)>, regions: Vec<(u32, crate::win32_window::PaintRegion)>, client_objs: Vec<u32>, palettes: Vec<(u32, Palette)>, system_palette_use: u32, primary_palette: Option<u32>, last_realized_palette: Option<u32>, menu_face: Option<(u32, Font)>,
+pub struct GdiManager { gamma: Option<GammaRamp>, slots: handles::HandleSlots, dcs: Vec<(u32, DeviceContext)>, fonts: Vec<(u32, FontRecord)>, brushes: Vec<(u32, Brush)>, bitmaps: Vec<(u32, Bitmap)>, pens: Vec<(u32, pen::PenRecord)>, system_brushes: SystemBrushes, system_pens: SystemPens, window_dcs: Vec<(u32, u32)>, regions: Vec<(u32, crate::win32_window::PaintRegion)>, client_objs: Vec<u32>, palettes: Vec<(u32, Palette)>, system_palette_use: u32, primary_palette: Option<u32>, last_realized_palette: Option<u32>, menu_face: Option<(u32, Font)>,
     /// User mappings of freed DIB sections awaiting unmap by the process.
     retired_views: Vec<bitmap::SectionView> }
 
@@ -171,7 +174,7 @@ impl Default for GdiManager { fn default() -> Self { Self::new() } }
 
 impl GdiManager {
     /// Construct an empty process-local GDI object owner. # C: O(1)
-    pub fn new() -> Self { Self { slots: handles::HandleSlots::new(), dcs: Vec::new(), fonts: Vec::new(), brushes: Vec::new(), bitmaps: Vec::new(), pens: Vec::new(), system_brushes: SystemBrushes::default(), system_pens: SystemPens::default(), window_dcs: Vec::new(), regions: Vec::new(), client_objs: Vec::new(), palettes: Vec::new(), system_palette_use: SYSPAL_STATIC, primary_palette: None, last_realized_palette: None, menu_face: None, retired_views: Vec::new() } }
+    pub fn new() -> Self { Self { gamma: None, slots: handles::HandleSlots::new(), dcs: Vec::new(), fonts: Vec::new(), brushes: Vec::new(), bitmaps: Vec::new(), pens: Vec::new(), system_brushes: SystemBrushes::default(), system_pens: SystemPens::default(), window_dcs: Vec::new(), regions: Vec::new(), client_objs: Vec::new(), palettes: Vec::new(), system_palette_use: SYSPAL_STATIC, primary_palette: None, last_realized_palette: None, menu_face: None, retired_views: Vec::new() } }
 
     /// Create a memory device context with bounded positive dimensions. # C: O(1)
     pub fn create_dc(&mut self, width: i32, height: i32) -> Result<u32, GdiError> {
@@ -191,7 +194,15 @@ impl GdiManager {
     /// rasterises, so it owns no surface; its capabilities come from the
     /// display the reference device context names. # C: O(1)
     pub fn create_metafile_dc(&mut self) -> Result<u32, GdiError> {
-        self.create_storage_dc(0, 0, DcKind::EnhMetafile)
+        self.create_metafile_dc_with_extent(0, 0)
+    }
+
+    /// Preserve the reference device clip without allocating a raster surface. # C: O(1)
+    pub fn create_metafile_dc_with_extent(&mut self, width: i32, height: i32) -> Result<u32,GdiError> {
+        if width < 0 || height < 0 { return Err(GdiError::InvalidDimensions); }
+        let dc = self.create_storage_dc(0, 0, DcKind::EnhMetafile)?;
+        self.dcs.last_mut().ok_or(GdiError::NoSuchObject)?.1.attr.set_vis_rect(width,height);
+        Ok(dc)
     }
 
     /// Return the stable display DC associated with one canonical HWND. # C: O(N_windows)

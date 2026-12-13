@@ -147,7 +147,9 @@ impl DeviceContext {
 
     /// Surface bounds narrowed by application, meta and visible regions. # C: O(region operations)
     pub(super) fn effective_region(&self) -> Result<PaintRegion, GdiError> {
-        let mut region = region_of(self.surface_box())?;
+        // The reference device defines the initial clip even for a recording DC
+        // with no raster storage. Pixel access still uses surface_box().
+        let mut region = region_of(self.attr.vis_rect)?;
         for clip in [self.clip.as_ref(), self.meta_clip.as_ref(), self.paint_clip.as_ref()].into_iter().flatten() {
             query::intersect_into(&mut region, clip)?;
         }

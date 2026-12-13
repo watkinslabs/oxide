@@ -110,8 +110,8 @@ pub(crate) fn snapshot(state:&GdiManager,token:OutputToken)->Result<Record,()>{
     let (width,height,pixels)=state.surface(token.dc).ok_or(())?;
     let d=token.damage;
     let start=crate::nt_gdi_frame_trace::now();
-    let record=crate::nt_gdi_frame::snapshot(token.hwnd,1,width,height,pixels,
-        syscall::nt_compositor::Damage{left:d.left,top:d.top,right:d.right,bottom:d.bottom}).map_err(|_|())?;
+    let record=crate::nt_gdi_frame::snapshot_display(token.hwnd,1,width,height,pixels,
+        syscall::nt_compositor::Damage{left:d.left,top:d.top,right:d.right,bottom:d.bottom},state.output_gamma()).map_err(|_|())?;
     crate::nt_gdi_frame_trace::serialised(start,record.payload.len());
     Ok(record)
 }

@@ -111,7 +111,7 @@ impl GdiManager {
     /// # C: O(N_dcs)
     pub fn lease_window(&self, dc: u32) -> Option<u32> {
         let (_, state) = self.dcs.iter().find(|(id, _)| *id == dc)?;
-        state.lease.as_ref().filter(|lease| lease.active).map(|lease| lease.hwnd)
+        state.lease.as_ref().filter(|lease| lease.active && lease.backing != 0).map(|lease| lease.hwnd)
     }
 
     /// Release disables cached attributes, never the backing surface. HWND is intentionally not a lookup key.

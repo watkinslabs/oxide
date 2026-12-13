@@ -48,7 +48,9 @@ impl GdiManager {
         // moves it; the pixel format likewise outlives the level that saw it.
         let vis_rect = state.attr.vis_rect;
         let pixel_format = state.attr.pixel_format;
-        state.attr = DcAttr { vis_rect, pixel_format, ..restored.attr };
+        // Bounds track output over time, including drawing after SaveDC.
+        let DcAttr { bounds, bounds_enabled, .. } = state.attr;
+        state.attr = DcAttr { vis_rect, pixel_format, bounds, bounds_enabled, ..restored.attr };
         state.attr.page.save_level = level as u32 - 1;
         state.text = restored.text;
         state.font = restored.font;

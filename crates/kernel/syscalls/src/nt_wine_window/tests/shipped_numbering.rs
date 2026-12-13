@@ -21,6 +21,10 @@ fn typed_routes_match_the_shipped_service_names() {
         (crate::nt_dc_raw::GET_DC, "NtUserGetDC"),
         (crate::nt_dc_raw::GET_DC_EX, "NtUserGetDCEx"),
         (crate::nt_dc_raw::RELEASE_DC, "NtUserReleaseDC"),
+        (crate::nt_dc_state_raw::GET_DEVICE_GAMMA_RAMP, "NtGdiGetDeviceGammaRamp"),
+        (crate::nt_dc_state_raw::SET_DEVICE_GAMMA_RAMP, "NtGdiSetDeviceGammaRamp"),
+        (crate::nt_dc_state_raw::CREATE_METAFILE_DC, "NtGdiCreateMetafileDC"),
+        (crate::nt_dc_state_raw::RESTORE_DC, "NtGdiRestoreDC"),
     ]) {
         let actual = shipped.iter().find(|(_, export)| *export == name.as_bytes());
         assert_eq!(actual.map(|(number, _)| u64::from(*number)), Some(ordinal), "{name}");
