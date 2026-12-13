@@ -2033,3 +2033,15 @@ Wine reports no battery but still returns success. This is a runtime power
 API gap, not a kernel scheduler or clock regression.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4256-kernel32-power/`.
+
+## B4159 PE stack allocation protection — 2026-12-13
+
+The PE launch stack now passes explicit `READ|WRITE` maximum protection to the
+VMA owner instead of inheriting the generic `READ|WRITE|EXEC` maximum. This
+matches the NT memory contract: the current stack pages are `RW`, and
+`MemoryBasicInformation.AllocationProtect` is `PAGE_READWRITE`.
+
+The focused `ntdll:info` run still has independent failures (91 failed checks
+of 2593), but its prior `info.c:3101` stack allocation-protection failure is
+absent. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4159-pe-stack-allocation-protection/`.
