@@ -1,3 +1,15 @@
+## B4162 NT registry quota information — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| ntdll:info | 43/1 | 0/1 | 2581 |
+
+`SystemRegistryQuotaInformation` now has the 16-byte Windows record and
+Wine-compatible bounded values instead of returning `STATUS_INVALID_INFO_CLASS`.
+The completed rerun removes the five registry-quota status/length failures
+from the prior 48-failure result. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4162-system-registry-quota-rerun/`.
+
 ## B4161 NT system-debug-control inactive contract — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |

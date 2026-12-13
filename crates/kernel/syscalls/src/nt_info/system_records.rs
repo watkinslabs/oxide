@@ -163,6 +163,16 @@ pub fn time_zone(minutes_west: i32, bytes: usize) -> Vec<u8> {
     out
 }
 
+/// `SYSTEM_REGISTRY_QUOTA_INFORMATION`: the registry server has no kernel
+/// quota ledger, so publish Wine's bounded compatibility values. # C: O(1)
+pub fn registry_quota() -> [u8; 16] {
+    let mut out = [0u8; 16];
+    put(&mut out, 0, &0x0200_0000u32.to_le_bytes());
+    put(&mut out, 4, &0x0020_0000u32.to_le_bytes());
+    put(&mut out, 8, &0x0020_0000u64.to_le_bytes());
+    out
+}
+
 /// `SYSTEM_NUMA_INFORMATION` for one node. Below the header length is a
 /// length error; a header-only buffer receives just the highest node number.
 /// # C: O(1)

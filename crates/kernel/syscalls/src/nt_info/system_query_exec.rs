@@ -73,6 +73,7 @@ fn produce(record: Record) -> Vec<u8> {
             rec::file_cache(memory.file_cache_pages * hal::PAGE_SIZE_BYTES, memory.faults.min(u32::MAX as u64) as u32).to_vec()
         }
         Record::TimeAdjustment => rec::time_adjustment(TIME_INCREMENT).to_vec(),
+        Record::RegistryQuota => rec::registry_quota().to_vec(),
         Record::KernelDebugger => rec::kernel_debugger(false),
         Record::KernelDebuggerEx => rec::kernel_debugger(true),
         Record::CurrentTimeZone => rec::time_zone(crate::time_common::timezone_minuteswest(), table::TIME_ZONE_BYTES as usize),
