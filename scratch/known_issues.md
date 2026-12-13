@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1093** — 1073 `OPEN`, 20 `IN-PROGRESS`.
+**Live issue count: 1093** — 1072 `OPEN`, 21 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1534,6 +1534,6 @@ representation, including every subauthority.
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |
 | KI-2392 | IN-PROGRESS B4152-gdi-bitmap-transfer | DEFECT | med | [CLAIMED B4152-gdi-bitmap-transfer 2026-12-12] GetDIBits accepts invalid zero-line requests and mishandles BITMAPCOREHEADER readback | B4151 vm3 gdi32:bitmap lines 561,567,577,578 and 260 failures at 964. Compare header-only admission against stock Wine before allocating or copying. | win32u |
 | KI-2393 | IN-PROGRESS B4152-gdi-bitmap-transfer | DEFECT | med | [CLAIMED B4152-gdi-bitmap-transfer 2026-12-12] SetDIBits and SetDIBitsToDevice reject RLE4 and RLE8 input with a supplied image size | B4151 vm3 gdi32:bitmap lines 1042 and 1047 each fail 260 times. Inspect image-size admission, sparse coverage and clipped writes independently of StretchDIBits. | win32u |
-| KI-2394 | OPEN | DEFECT | med | GDI bitmap transfer and raster checks still diverge after the DIB unit passes | B4151 vm3 gdi32:bitmap 2910 failures overall. Beyond header and RLE checks see lines 5203,5315,5415,5468 with 56 failures each. Group remaining cases by operation. | win32u |
+| KI-2394 | IN-PROGRESS B4152-gdi-bitmap-transfer | DEFECT | med | [CLAIMED B4152-gdi-bitmap-transfer 2026-12-12] GDI bitmap transfer and raster checks still diverge after the DIB unit passes | B4151 vm3 gdi32:bitmap 2910 failures overall. Beyond header and RLE checks see lines 5203,5315,5415,5468 with 56 failures each. Group remaining cases by operation. | win32u |
 | KI-2395 | OPEN | DEFECT | med | Device context bounds and capability queries differ from Windows | B4151 vm3 gdi32:dc 14 failures in 1652 checks. See dc.c 1131-1180 and 1687 for bounds, 729,744,913,915 and 1293 for format and device capabilities. | win32u |
 | KI-2396 | OPEN | DEFECT | med | GDI object records and UnrealizeObject return values diverge from Windows | B4151 vm3 gdi32:gdiobj 18 failures in 170 checks. See gdiobj.c 105 for NULL, 404 and 444 for missing object and 440 for uniqueness. | win32u |
