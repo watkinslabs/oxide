@@ -1,3 +1,15 @@
+## B4240 NT reparse volume/lifecycle status — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 107/2 | 54/2 | 2,942 / 2,940 |
+
+NTFS volume attributes now advertise `FILE_SUPPORTS_REPARSE_POINTS`, and
+non-empty directory SET requests consult the filesystem directory-empty hook.
+The focused lane reduced failures 108→107. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4240-nt-reparse-volume-lifecycle` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4239 NT reparse payload round-trip — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
