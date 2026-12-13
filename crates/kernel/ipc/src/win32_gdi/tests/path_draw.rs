@@ -84,6 +84,16 @@ fn metafile_path_draw_uses_pending_record_when_shadow_path_is_missing() {
 }
 
 #[test]
+fn metafile_path_region_leaves_the_emf_draw_record_pending() {
+    let mut g = GdiManager::new();
+    let dc = g.create_metafile_dc().unwrap();
+    square(&mut g, dc);
+    assert!(!g.path_to_region(dc).unwrap().is_empty());
+    assert_eq!(g.stroke_and_fill_path(dc), Ok(()));
+    assert_eq!(g.stroke_and_fill_path(dc), Err(GdiError::InvalidDimensions));
+}
+
+#[test]
 fn drawing_a_path_that_was_never_closed_is_refused_without_painting() {
     let (mut g, dc) = setup();
     let brush = g.create_solid_brush(0x0011_2233).unwrap();
