@@ -1,6 +1,6 @@
 //! Kernel binding: the canonical owner answers, then results reach user memory.
 use super::{Call, MAX_ARGUMENTS, argument_count, failure};
-use crate::nt_gdi::dc_state::with_dc_page;
+use crate::nt_gdi::dc_state::{with_dc_page, save_dc, restore_dc};
 use crate::nt_gdi::{create_object_for_current, delete_with_for_current, LifecycleError};
 use ipc::win32_gdi::{Rect, GDI_ERROR};
 
@@ -33,8 +33,8 @@ fn execute(call: Call) -> u64 {
                     && uaccess::copy_to_user(address,&buffer).is_ok())
             }
         }
-        Call::SaveDc { dc } => u64::from(with_dc_page(dc, |state| state.save_dc(dc)).unwrap_or(0)),
-        Call::RestoreDc { dc, level } => u64::from(with_dc_page(dc, |state| state.restore_dc(dc, level)).is_ok()),
+        Call::SaveDc { dc } => u64::from(save_dc(dc).unwrap_or(0)),
+        Call::RestoreDc { dc, level } => u64::from(restore_dc(dc, level).is_ok()),
         Call::ResetDc { dc } => u64::from(with_dc_page(dc, |state| state.reset_device_mode(dc)).unwrap_or(false)),
         Call::SetLayout { dc, layout } => match with_dc_page(dc, |state| state.set_layout(dc, layout)) {
             Ok(previous) => u64::from(previous), Err(_) => u64::from(GDI_ERROR) },

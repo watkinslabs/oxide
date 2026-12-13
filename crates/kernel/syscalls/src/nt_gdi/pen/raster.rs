@@ -1,11 +1,17 @@
 //! Lifetime-gated shared-state admission and canonical raster invocation.
 use super::super::*;
-use ipc::win32_gdi::{Rect,GdiError,GdiManager,PenRasterState,Point,POLYLINE_TO,POLY_BEZIER,POLY_BEZIER_TO};
+use ipc::win32_gdi::{EmfPrimitive,Rect,GdiError,GdiManager,PenRasterState,Point,POLYLINE_TO,POLY_BEZIER,POLY_BEZIER_TO};
 
 /// # C: O(processes + objects + clipped major-axis span)
-pub(crate) fn pen_line_for_current(dc:u64,x:i32,y:i32)->u64{draw(dc,Some((x,y)),|state,dc,shared|state.logical_line_to(dc,(x,y),shared))}
+pub(crate) fn pen_line_for_current(dc:u64,x:i32,y:i32)->u64{
+    if let Some(ok) = dc_state::record_emf(dc, EmfPrimitive::LineTo(Point { x, y })) { return u64::from(ok); }
+    draw(dc,Some((x,y)),|state,dc,shared|state.logical_line_to(dc,(x,y),shared))
+}
 /// # C: O(processes + objects + clipped area)
-pub(crate) fn pen_rectangle_for_current(dc:u64,rect:Rect)->u64{draw(dc,None,|state,dc,shared|state.rectangle_with_pen(dc,rect,shared))}
+pub(crate) fn pen_rectangle_for_current(dc:u64,rect:Rect)->u64{
+    if let Some(ok) = dc_state::record_emf(dc, EmfPrimitive::Rectangle(rect)) { return u64::from(ok); }
+    draw(dc,None,|state,dc,shared|state.rectangle_with_pen(dc,rect,shared))
+}
 
 /// Share the same DC snapshot as LineTo, including the brush origin.
 /// # C: O(processes + points + clipped area + pattern pixels per run)
