@@ -71,7 +71,9 @@ fn produce(record: Record, task: &Task) -> Vec<u8> {
             word((live == 1) as u32)
         }
         Record::IsIoPending => word(task.core.in_iowait.load(Ordering::Acquire) as u32),
-        Record::IsTerminated => word(matches!(task.state(), sched::TaskState::Zombie) as u32),
+        // The NT thread object is signalled when termination completes, before
+        // the scheduler necessarily publishes/reaps the Linux-shaped Zombie.
+        Record::IsTerminated => word(task.nt_termination.is_complete() as u32),
         Record::SuspendCount => word(task.nt_suspend_count.load(Ordering::Acquire)),
         Record::HideFromDebugger => alloc::vec![task.nt_thread_info.debugger_hidden() as u8],
         Record::PriorityBoost => word(task.nt_sched_snapshot().boost_disabled as u32),
