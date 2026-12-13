@@ -217,3 +217,28 @@ fn glyph_metrics_with_no_buffer_enter_the_backend() {
     assert_eq!((request.first, request.aux, request.output, request.capacity), (u32::from(b'x'), 0x7000, 0, 0));
 }
 
+
+#[test]
+fn glyph_buffer_size_is_a_dword_even_in_a_pointer_sized_argument_slot() {
+    let unused = 0x7fff_ffff_0000_0000u64;
+    for (size, output) in [(0, 0), (10000, 0x1234_5678_abcd)] {
+        let args = [9, 84, 1, 0x7000, unused | size, output, 0x6000, 0];
+        let request = routed(raw::GET_GLYPH_OUTLINE, &args, None).expect("valid DWORD size");
+        assert_eq!((request.capacity, request.output), (size as u32, output));
+    }
+    let large = unused | (u64::from(abi::MAX_QUERY_BYTES) + 1);
+    let args = [9, 84, 1, 0x7000, large, 0x3000, 0x6000, 0];
+    assert_eq!(raw::decode(raw::GET_GLYPH_OUTLINE, &args, None).unwrap().unwrap_err(), u64::from(u32::MAX));
+    // File queries accept SIZE_T. Their high bits carry value and must remain checked.
+    assert!(raw::decode(raw::GET_FONT_FILE_DATA, &[1, 0, 0x2000, 0x3000, unused | 10], Some(0)).unwrap().is_err());
+}
+
+#[test]
+fn directory_size_and_pair_count_follow_their_declared_widths() {
+    let high = 0x7654_3210_0000_0000;
+    let dir = query(raw::MAKE_FONT_DIR, &[1, 0x2000, high | 400, 0x3000, 20], None);
+    assert_eq!(dir.capacity, 400);
+    assert!(raw::decode(raw::GET_KERNING_PAIRS, &[9, high, 0x2000], None).unwrap().is_err());
+    let pairs = query(raw::GET_KERNING_PAIRS, &[9, high | 3, 0x2000], None);
+    assert_eq!(pairs.capacity, 3 * abi::KERNING_PAIR_BYTES);
+}
