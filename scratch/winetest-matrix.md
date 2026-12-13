@@ -1,3 +1,14 @@
+## B4164 NT NUMA reserved-field copyout — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| ntdll:info | 32/1 | 0/1 | 2588 |
+
+`SystemNumaProcessorMap` now copies only the defined node header and group
+affinity, preserving the reserved bytes in the caller's buffer as Windows
+does. All four NUMA reserved-field failures disappeared. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4164-numa-reserved-copyout/`.
+
 ## B4163 NT processor topology and leap-second records — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
