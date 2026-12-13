@@ -1,3 +1,29 @@
+## B4161 GDI path device-space investigation — 2026-12-13
+
+Focused Wine 11.16 result (Oxide vs baseline):
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 202/4 | 0/1 |
+
+The attempted path-recording coordinate conversion passed 36/36 IPC path tests but did not reduce the Wine failure count; the conversion was reverted pending a complete fix for mixed logical/device callers. Raw evidence: /home/nd/oxide/lane-scratch/B4161-gdi-path-device-map/{baseline,oxide}/results.tsv.
+
+## B4160 GDI priority rerun — 2026-12-13
+
+Focused Wine 11.16 result (Oxide vs baseline):
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:clipping | 3/12 | 0/1 |
+| gdi32:dc | 4/5 | 0/0 |
+| gdi32:gdiobj | 2/2 | 0/0 |
+| gdi32:mapping | 0/3 | 0/0 |
+| gdi32:metafile | 13/4 | 0/0 |
+| gdi32:path | 202/3 | 0/0 |
+| gdi32:pen | 0/2 | 0/0 |
+
+Raw evidence: /home/nd/oxide/lane-scratch/B4160-gdi-priority/{baseline,oxide}/results.tsv.
+
 # B4159 GDI DCE resize follow-up — 2026-12-13
 
 Focused Wine 11.16 result: the active private/class DC resize case now reports the new 200x200 client clip (the prior dce.c:482 stale 50x50 failure is gone). The transformed ScrollWindow case remains failing at dce.c:603; Oxide reports 2 failed checks / 6 todo checks in user32:dce versus baseline 0 failed / 1 todo. Raw evidence: /home/nd/oxide/lane-scratch/B4159-dce-final4/{baseline,oxide}/results.tsv and oxide/logs/user32/dce.log.
