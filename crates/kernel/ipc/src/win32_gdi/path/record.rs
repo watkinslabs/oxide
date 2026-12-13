@@ -13,6 +13,17 @@ const MAX_POINTS: usize = 1 << 16;
 pub struct GdiPath { points: Vec<Point>, flags: Vec<u8>, new_stroke: bool, pos: Point }
 
 impl GdiPath {
+    /// Copy a saved path without making allocation failure fatal. # C: O(points)
+    pub(crate) fn try_snapshot(&self) -> Result<Self, GdiError> {
+        let mut copy = Self::open(self.pos);
+        copy.points.try_reserve_exact(self.points.len()).map_err(|_| GdiError::HandleLimit)?;
+        copy.flags.try_reserve_exact(self.flags.len()).map_err(|_| GdiError::HandleLimit)?;
+        copy.points.extend_from_slice(&self.points);
+        copy.flags.extend_from_slice(&self.flags);
+        copy.new_stroke = self.new_stroke;
+        Ok(copy)
+    }
+
     /// Recording opens at the device-space current position. # C: O(1)
     pub fn open(pos: Point) -> Self { Self { points: Vec::new(), flags: Vec::new(), new_stroke: false, pos } }
     /// # C: O(1)

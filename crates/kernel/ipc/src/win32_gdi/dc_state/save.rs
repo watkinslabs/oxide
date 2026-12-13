@@ -24,7 +24,7 @@ pub struct SavedDc {
 
 impl GdiManager {
     /// Push one level and report its one-based depth; zero reports failure.
-    /// # C: O(DCs)
+    /// # C: O(DCs + path points + clip rectangles)
     pub fn save_dc(&mut self, dc: u32) -> Result<u32, GdiError> {
         self.save_dc_with_drawing(dc, None)
     }
@@ -32,14 +32,20 @@ impl GdiManager {
     /// Save mapped client fields alongside kernel state in the same level.
     /// # C: O(DCs + path points + clip rectangles)
     pub fn save_dc_with_drawing(&mut self, dc: u32, drawing: Option<SavedDrawing>) -> Result<u32, GdiError> {
-        let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
-        self.dcs[index].1.ensure_active()?;
-        let state = &self.dcs[index].1;
-        let level = SavedDc { drawing, paths: state.paths.clone(), justification: state.justification,
-            attr: state.attr, text: state.text, font: state.font, brush: state.brush,
-            pen: state.pen, dc_brush_color: state.dc_brush_color, dc_pen_color: state.dc_pen_color, clip: state.clip.clone(), meta_clip: state.meta_clip.clone() };
-        let state = &mut self.dcs[index].1;
+        let state = &mut self.dcs.iter_mut().find(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?.1;
+        state.ensure_active()?;
         state.saved.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
+        let paths = PathState {
+            open: state.paths.open.as_ref().map(|p| p.try_snapshot()).transpose()?,
+            closed: state.paths.closed.as_ref().map(|p| p.try_snapshot()).transpose()?,
+            poly_fill_mode: state.paths.poly_fill_mode, arc_clockwise: state.paths.arc_clockwise,
+        };
+        let snapshot = |clip: &Option<PaintRegion>| clip.as_ref().map(PaintRegion::try_snapshot)
+            .transpose().map_err(|_| GdiError::HandleLimit);
+        let level = SavedDc { drawing, paths, justification: state.justification,
+            attr: state.attr, text: state.text, font: state.font, brush: state.brush,
+            pen: state.pen, dc_brush_color: state.dc_brush_color, dc_pen_color: state.dc_pen_color,
+            clip: snapshot(&state.clip)?, meta_clip: snapshot(&state.meta_clip)? };
         state.saved.push(level);
         state.attr.page.save_level = state.saved.len() as u32;
         Ok(state.attr.page.save_level)
