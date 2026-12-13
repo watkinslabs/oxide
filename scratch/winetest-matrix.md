@@ -2545,3 +2545,16 @@ four mode failures, reducing measured excess from 141 to 137.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4218-nt-file-mode-final/report.md`.
 
+## B4220 NT FsControlFile event admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 190/2 | 54/2 | 2,942 / 2,940 |
+
+`NtFsControlFile` now validates and resets a valid caller event before
+dispatching an unsupported control, matching the normal NT I/O admission
+contract. This removes the stale-signaled-event failure at `file.c:5799` and
+reduces measured excess from 137 to 136.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4220-nt-fscontrol-event/report.md`.
+

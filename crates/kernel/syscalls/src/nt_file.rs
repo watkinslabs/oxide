@@ -187,6 +187,9 @@ fn native_fs_control(call: NtCall) -> u64 {
     let handle = sched::nt_object::NtHandle::from_raw(request.file);
     let table = cur.thread_group.nt_handles();
     let object = match table.get_checked(handle, None, crate::nt_file_policy::ioctl_access(request.code)) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    let event_status = validate_io_event(cur, request.event);
+    if event_status != STATUS_SUCCESS { return event_status; }
+    reset_io_event(cur, request.event);
     let code = request.code;
     let (input, output) = (request.input, request.output);
     let input_length = u64::from(request.input_length);
@@ -805,6 +808,14 @@ pub(crate) fn signal_io_event(cur: &sched::Task, event: u64) {
     let table = cur.thread_group.nt_handles();
     if let Some(object) = table.get(handle, EVENT_MODIFY_STATE) {
         if let Some(event) = object.event() { event.set(); }
+    }
+}
+
+fn reset_io_event(cur: &sched::Task, event: u64) {
+    if event == 0 || event > u32::MAX as u64 { return; }
+    let handle = sched::nt_object::NtHandle::from_raw(event as u32);
+    if let Some(object) = cur.thread_group.nt_handles().get(handle, EVENT_MODIFY_STATE) {
+        if let Some(event) = object.event() { event.reset(); }
     }
 }
 
