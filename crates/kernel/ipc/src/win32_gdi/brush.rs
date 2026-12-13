@@ -89,6 +89,13 @@ impl GdiManager {
         Ok(handle)
     }
 
+    /// Capture requested outputs from the same live brush. # C: O(brushes + requested bytes)
+    pub fn brush_info(&self, handle: u32, info: bool, bits: bool) -> Result<super::BrushInfo, GdiError> {
+        let pattern = self.brushes.iter().find(|(id, brush)| *id == handle && !brush.deleted)
+            .and_then(|(_, brush)| brush.pattern.as_ref()).ok_or(GdiError::NoSuchObject)?;
+        pattern.brush_info(info, bits)
+    }
+
     /// Immutable pattern bits of a dynamic pattern brush. # C: O(brushes)
     pub fn brush_pattern(&self, handle: u32) -> Option<&BitmapPattern> {
         self.brushes.iter().find(|(id, _)| *id == handle).and_then(|(_, brush)| brush.pattern.as_ref())

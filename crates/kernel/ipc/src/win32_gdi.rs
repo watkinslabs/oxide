@@ -83,7 +83,7 @@ mod stock;
 #[path = "win32_gdi/bitmap.rs"]
 mod bitmap;
 pub use bitmap::{CallerPixels, MemoryDcLayout, SectionBits, SectionView, Storage, section_plan, SECTION_PAGE_BYTES, BITMAP_BYTES, DIBSECTION_BYTES};
-pub use bitmap::{Bitmap, BitmapPattern, Rows, MAX_BITMAP_BYTES, TYPE_BITMAP, bitmap_stride, dib_stride, normalize_bpp,
+pub use bitmap::{Bitmap, BitmapPattern, BrushInfo, Rows, MAX_BITMAP_BYTES, TYPE_BITMAP, bitmap_stride, dib_stride, normalize_bpp,
     default_masks, DibHeader, InfoLayout, PALETTE_INDEX_BYTES, Rgb, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS,
     DibImage, DibReadback, DeviceBand, ReadbackColors, readback_colors, dib_band_bytes, dib_readback, transfer_band, DIB_PAL_INDICES, CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
 pub use bitmap::{DcColor, colorref_xrgb, stretch_dib_geometry, RleImage, expand_rle};
