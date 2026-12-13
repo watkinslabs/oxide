@@ -127,9 +127,17 @@ fn validate_process_request(mut config: NtProcessSchedConfig, request: NtProcess
 
 fn process_priority(mut task: NtSchedSnapshot, old_process_base: u8,
                     config: NtProcessSchedConfig) -> NtSchedSnapshot {
-    let delta = config.base_priority as i16 - old_process_base as i16;
     let (low, high) = band(config.realtime());
-    task.base_priority = (task.base_priority as i16 + delta).clamp(low, high) as u8;
+    if task.relative_priority == 0 {
+        let delta = config.base_priority as i16 - old_process_base as i16;
+        task.base_priority = (task.base_priority as i16 + delta).clamp(low, high) as u8;
+    } else {
+        // A direct ThreadPriority request changes the absolute level but
+        // preserves the previously selected relative priority. Process-wide
+        // changes must re-derive that relationship, rather than shifting the
+        // absolute override by the process delta.
+        task.base_priority = derive_thread_base(config.base_priority, task.relative_priority, config.realtime());
+    }
     task
 }
 
