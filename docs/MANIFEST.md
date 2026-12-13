@@ -76,7 +76,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31gb-windows-winsock-events.md` | FROZEN | 2026-09-04 | `01`,`02`,`25`,`31d`,`31f`,`31g`,`52`,`53` |
 | `31gc-windows-winsock-overlapped.md` | FROZEN | 2026-09-04 | `01`,`02`,`25`,`31aa`,`31gb`,`52`,`53` |
 | `31gd-windows-compositor-bridge.md` | FROZEN REVIEW | 2026-09-06 | `25`,`31ab`,`31fj`,`31fk`,`31fl`,`52`,`53` |
-| `31ge-windows-native-text-callback.md` | FROZEN | 2026-12-01 | `31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54` |
+| `31ge-windows-native-text-callback.md` | FROZEN | 2026-12-12 | `31fd`,`31fk`,`31n`,`31l`,`52`,`53`,`54` |
 | `31gf-windows-gdi-client-state.md` | FROZEN | 2026-09-06 | `31fk`,`31fj`,`31n`,`52`,`53` |
 | `31gi-windows-nt-driver-host.md` | FROZEN | 2026-12-03 | `01`,`02`,`06`,`31d`,`31f`,`31fy`,`31g`,`31ab`,`52`,`53` |
 | `31ay-windows-nt-add-atom.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
