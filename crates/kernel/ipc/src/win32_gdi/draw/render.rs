@@ -164,6 +164,7 @@ impl GdiManager {
 
     fn record_arc_path(&mut self, dc: u32, rect: Rect, start: Point, end: Point, direction: u32,
         join: bool, pie: bool, close: bool) -> Result<(), GdiError> {
+        let attr = self.dc_attr(dc)?;
         let left = f64::from(rect.left);
         let top = f64::from(rect.top);
         let right = f64::from(rect.right - 1);
@@ -215,6 +216,13 @@ impl GdiManager {
         let start = point(angle_start);
         let controls: Vec<crate::win32_gdi::region::scan::Point> = controls.into_iter()
             .map(|point| crate::win32_gdi::region::scan::Point { x: point.x, y: point.y }).collect();
+        if join {
+            let current = self.text_state(dc)?.attributes.current_position;
+            let current = attr.lp_to_dp(Point { x: current.0, y: current.1 });
+            if self.path_position(dc)? != (crate::win32_gdi::region::scan::Point { x: current.x, y: current.y }) {
+                self.path_record_move_to(dc, current.x, current.y)?;
+            }
+        }
         self.path_curve_run(dc, crate::win32_gdi::region::scan::Point { x: start.x, y: start.y },
             &controls, join, close && !pie)?;
         if pie {

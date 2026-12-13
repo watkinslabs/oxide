@@ -5,6 +5,7 @@
 //! nt_gdi::dispatch, text attributes use the canonical DC wrappers, and
 //! glyph rasterization leaves through the registered native callback.
 
+use alloc::vec::Vec;
 use super::Operation;
 use super::dc_dword::{method as dword_method, Method};
 use syscall::{nt::{NtCall, NtService}, nt_native_gdi::{self as text_abi, TextRequest, MeasureRequest}, SyscallArgs};
@@ -141,6 +142,7 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
     // raster surface for the native glyph backend to enter. Success still
     // admits the record, just as line and shape operations bypass raster.
     if ipc::win32_gdi::DcKind::of_handle(dc as u32) == Some(ipc::win32_gdi::DcKind::EnhMetafile) { return 1; }
+    if record_outline_text(dc, x, y, &input, &state) { return 1; }
     let font = state.font;
     let (height, width, weight, italic) = (font.height, font.width, font.weight, font.italic as u32);
     // A current-position run is placed at the DC's current position, not at
@@ -178,4 +180,47 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
         let _ = crate::nt_gdi::set_text_position_for_current(dc, position);
     }
     1
+}
+
+fn record_outline_text(dc: u64, x: i32, y: i32, input: &super::text_output::Request,
+    state: &ipc::win32_gdi::TextState) -> bool {
+    const GGO_BEZIER: u32 = 3;
+    const GGO_GLYPH_INDEX: u32 = 0x80;
+    const IDENTITY: [u16; syscall::nt_native_gdi::MAT2_WORDS as usize] = [0, 1, 0, 0, 0, 0, 0, 1];
+    let Ok(true) = crate::nt_gdi::with_gdi(|gdi| gdi.path_recording(dc as u32)) else { return false; };
+    // The stock System face is bitmap-backed in the runtime. Other selected
+    // faces are eligible for the scalable outline callback.
+    if state.font.face.face_name() == [b'S' as u16, b'y' as u16, b's' as u16, b't' as u16,
+        b'e' as u16, b'm' as u16] { return false; }
+    let mut units: Vec<u16> = Vec::new();
+    if units.try_reserve_exact(input.count as usize).is_err() { return false; }
+    units.resize(input.count as usize, 0);
+    if input.count != 0 {
+        let bytes = unsafe { core::slice::from_raw_parts_mut(units.as_mut_ptr().cast::<u8>(), units.len() * 2) };
+        if uaccess::copy_from_user(bytes, input.text).is_err() { return false; }
+    }
+    let flags = GGO_BEZIER | u32::from(input.flags & syscall::nt_native_gdi::GLYPH_INDEX != 0) * GGO_GLYPH_INDEX;
+    let mut cursor = x;
+    let mut recorded = false;
+    for unit in units {
+        let request = syscall::nt_native_gdi::QueryRequest {
+            version: syscall::nt_native_gdi::VERSION,
+            size: core::mem::size_of::<syscall::nt_native_gdi::QueryRequest>() as u32,
+            dc, kind: syscall::nt_native_gdi::QUERY_GLYPH_OUTLINE, flags,
+            height: state.font.height, width: state.font.width, weight: state.font.weight,
+            italic: u32::from(state.font.italic), first: u32::from(unit),
+            count: syscall::nt_native_gdi::MAT2_WORDS, input: 0, output: 0, table: 0, offset: 0,
+            capacity: 0, reserved: 0, aux: 0, value: 0,
+            aux_bytes: syscall::nt_native_gdi::GLYPH_METRICS_BYTES, reserved2: 0, face: state.font.face,
+        };
+        let Some((outline, metrics)) = crate::nt_native_gdi::glyph_outline(request, IDENTITY, 64 * 1024) else { return false; };
+        let advance = i16::from_le_bytes([metrics[16], metrics[17]]) as i32;
+        if !outline.is_empty() {
+            let Ok(true) = crate::nt_gdi::with_gdi(|gdi| gdi.path_glyph_outline(dc as u32,
+                ipc::win32_gdi::region::scan::Point { x: cursor, y }, &outline)) else { return false; };
+            recorded = true;
+        }
+        cursor = cursor.saturating_add(advance);
+    }
+    recorded
 }

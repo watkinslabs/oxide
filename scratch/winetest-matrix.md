@@ -1938,3 +1938,15 @@ Serial follow-up (WINETEST_PARALLEL=1, comctl32:button + ole32:dragdrop, floor 6
 | ole32:dragdrop | 0 failed | 64 failed | regression from 64d005c3d3: captioned style-0 window is WM-managed and placed without position hints (KI-2353); hints added, guest unverified |
 
 Serial verify on 3d1e9d884d (position hints, KI-2353 fixed; raw /home/nd/oxide/lane-scratch/B4126/serial6): ole32:dragdrop 0, comctl32:button 1 (button.c:895 todo now succeeds), shlwapi:ordinal 0, comctl32:propsheet 2.
+## B4246 GDI metafile failed-EndPath lifecycle probe — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| probe:path_lifecycle | 2/0 | 0/0 | 2 |
+
+Both systems accept the first `EndPath`; the second correctly fails. Wine
+still accepts the following `StrokeAndFillPath`, while Oxide loses the closed
+EMF path before that call. This isolates the remaining issue to the failed
+`EndPath` owner/projection lifecycle. Raw evidence:
+/home/nd/oxide/lane-scratch/B4246-path-end-trace/{baseline,oxide}/results.tsv
+and `boot/uart.log`.

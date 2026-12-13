@@ -83,3 +83,45 @@ fn finish(req: &abi::QueryRequest, output: u64, space: FontSpace) -> Option<u64>
     if !body.is_empty() && uaccess::copy_to_user(req.output, body).is_err() { super::query_trace::refused(&req, b"body-copy"); return None; }
     Some(out.result as u64)
 }
+
+/// Ask the registered font backend for one native glyph outline into kernel-owned
+/// buffers. The callback still sees a normal user payload; the request never
+/// exposes the caller's pointers. # C: O(outline bytes)
+pub(crate) fn glyph_outline(mut request: abi::QueryRequest, mat2: [u16; abi::MAT2_WORDS as usize], capacity: u32)
+    -> Option<(Vec<u8>, [u8; abi::GLYPH_METRICS_BYTES as usize])> {
+    request.capacity = capacity;
+    request.input = 0;
+    request.output = 0;
+    request.aux = 0;
+    request.aux_bytes = abi::GLYPH_METRICS_BYTES;
+    let head = core::mem::size_of::<abi::QueryRequest>();
+    let input_bytes = abi::MAT2_WORDS as usize * 2;
+    let aux = abi::GLYPH_METRICS_BYTES as usize;
+    let mut payload = Vec::new();
+    payload.try_reserve_exact(head + input_bytes + aux + capacity as usize).ok()?;
+    payload.resize(head + input_bytes + aux + capacity as usize, 0);
+    for (index, word) in mat2.iter().enumerate() {
+        payload[head + index * 2..head + index * 2 + 2].copy_from_slice(&word.to_le_bytes());
+    }
+    let mut placed = request;
+    let output = super::context::launch_checked(&mut payload, |address, bytes| {
+        placed.input = address + head as u64;
+        placed.aux = address + (head + input_bytes) as u64;
+        placed.output = address + (head + input_bytes + aux) as u64;
+        bytes[..head].copy_from_slice(unsafe { core::slice::from_raw_parts((&placed as *const abi::QueryRequest).cast(), head) });
+    })?;
+    if output == 0 { return None; }
+    let mut raw = [0u8; core::mem::size_of::<abi::QueryOutput>()];
+    uaccess::copy_from_user(&mut raw, output).ok()?;
+    let answer = unsafe { raw.as_ptr().cast::<abi::QueryOutput>().read_unaligned() };
+    if !placed.accepts(&answer) || answer.length < abi::GLYPH_METRICS_BYTES { return None; }
+    finish(&placed, output, FontSpace::IDENTITY)?;
+    let mut metrics = [0u8; abi::GLYPH_METRICS_BYTES as usize];
+    uaccess::copy_from_user(&mut metrics, placed.aux).ok()?;
+    let body_len = answer.length as usize - abi::GLYPH_METRICS_BYTES as usize;
+    let mut body = Vec::new();
+    body.try_reserve_exact(body_len).ok()?;
+    body.resize(body_len, 0);
+    if body_len != 0 { uaccess::copy_from_user(&mut body, placed.output).ok()?; }
+    Some((body, metrics))
+}

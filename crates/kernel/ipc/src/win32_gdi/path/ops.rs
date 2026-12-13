@@ -28,6 +28,12 @@ fn path_corners(attr: &crate::win32_gdi::DcAttr, rect: (i32, i32, i32, i32)) -> 
     Some(corners)
 }
 
+fn outline_point(attr: &crate::win32_gdi::DcAttr, origin: Point, bytes: &[u8], offset: usize) -> Option<Point> {
+    let x = i32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?);
+    let y = i32::from_le_bytes(bytes.get(offset + 4..offset + 8)?.try_into().ok()?);
+    Some(device_point(attr, Point { x: origin.x + ((x + 0x8000) >> 16), y: origin.y - ((y + 0x8000) >> 16) }))
+}
+
 impl GdiManager {
     /// Opening discards any closed path and starts recording at the current position. # C: O(DCs)
     pub fn begin_path(&mut self, dc: u32) -> Result<(), GdiError> {
@@ -126,6 +132,14 @@ impl GdiManager {
         path.move_to(Point { x, y }); Ok(true)
     }
 
+    /// Record the DC's current position as the beginning of a new path stroke.
+    /// # C: O(DCs)
+    pub fn path_record_move_to(&mut self, dc: u32, x: i32, y: i32) -> Result<bool, GdiError> {
+        let state = self.path_dc_mut(dc)?;
+        let Some(path) = state.paths.open.as_mut() else { return Ok(false); };
+        path.record_move_to(Point { x, y })?; Ok(true)
+    }
+
     /// Record a device-space line while a path is open. # C: O(DCs)
     pub fn path_line_to(&mut self, dc: u32, x: i32, y: i32) -> Result<bool, GdiError> {
         let state = self.path_dc_mut(dc)?;
@@ -178,6 +192,49 @@ impl GdiManager {
             path.push_raw(point, if index == 0 { record::PT_MOVETO } else { record::PT_LINETO })?;
         }
         path.close_figure(); Ok(true)
+    }
+
+    /// Append native GGO_BEZIER polygon records to an open GDI path. # C: O(outline bytes)
+    pub fn path_glyph_outline(&mut self, dc: u32, origin: Point, bytes: &[u8]) -> Result<bool, GdiError> {
+        let attr = self.dc_attr(dc)?;
+        let state = self.path_dc_mut(dc)?;
+        let Some(path) = state.paths.open.as_mut() else { return Ok(false); };
+        let mut cursor = 0usize;
+        while cursor < bytes.len() {
+            let end = cursor.checked_add(u32::from_le_bytes(bytes.get(cursor..cursor + 4).ok_or(GdiError::InvalidDimensions)?.try_into().unwrap()) as usize)
+                .ok_or(GdiError::InvalidDimensions)?;
+            if end > bytes.len() || end < cursor + 24
+                || u32::from_le_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap()) != 24 { return Err(GdiError::InvalidDimensions); }
+            let start = outline_point(&attr, origin, bytes, cursor + 8).ok_or(GdiError::InvalidDimensions)?;
+            path.record_move_to(start)?;
+            cursor += 24;
+            while cursor < end {
+                if cursor + 4 > end { return Err(GdiError::InvalidDimensions); }
+                let kind = u16::from_le_bytes(bytes[cursor..cursor + 2].try_into().unwrap());
+                let count = usize::from(u16::from_le_bytes(bytes[cursor + 2..cursor + 4].try_into().unwrap()));
+                cursor += 4;
+                if count == 0 || cursor.checked_add(count.checked_mul(8).ok_or(GdiError::InvalidDimensions)?).ok_or(GdiError::InvalidDimensions)? > end { return Err(GdiError::InvalidDimensions); }
+                match kind {
+                    1 => for _ in 0..count {
+                        let point = outline_point(&attr, origin, bytes, cursor).ok_or(GdiError::InvalidDimensions)?;
+                        path.line_to(&[point], record::PT_LINETO)?; cursor += 8;
+                    },
+                    3 if count % 3 == 0 => {
+                        for _ in 0..count / 3 {
+                            let mut controls = [Point { x: 0, y: 0 }; 3];
+                            for point in &mut controls {
+                                *point = outline_point(&attr, origin, bytes, cursor).ok_or(GdiError::InvalidDimensions)?;
+                                cursor += 8;
+                            }
+                            path.bezier_to(&controls, false)?;
+                        }
+                    }
+                    _ => return Err(GdiError::InvalidDimensions),
+                }
+            }
+            path.close_figure();
+        }
+        Ok(true)
     }
 
     /// Record the cubic control points used by the native rounded-rectangle path.
