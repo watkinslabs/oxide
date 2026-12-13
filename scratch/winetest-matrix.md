@@ -1970,3 +1970,14 @@ deadline: Oxide 124 failures / 62 todos, stock Wine 0 failures / 2 todos.
 This is a partial foundation improvement, not a green `ntdll:info` result.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4249-nt-query-mapped-filename/{baseline,oxide}`.
+
+## B4250 Suspended-thread TEB TLS lifecycle — 2026-12-13
+
+The suspended `CreateThread`/native-thread paths now leave
+`TEB.ThreadLocalStoragePointer` null until loader startup. The matched
+`kernel32:module` run removed the isolated `module.c:1826` failure: Oxide is
+now 9 failures / 4 todos versus stock Wine 3 failures / 1 todo. Remaining
+Oxide failures are the DDAG dependency-order checks and known-DLL/module-path
+checks at `module.c:2035-2055`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4250-suspended-thread-tls-pointer/{baseline,oxide}`.

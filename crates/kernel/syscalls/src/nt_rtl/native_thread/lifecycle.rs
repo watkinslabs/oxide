@@ -25,6 +25,12 @@ pub(super) fn prepare(task: &Task, creator: u64, generation: u64, output: u64) -
         Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); return abi::NO_MEMORY; }
     };
     let rollback = || { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); };
+    // The loader owns TLS-vector initialization. Keep the field null while
+    // the requested thread is suspended, matching a TEB queried before its
+    // user-mode startup thunk has run.
+    if request.suspended && uaccess::put_user_u64(teb.as_u64() + elf_load::process_env::TEB_TLS_POINTER_OFF as u64, 0).is_err() {
+        rollback(); return abi::NO_MEMORY;
+    }
     // The loader flags the creation asks for, as the direct path sets them.
     let loader = crate::nt_thread_create_args::teb_loader_flags(request.create_flags);
     if loader != 0 {
