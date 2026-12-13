@@ -7,6 +7,23 @@ fn header(height: i32) -> DibHeader {
 }
 
 #[test]
+fn write_admission_separates_bitmap_masks_from_device_and_checks_orientation() {
+    use crate::win32_gdi::{BI_BITFIELDS, BI_RLE8, DIB_PAL_INDICES, DIB_RGB_COLORS};
+    let fields = DibHeader { compression: BI_BITFIELDS, ..header(2) };
+    assert!(!fields.accepts_write(DIB_RGB_COLORS,Some([1,2,0])));
+    assert!(fields.accepts_write(DIB_RGB_COLORS,None));
+    assert!(!fields.accepts_write(DIB_PAL_INDICES,None));
+    let mono = DibHeader { bit_count: 1, ..header(2) };
+    assert!(mono.accepts_write(DIB_PAL_INDICES,None));
+    let rle = DibHeader { compression: BI_RLE8, bit_count: 8, ..header(-2) };
+    for masks in [None, Some([0;3])] {
+        assert!(!rle.accepts_write(DIB_RGB_COLORS,masks));
+        assert!(DibHeader { height: 2, ..rle }.accepts_write(DIB_RGB_COLORS,masks));
+    }
+    assert_eq!(super::super::transfer_band(true, 2, u32::MAX, u32::MAX), (i32::MIN,0,2,u32::MAX));
+}
+
+#[test]
 fn device_bands_have_their_own_row_origin_and_size() {
     let src = BltCoords { x: 0, y: 0, width: 1, height: 8 };
     for (height,start,lines,actual,y,answer) in [(16,1,12,7,0,7), (8,1,5,5,-2,5),

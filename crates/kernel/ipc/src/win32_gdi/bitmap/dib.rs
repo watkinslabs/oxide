@@ -98,6 +98,14 @@ impl DibHeader {
         }
     }
 
+    /// Validate the format common to both scan-line write operations. Only
+    /// SetDIBits into a bitmap requires all three bitfield masks. # C: O(1)
+    pub fn accepts_write(&self, usage: u32, bitmap_masks: Option<[u32; 3]>) -> bool {
+        if usage > DIB_PAL_INDICES || !self.is_valid(true) { return false; }
+        if usage == DIB_PAL_INDICES { return self.bit_count == 1 && self.compression == BI_RGB; }
+        self.compression != BI_BITFIELDS || !bitmap_masks.is_some_and(|masks| masks.contains(&0))
+    }
+
     /// Colour-table entries a sanitized header reports: the full depth range,
     /// clamped from a caller count, and none above eight bits. # C: O(1)
     pub fn color_table_len(&self) -> u32 {

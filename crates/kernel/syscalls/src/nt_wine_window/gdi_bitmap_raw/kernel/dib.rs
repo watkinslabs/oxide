@@ -20,6 +20,10 @@ struct Info { header: DibHeader, table: Vec<Rgb>, masks: [u32; 3], size: u32 }
 /// colour-table entry width; the owner's layout decides where masks and table
 /// start. # C: O(entries)
 fn read_info(address: u64, palette_dc: Option<u64>) -> Option<Info> {
+    read_info_block(address, palette_dc, false)
+}
+
+fn read_info_block(address: u64, palette_dc: Option<u64>, indices: bool) -> Option<Info> {
     if address == 0 { return None; }
     let mut header_bytes = [0u8; INFO_HEADER_BYTES as usize];
     let size = uaccess::get_user_u32(address).ok()?;
@@ -27,8 +31,8 @@ fn read_info(address: u64, palette_dc: Option<u64>) -> Option<Info> {
     uaccess::copy_from_user(&mut header_bytes[..span], address).ok()?;
     let header = DibHeader::parse(&header_bytes[..span])?;
     if u32::from_le_bytes(header_bytes[..4].try_into().ok()?) != size { return None; }
-    if header.bit_count == 0 {
-        // A shape query has no input table or masks, even for a core header.
+    if header.bit_count == 0 || indices {
+        // Shape queries and literal palette indices have no input table.
         return Some(Info { header, table: Vec::new(), masks: [0; 3], size });
     }
     let layout = header.info_layout(size, if palette_dc.is_some() { DIB_PAL_COLORS } else { DIB_RGB_COLORS });
@@ -146,6 +150,20 @@ fn create_dibitmap(dc: u64, width: i32, height: i32, init: u32, bits: u64, info:
     u64::from(handle)
 }
 
+/// SetDIBits and SetDIBitsToDevice signal malformed input through the
+/// calling thread. Empty or clipped transfers retain its previous error.
+/// # C: O(colors)
+fn write_info(address: u64, dc: u64, usage: u32, bitmap: bool) -> Option<Info> {
+    const ERROR_INVALID_PARAMETER: u64 = 87;
+    let info = read_info_block(address, (usage == DIB_PAL_COLORS).then_some(dc),
+        usage == ipc::win32_gdi::DIB_PAL_INDICES);
+    if let Some(info) = info {
+        if info.header.accepts_write(usage, bitmap.then_some(info.masks)) { return Some(info); }
+    }
+    crate::nt_rtl::set_last_win32_error(ERROR_INVALID_PARAMETER);
+    None
+}
+
 /// One bounded copy of the source, expanded before taking the object lock.
 enum Transfer { Rows(Vec<u8>), Runs(ipc::win32_gdi::RleImage) }
 
@@ -164,10 +182,9 @@ fn read_transfer(header: &DibHeader, bits: u64) -> Option<Transfer> {
 /// Store caller rows into an existing bitmap. Answers the row count stored.
 /// # C: O(rows*width)
 fn set_di_bits(dc: u64, bitmap: u32, start: u32, lines: u32, bits: u64, info: u64, usage: u32) -> u64 {
+    let Some(info) = write_info(info, dc, usage, true) else { return 0; };
     if lines == 0 { return 0; }
-    let Some(info) = read_source_info(info, dc, usage) else { return 0; };
     let source = if compressed(&info.header) { read_transfer(&info.header, bits) } else {
-        if !info.header.is_valid(false) { return 0; }
         let rows = if info.header.top_down() { lines } else { info.header.readback_lines(start, lines) };
         let Some(len) = ipc::win32_gdi::dib_band_bytes(&info.header, rows) else { return 0; };
         if len > ipc::win32_gdi::MAX_BITMAP_BYTES as usize { return 0; }
@@ -175,6 +192,7 @@ fn set_di_bits(dc: u64, bitmap: u32, start: u32, lines: u32, bits: u64, info: u6
     };
     let Some(source) = source else { return 0; };
     let result = crate::nt_gdi::with_gdi(|state| match &source {
+        Transfer::Rows(_) if usage == ipc::win32_gdi::DIB_PAL_INDICES && state.bitmap(bitmap)?.bpp != 1 => Ok(0),
         Transfer::Rows(rows) => state.put_dib_rows(bitmap, &info.header, &info.table, info.masks, rows, start, lines),
         Transfer::Runs(image) => state.put_rle_rows(bitmap, image, &info.table),
     });
@@ -293,9 +311,9 @@ fn write_size(address: u64, header_size: u32, size_image: u32) -> bool {
 
 fn set_dibits_to_device(dc: u64, dst: Rect, src_x: i32, src_y: i32, start: u32, lines: u32, bits: u64, info: u64, usage: u32) -> u64 {
     let Ok(handle) = u32::try_from(dc) else { return 0; };
-    if usage > ipc::win32_gdi::DIB_PAL_INDICES { return 0; }
+    if bits == 0 { return 0; }
+    let Some(request) = write_info(info, dc, usage, false) else { return 0; };
     if lines == 0 { return 0; }
-    let Some(request) = read_source_info(info, dc, usage) else { return 0; };
     let rect = ipc::win32_gdi::BltCoords { x: src_x, y: src_y, width: dst.width, height: dst.height };
     let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
     let (header, source_rect, reported) = match request.header.device_band(rect, start, lines) {

@@ -51,7 +51,7 @@ pub fn transfer_band(top_down: bool, height: i32, start: u32, lines: u32) -> (i3
         (-start, top, height, lines.max(0) as u32)
     } else {
         let taken = (lines as i64).min(i64::from(height)) as i32;
-        (height - lines.min(i32::MAX as u32) as i32 - start, 0, taken, lines)
+        ((height - lines.min(i32::MAX as u32) as i32).saturating_sub(start), 0, taken, lines)
     }
 }
 
