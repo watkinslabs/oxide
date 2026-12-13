@@ -102,6 +102,10 @@ impl Inode {
     pub fn reparse_tag(&self) -> u32 { self.i_reparse_tag.load(Ordering::Acquire) }
     /// Replace the NT reparse tag attached to this inode. # C: O(1)
     pub fn set_reparse_tag(&self, tag: u32) { self.i_reparse_tag.store(tag, Ordering::Release); }
+    /// Read the raw NT reparse control buffer attached to this inode. # C: O(bytes)
+    pub fn reparse_data(&self) -> alloc::vec::Vec<u8> { self.i_reparse_data.lock().clone() }
+    /// Replace the raw NT reparse control buffer attached to this inode. # C: O(bytes)
+    pub fn set_reparse_data(&self, data: alloc::vec::Vec<u8>) { *self.i_reparse_data.lock() = data; }
 
     /// `inode->i_ino`. # C: O(1)
     pub fn ino(&self) -> crate::types::Ino { self.i_ino }

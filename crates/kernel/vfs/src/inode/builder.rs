@@ -194,6 +194,7 @@ impl InodeBuilder {
                     self.mode as u16 & 0o222 == 0,
                 ).raw()),
             i_reparse_tag: AtomicU32::new(0),
+            i_reparse_data: Spinlock::new(alloc::vec::Vec::new()),
             i_security: AtomicU32::new(super::metadata::SECURITY_SID_UNSET),
             i_security_class: core::sync::atomic::AtomicU16::new(0),
             i_security_seq: AtomicU32::new(0),
