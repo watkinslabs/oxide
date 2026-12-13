@@ -37,6 +37,8 @@ pub enum Null {
     Check(u64),
     /// Fault at transfer, after the handle is consulted.
     Fault,
+    /// Fault on a null output without reporting a required length.
+    FaultNoReport,
     /// Skip the transfer and succeed.
     Skip,
 }
@@ -112,7 +114,7 @@ pub fn decide(contract: Contract, length: u32, info_null: bool, current: bool,
                 }
                 return Decision { status: SUCCESS, reported: report(size), transfer: None };
             }
-            Null::Fault => {}
+            Null::Fault | Null::FaultNoReport => {}
         }
     }
     if let Target::Handle(access) = contract.target {
@@ -125,7 +127,10 @@ pub fn decide(contract: Contract, length: u32, info_null: bool, current: bool,
             return over(Decision::fail(status, reported));
         }
     }
-    if info_null && size != 0 { return over(Decision::fail(ACCESS_VIOLATION, report(before))); }
+    if info_null && size != 0 {
+        let reported = match contract.null { Null::FaultNoReport => None, _ => report(before) };
+        return over(Decision::fail(ACCESS_VIOLATION, reported));
+    }
     let reported = match contract.length { Length::Forms(base, ext) => if length == base { base } else { ext }, _ => size };
     over(Decision { status: SUCCESS, reported: report(reported), transfer: Some(size) })
 }
