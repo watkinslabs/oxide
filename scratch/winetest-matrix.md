@@ -1,3 +1,18 @@
+## B4174 NT process-owned affinity — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 20/6 | 0/2 | 2587 / 3695 |
+
+`ProcessAffinityMask` now has one owner on `ThreadGroup`; process queries read
+that owner, process updates publish it after every member accepts the mask,
+and thread updates are constrained by it. Linux fork and native NT child
+creation copy the owner. The affinity failures from B4172/B4173 are gone:
+`info.c:3290`, `3300`, `3311`, `3344`, and `3638`/`3644`. Remaining failures
+are unrelated TEB, module-info, debug-object-length, instrumentation-callback,
+and process-parameter contracts. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4174-process-affinity/run/`.
+
 ## B4166 Current NT info baseline — 2026-12-13
 
 | unit | oxide result | baseline result | checks |
