@@ -558,6 +558,11 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         object_path_with_root(attrs, &cur.thread_group.nt_handles())
     };
     let Some(path) = path else {
+        if !by_id && root_directory_is_not_directory(attrs, &cur.thread_group.nt_handles()) {
+            let status = crate::nt_file_status::STATUS_OBJECT_PATH_NOT_FOUND;
+            report_open_failure(owner, "<root-directory-file>", status);
+            return status;
+        }
         report_open_failure(owner, "<undecodable-object-name>", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     };
@@ -1040,8 +1045,8 @@ pub(crate) fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHand
     if root > u32::MAX as u64 { return None; }
     let object = table.get(sched::nt_object::NtHandle::from_raw(root as u32), 0)?;
     let file = object.file()?;
-    if file.inode().file_type() != vfs::FileType::Directory { return None; }
     let base = String::from_utf8(file.dentry().absolute_path()).ok()?;
+    if file.inode().file_type() != vfs::FileType::Directory { return None; }
     crate::nt_path::resolve_object_path(Some(&base), &path)
 }
 
@@ -1065,6 +1070,13 @@ fn object_path_by_id(attrs: u64, table: &sched::nt_object::NtHandleTable) -> Opt
     let inode = file.inode().i_sb()?.ilookup_hold(wanted)?;
     let dentry = vfs::d_find_hashed_alias(inode.as_ref())?;
     String::from_utf8(dentry.absolute_path()).ok()
+}
+
+fn root_directory_is_not_directory(attrs: u64, table: &sched::nt_object::NtHandleTable) -> bool {
+    let root = read_u64_at(attrs, crate::nt_object_name::ATTRIBUTES_ROOT_DIRECTORY).ok().unwrap_or(0);
+    if root == 0 || root > u32::MAX as u64 { return false; }
+    let Some(object) = table.get(sched::nt_object::NtHandle::from_raw(root as u32), 0) else { return false; };
+    object.file().is_some_and(|file| file.inode().file_type() != vfs::FileType::Directory)
 }
 
 pub(crate) fn object_name(attrs: u64) -> Option<(u64, String)> {
