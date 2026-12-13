@@ -635,7 +635,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         crate::nt_file_policy::NtOpenMode::ReadOnly => vfs::OpenFlags::O_RDONLY,
         crate::nt_file_policy::NtOpenMode::ReadWrite => vfs::OpenFlags::O_RDWR,
         crate::nt_file_policy::NtOpenMode::WriteOnly => vfs::OpenFlags::O_WRONLY,
-        crate::nt_file_policy::NtOpenMode::Append => vfs::OpenFlags::O_APPEND,
+        crate::nt_file_policy::NtOpenMode::Append => vfs::OpenFlags::O_WRONLY | vfs::OpenFlags::O_APPEND,
     };
     if options & FILE_DIRECTORY_FILE != 0 { flags |= vfs::OpenFlags::O_DIRECTORY; }
     if options & FILE_NON_DIRECTORY_FILE != 0 && path.ends_with('/') { return STATUS_INVALID_PARAMETER; }
