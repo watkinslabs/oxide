@@ -131,7 +131,8 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
     // TLS vector yet. The first user-mode startup path fills this slot before
     // the thread is resumed; exposing the process-arena address here makes a
     // suspended ThreadBasicInformation query observe post-start state.
-    if suspended && uaccess::put_user_u64(teb + elf_load::process_env::TEB_TLS_POINTER_OFF as u64, 0).is_err() {
+    let tls_uninitialized = suspended || a.flags & abi::THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH != 0;
+    if tls_uninitialized && uaccess::put_user_u64(teb + elf_load::process_env::TEB_TLS_POINTER_OFF as u64, 0).is_err() {
         undo(); return Err(STATUS_NO_MEMORY);
     }
     // The record the thunk resumes lives on the child's own stack, in the

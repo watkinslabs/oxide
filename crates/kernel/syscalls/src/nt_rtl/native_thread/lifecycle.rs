@@ -28,7 +28,9 @@ pub(super) fn prepare(task: &Task, creator: u64, generation: u64, output: u64) -
     // The loader owns TLS-vector initialization. Keep the field null while
     // the requested thread is suspended, matching a TEB queried before its
     // user-mode startup thunk has run.
-    if request.suspended && uaccess::put_user_u64(teb.as_u64() + elf_load::process_env::TEB_TLS_POINTER_OFF as u64, 0).is_err() {
+    let tls_uninitialized = request.suspended
+        || request.create_flags & crate::nt_thread_create_args::THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH != 0;
+    if tls_uninitialized && uaccess::put_user_u64(teb.as_u64() + elf_load::process_env::TEB_TLS_POINTER_OFF as u64, 0).is_err() {
         rollback(); return abi::NO_MEMORY;
     }
     // The loader flags the creation asks for, as the direct path sets them.
