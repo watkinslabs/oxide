@@ -120,3 +120,50 @@ fn transformed_region_data_rounds_each_corner_and_preserves_skew() {
     assert!(pt_in_region(&region, 5, 3));
     assert!(region_from_data_mapped(&image[..image.len() - 1], Some(skew)).is_err());
 }
+
+#[test]
+fn self_described_region_copies_only_the_header_and_declared_rectangles() {
+    use crate::win32_gdi::Xform;
+    let image = region_data_bytes(&PaintRegion::from_rect(r(1, 2, 12, 40)).unwrap()).unwrap();
+    let mut calls = Vec::new();
+    let transform = Xform { m11: -2.0, m22: 3000.0, dx: 20.0, ..Xform::IDENTITY };
+    let region = region_from_reader(None, Some(transform), |at, bytes| {
+        calls.push((at, bytes.len()));
+        bytes.copy_from_slice(&image[at..at + bytes.len()]);
+        Ok(())
+    }).unwrap();
+    assert_eq!(calls, [(0, 32), (32, 16)]);
+    assert_eq!(region.rects(), &[r(-4, 6000, 18, 120000)]);
+    let turn = Xform { m11: 0.0, m12: 1.0, m21: -1.0, m22: 0.0, dx: 0.0, dy: 0.0 };
+    assert_eq!(region_from_data_mapped(&image, Some(turn)).unwrap().rects(), &[r(-40, 1, -2, 12)]);
+}
+
+#[test]
+fn malformed_or_truncated_region_never_requests_rectangle_bytes() {
+    assert_eq!(region_from_reader(Some(31), None, |_, _| panic!()), Err(GdiError::InvalidDimensions));
+    for (size, count, limit) in [(31u32, 0u32, None), (32, u32::MAX, None), (32, 2, Some(63))] {
+        let result = region_from_reader(limit, Some(crate::win32_gdi::Xform::IDENTITY), |at, bytes| {
+            assert_eq!((at, bytes.len()), (0, 32));
+            bytes[..4].copy_from_slice(&size.to_le_bytes());
+            bytes[8..12].copy_from_slice(&count.to_le_bytes());
+            Ok(())
+        });
+        assert_eq!(result, Err(GdiError::InvalidDimensions));
+    }
+}
+
+#[test]
+fn later_batch_fault_discards_partial_coverage() {
+    let mut image = region_data_bytes(&PaintRegion::from_rect(r(2, 3, 4, 5)).unwrap()).unwrap();
+    image[8..12].copy_from_slice(&33u32.to_le_bytes());
+    image.resize(32 + 33 * 16, 0);
+    let mut reads = 0;
+    let result = region_from_reader(None, None, |at, bytes| {
+        reads += 1;
+        if at + bytes.len() == image.len() { return Err(GdiError::NoSuchObject); }
+        bytes.copy_from_slice(&image[at..at + bytes.len()]);
+        Ok(())
+    });
+    assert_eq!(reads, 3);
+    assert_eq!(result, Err(GdiError::NoSuchObject));
+}
