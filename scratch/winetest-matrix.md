@@ -1,3 +1,16 @@
+## B4185 NT registry object-attribute length contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:reg | 72/8 | 0/8 | unit-specific |
+
+`OBJECT_ATTRIBUTES.Length` now requires the exact 48-byte x64 native record;
+extended lengths are rejected as `STATUS_INVALID_PARAMETER` just like short
+records. The two corresponding failures at `reg.c:411` and `250` are gone.
+The remaining registry failures are separate license-value, key-path, and
+value-query contracts. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4185-nt-reg-current-contract/run`.
+
 ## B4184 NT thread skip-attach TLS state — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

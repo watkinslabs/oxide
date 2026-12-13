@@ -15,12 +15,12 @@ pub(crate) const OBJECT_ATTRIBUTES_BYTES: usize = 48;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct KeyAttributes { pub root: u64, pub object_name: u64, pub attributes: u32 }
 
-/// Read an `OBJECT_ATTRIBUTES` record: shorter than the x64 record is an
-/// invalid parameter. # C: O(1)
+/// Read an `OBJECT_ATTRIBUTES` record: the x64 native ABI requires its exact
+/// record size; both shorter and extended lengths are invalid. # C: O(1)
 pub(crate) fn key_attributes(record: &[u8; OBJECT_ATTRIBUTES_BYTES]) -> Result<KeyAttributes, u64> {
     let word = |at: usize| u64::from_le_bytes(record[at..at + 8].try_into().unwrap_or([0; 8]));
     let length = u32::from_le_bytes(record[0..4].try_into().unwrap_or([0; 4]));
-    if (length as usize) < OBJECT_ATTRIBUTES_BYTES { return Err(STATUS_INVALID_PARAMETER); }
+    if length as usize != OBJECT_ATTRIBUTES_BYTES { return Err(STATUS_INVALID_PARAMETER); }
     Ok(KeyAttributes { root: word(8), object_name: word(16), attributes: u32::from_le_bytes(record[24..28].try_into().unwrap_or([0; 4])) })
 }
 
