@@ -12,10 +12,13 @@ fn status(error: lifecycle::LifecycleError<GdiError>) -> u64 {
 
 /// Caller bits are already fetched: usercopy may fault and must not run under
 /// the owner lock. # C: O(processes + bitmap bytes)
-pub(crate) fn create_bitmap_for_current(width: i32, height: i32, planes: u32, bpp: u32, bits: Option<&[u8]>) -> Result<u32, u64> {
+pub(crate) fn create_bitmap_for_current(width: i32, height: i32, planes: u32, bpp: u32, bits: Option<&[u8]>) -> Result<u32, GdiError> {
     lifecycle::create_object_for_current(
         |state| state.create_bitmap(width, height, planes, bpp, bits),
-        |state, handle| state.delete_bitmap(handle)).map_err(status)
+        |state, handle| state.delete_bitmap(handle)).map_err(|error| match error {
+            lifecycle::LifecycleError::Canonical(error) => error,
+            _ => GdiError::NoSuchObject,
+        })
 }
 
 /// The brush takes its own copy of the bits, so the source bitmap stays the

@@ -32,6 +32,8 @@ fn create_bitmap_admission_order_is_extent_then_planes_then_depth() {
     assert_eq!(gdi.create_bitmap(8, 0, 1, 1, None), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.create_bitmap(8, 8, 2, 1, None), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.create_bitmap(8, 8, 1, 33, None), Err(GdiError::InvalidDimensions));
+    assert_eq!(gdi.create_bitmap(0x7ff_ffff, 9, 1, 1, None), Err(GdiError::HandleLimit));
+    assert_eq!(gdi.create_bitmap(0x7ff_ffff, 9, 1, 32, None), Err(GdiError::InvalidDimensions));
     assert!(gdi.create_bitmap(8, 8, 1, 1, None).is_ok());
 }
 

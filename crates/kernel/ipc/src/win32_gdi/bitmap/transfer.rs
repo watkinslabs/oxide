@@ -98,11 +98,19 @@ impl DibHeader {
     }
 }
 
+impl DibHeader {
+    /// Reject encoded destinations before looking up the DC, even for a
+    /// zero-row call. A null buffer can still query the shape. # C: O(1)
+    pub fn accepts_readback_buffer(&self, has_bits: bool) -> bool {
+        !has_bits || !matches!(self.compression, BI_JPEG | BI_PNG)
+    }
+}
+
 /// Classify one read-back request by the caller's header, first scan line, row
 /// count and whether it passed a destination. # C: O(1)
 pub fn dib_readback(header: &DibHeader, start: u32, lines: u32, has_bits: bool) -> Option<DibReadback> {
     // This check precedes the zero-line conversion to a shape query.
-    if has_bits && matches!(header.compression, BI_JPEG | BI_PNG) { return None; }
+    if !header.accepts_readback_buffer(has_bits) { return None; }
     let rows_wanted = has_bits && lines != 0 && i64::from(start) < i64::from(header.height).abs();
     if !rows_wanted && header.bit_count == 0 { return Some(DibReadback::Shape); }
     if header.width <= 0 || header.height == 0 { return None; }

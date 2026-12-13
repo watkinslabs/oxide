@@ -40,8 +40,24 @@ pub fn readback_colors(bitmap: (u32, &[Rgb], [u32; 3]), header: &DibHeader, usag
 
 impl GdiManager {
     /// The read-back colour information for one live bitmap. # C: O(bitmaps + table)
-    pub fn dib_readback_colors(&self, handle: u32, header: &DibHeader, usage: u32) -> Result<ReadbackColors, GdiError> {
+    pub fn dib_readback_colors(&self, handle: u32, header: &DibHeader, usage: u32, palette: u32) -> Result<ReadbackColors, GdiError> {
         let bitmap = self.bitmap(handle)?;
+        // Shape-only queries bypass this conversion. A DDB must be
+        // monochrome or match the display. A section owns its format.
+        if bitmap.dib.is_none() && !matches!(bitmap.bpp, 1 | super::super::SURFACE_BITS_PER_PIXEL) {
+            return Err(GdiError::InvalidDimensions);
+        }
+        if usage == super::DIB_PAL_COLORS && pixels::is_indexed(u32::from(header.bit_count)) {
+            let count = 1usize << header.bit_count;
+            let mut entries = [super::super::PaletteEntry::default(); 256];
+            if self.get_palette_entries(palette,0,count as u32,&mut entries[..count]) == 0 {
+                return Err(GdiError::NoSuchObject);
+            }
+            let mut table = Vec::new();
+            table.try_reserve_exact(count).map_err(|_| GdiError::HandleLimit)?;
+            for e in &entries[..count] { table.push(Rgb { red: e.red, green: e.green, blue: e.blue }); }
+            return Ok(ReadbackColors { table: Some(table), masks: None });
+        }
         readback_colors((bitmap.bpp, bitmap.color_table(), bitmap.masks()), header, usage)
     }
 }
