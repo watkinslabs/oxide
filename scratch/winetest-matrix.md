@@ -1,3 +1,14 @@
+## B4196 GDI path full-function cursor ownership rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 0/0 | 0/0 | 2152 |
+
+The complete Wine path unit now matches baseline. Path recording preserves
+native arc cubics, explicit PolylineTo/PolyBezier stroke boundaries, and the
+recorded-path cursor across PolyPolygon followed by PolyBezierTo.
+Raw evidence: /home/nd/oxide/lane-scratch/B4196-gdi-path-cursor-split/{baseline,oxide}/results.tsv.
+
 ## B4186 GDI path quadrant-split arc and AngleArc cursor rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |

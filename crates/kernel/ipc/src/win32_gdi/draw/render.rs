@@ -2,6 +2,7 @@
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, Point, Rect};
 use super::{arc_points, round_rect_points, flatten_bezier, WINDING};
+use super::geometry::{atan2_approx, ceil_f64, floor_f64, point_from_norm};
 use crate::win32_gdi::{DcAttr, LAYOUT_RTL, GM_ADVANCED};
 
 /// Draw the arc alone.
@@ -193,7 +194,9 @@ impl GdiManager {
             } else {
                 ceil_f64(angle / (core::f64::consts::PI / 2.0)) - 1.0
             };
-            let boundary = boundary_quadrant * (core::f64::consts::PI / 2.0);
+            let quarter = core::f64::consts::PI / 2.0;
+            let mut boundary = boundary_quadrant * quarter;
+            if (boundary - angle).abs() < 0.05 { boundary += if clockwise { quarter } else { -quarter }; }
             let next = if clockwise { boundary.min(angle_end) } else { boundary.max(angle_end) };
             let half = (next - angle) / 2.0;
             let a = if half.abs() < 1.0e-8 { 0.0 }
@@ -350,6 +353,9 @@ impl GdiManager {
                     }
                     self.draw_run_with_pen(dc, &device, polygon, polygon, pen)?;
                 }
+                if function == POLY_POLYGON || shared.is_none() {
+                    if let Some(last) = points.last() { self.set_text_position_without_path(dc, (last.x, last.y))?; }
+                }
                 Ok(())
             }
             POLY_BEZIER | POLY_BEZIER_TO | POLYLINE_TO => {
@@ -366,6 +372,34 @@ impl GdiManager {
                 device.try_reserve(count + 1).map_err(|_| GdiError::HandleLimit)?;
                 if function != POLY_BEZIER { device.push(attr.lp_to_dp(Point { x: position.0, y: position.1 })); }
                 for point in points { device.push(attr.lp_to_dp(*point)); }
+                if self.path_recording(dc)? {
+                    match function {
+                        POLYLINE_TO => {
+                            self.path_move_to(dc, device[0].x, device[0].y)?;
+                            for point in &device[1..] { self.path_line_to(dc, point.x, point.y)?; }
+                        }
+                        POLY_BEZIER => {
+                            let controls: Vec<crate::win32_gdi::region::scan::Point> = device[1..].iter()
+                                .map(|point| crate::win32_gdi::region::scan::Point { x: point.x, y: point.y }).collect();
+                            let start = device[0];
+                            self.path_move_to(dc, start.x, start.y)?;
+                            self.path_curve_run(dc, crate::win32_gdi::region::scan::Point { x: start.x, y: start.y },
+                                &controls, false, false)?;
+                        }
+                        POLY_BEZIER_TO => {
+                            let controls: Vec<crate::win32_gdi::region::scan::Point> = device[1..].iter()
+                                .map(|point| crate::win32_gdi::region::scan::Point { x: point.x, y: point.y }).collect();
+                            let start = self.path_position(dc)?;
+                            self.path_curve_new_stroke(dc,
+                                crate::win32_gdi::region::scan::Point { x: start.x, y: start.y }, &controls, false)?;
+                        }
+                        _ => return Err(GdiError::InvalidDimensions),
+                    }
+                    if shared.is_none() {
+                        if let Some(last) = points.last() { self.set_text_position_without_path(dc, (last.x, last.y))?; }
+                    }
+                    return Ok(());
+                }
                 let run = if function == POLYLINE_TO { device } else { flatten_bezier(&device)? };
                 self.draw_run_with_pen(dc, &run, false, false, pen)?;
                 if shared.is_none() {
@@ -376,30 +410,6 @@ impl GdiManager {
             _ => Err(GdiError::InvalidDimensions),
         }
     }
-}
-
-fn point_from_norm(left: f64, top: f64, right: f64, bottom: f64, x: f64, y: f64) -> Point {
-    Point { x: crate::win32_gdi::gdi_round(left + (right - left) * 0.5 * (x + 1.0)),
-        y: crate::win32_gdi::gdi_round(top + (bottom - top) * 0.5 * (y + 1.0)) }
-}
-
-fn atan2_approx(y: f64, x: f64) -> f64 {
-    let pi = core::f64::consts::PI;
-    let half_pi = pi / 2.0;
-    if x == 0.0 { return if y >= 0.0 { half_pi } else { -half_pi }; }
-    let z = y / x;
-    let atan = z / (1.0 + 0.28 * z * z);
-    if x > 0.0 { atan } else if y >= 0.0 { atan + pi } else { atan - pi }
-}
-
-fn floor_f64(value: f64) -> f64 {
-    let integer = trunc(value);
-    if value < integer { integer - 1.0 } else { integer }
-}
-
-fn ceil_f64(value: f64) -> f64 {
-    let integer = trunc(value);
-    if value > integer { integer + 1.0 } else { integer }
 }
 
 /// A type array admits a move, a line with or without a close, or exactly

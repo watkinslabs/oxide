@@ -133,6 +133,20 @@ impl GdiManager {
         Ok(true)
     }
 
+    /// Record cubic controls as a fresh stroke beginning with an explicit move. # C: O(segments)
+    pub fn path_curve_new_stroke(&mut self, dc: u32, start: Point, controls: &[Point],
+        close: bool) -> Result<bool, GdiError> {
+        if controls.is_empty() || controls.len() % 3 != 0 { return Err(GdiError::InvalidDimensions); }
+        let state = self.path_dc_mut(dc)?;
+        let Some(path) = state.paths.open.as_mut() else { return Ok(false); };
+        path.record_move_to(start)?;
+        let segments = controls.len() / 3;
+        for (index, points) in controls.chunks_exact(3).enumerate() {
+            path.bezier_to(points, close && index + 1 == segments)?;
+        }
+        Ok(true)
+    }
+
     /// Record a closed rectangle figure while a path is open. # C: O(DCs)
     pub fn path_rectangle(&mut self, dc: u32, left: i32, top: i32, right: i32, bottom: i32) -> Result<bool, GdiError> {
         let attr = self.dc_attr(dc)?;
