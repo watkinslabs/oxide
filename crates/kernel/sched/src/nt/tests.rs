@@ -201,6 +201,16 @@ fn direct_priority_keeps_relative_and_new_thread_uses_process_base() {
 }
 
 #[test]
+fn nt_process_affinity_has_one_group_owner() {
+    let (group, threads) = process(33_072, 2);
+    let requested = cpu::CpuMask::from_words(&[0b1010]);
+    group.set_nt_process_affinity(requested);
+    assert_eq!(group.nt_process_affinity(), requested);
+    assert!(threads.iter().all(|task| task.cpus_allowed.load(Ordering::Acquire) == cpu::CpuMask::all()),
+        "publishing the process mask rewrote a thread mask");
+}
+
+#[test]
 fn queued_member_is_rekeyed_by_process_priority_change() {
     let _serial = crate::tests::common::hosted_global_test_lock();
     let idle = Arc::new(Task::new(33_098, "idle", SchedClass::Idle));

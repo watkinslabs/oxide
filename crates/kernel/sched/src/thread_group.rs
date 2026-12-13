@@ -80,6 +80,9 @@ pub struct ThreadGroup {
     pub(crate) nt_token: Spinlock<Option<Arc<crate::nt_object::NtToken>>, TaskListClass>,
     /// Stored security descriptor of this process's object.
     pub nt_security: crate::nt_object::SecurityCell,
+    /// NT process affinity requested by `ProcessAffinityMask`; thread masks
+    /// remain per-task scheduler state and are constrained by this owner.
+    nt_process_affinity: cpu::AtomicCpuMask,
     /// The last thread retired: a job termination no longer kills it.
     pub(crate) nt_ended: AtomicBool,
     /// Process-wide NT suspend depth (`NtSuspendProcess`, a queued debug
@@ -319,6 +322,7 @@ impl ThreadGroup {
             nt_job: Spinlock::new(None),
             nt_token: Spinlock::new(None),
             nt_security: crate::nt_object::SecurityCell::new(),
+            nt_process_affinity: cpu::AtomicCpuMask::all(),
             nt_ended: AtomicBool::new(false),
             nt_process_suspend: AtomicU32::new(0),
             nt_debug: Spinlock::new(crate::nt_object::DebugLink::default()),

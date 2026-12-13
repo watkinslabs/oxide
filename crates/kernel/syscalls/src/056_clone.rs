@@ -220,6 +220,7 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
         // it takes this path only when a real process was created. Auditing a
         // login shell without this would record nothing the shell ran.
         fs::tty_audit::on_fork(cur, child.visible_pid());
+        child.thread_group.set_nt_process_affinity(cur.thread_group.nt_process_affinity());
     }
     let prepared_pidfd = match publication::prepare_pidfd(cur, &child, flags, pidfd_ptr) {
         Ok(prepared) => prepared,
