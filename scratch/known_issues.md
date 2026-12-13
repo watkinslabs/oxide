@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1090** — 1071 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 1091** — 1071 `OPEN`, 20 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1534,3 +1534,4 @@ representation, including every subauthority.
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |
 | KI-2395 | IN-PROGRESS B4154-gdi-dc-state | DEFECT | med | [CLAIMED B4154-gdi-dc-state 2026-12-12] Device context bounds and capability queries differ from Windows | B4151 vm3 gdi32:dc 14 failures in 1652 checks. See dc.c 1131-1180 and 1687 for bounds, 729,744,913,915 and 1293 for format and device capabilities. | win32u |
 | KI-2396 | OPEN | DEFECT | med | GDI object records and UnrealizeObject return values diverge from Windows | B4151 vm3 gdi32:gdiobj 18 failures in 170 checks. See gdiobj.c 105 for NULL, 404 and 444 for missing object and 440 for uniqueness. | win32u |
+| KI-2398 | IN-PROGRESS B4154-gdi-dc-state | DEFECT | med | [CLAIMED B4154-gdi-dc-state 2026-12-12] USER32 DCE clip ownership, layout and disabled DC state diverge from Windows | B4154 vm2 user32:dce 23 failed out of 212. dce.c 118-120 cached ROP2, 289-364 transferred regions, 482-603 paint and clipping, 671-705 RTL, 751 and 765 detached class release. | win32u |
