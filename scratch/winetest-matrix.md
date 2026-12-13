@@ -2558,3 +2558,17 @@ reduces measured excess from 137 to 136.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4220-nt-fscontrol-event/report.md`.
 
+## B4223 NT late-bound completion ports — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 188/2 | 54/2 | 2,942 / 2,940 |
+
+Pending file I/O now retains a weak reference to its file object and resolves
+completion-port binding when the operation retires. This covers the NT case
+that queues an overlapped read before `FileCompletionInformation` is attached,
+removing the completion failures at `file.c:1255–1257` and reducing measured
+excess from 136 to 134.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4223-nt-late-completion-bind/report.md`.
+
