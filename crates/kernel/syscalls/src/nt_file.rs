@@ -21,11 +21,15 @@ const STATUS_CANNOT_DELETE: u64 = 0xc000_0121;
 const STATUS_SHARING_VIOLATION: u64 = 0xc000_0043;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
+const STATUS_EAS_NOT_SUPPORTED: u64 = 0xc000_004f;
+const STATUS_NO_EAS_ON_FILE: u64 = 0xc000_0052;
 const STATUS_NOT_FOUND: u64 = 0xc000_0225;
 const STATUS_END_OF_FILE: u64 = 0xc000_0011;
 const FILE_READ_DATA: u32 = 0x0001;
 const FILE_WRITE_DATA: u32 = 0x0002;
 const FILE_APPEND_DATA: u32 = 0x0004;
+const FILE_READ_EA: u32 = 0x0008;
+const FILE_WRITE_EA: u32 = 0x0010;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 /// The reserved byte offset that asks a read or write to use the file's own
@@ -118,8 +122,57 @@ pub fn dispatch_native(call: NtCall) -> Option<u64> {
         NtService::NtQueryVolumeInformationFile => Some(native_query_volume_information(call)),
         NtService::SetInformationFile => Some(native_set_information(call)),
         NtService::QueryDirectoryFile => Some(native_query_directory(call)),
+        NtService::NtQueryEaFile => Some(native_query_ea(call)),
+        NtService::NtSetEaFile => Some(native_set_ea(call)),
         _ => None,
     }
+}
+
+/// `NtQueryEaFile` for files without an EA stream. Empty EA queries still
+/// clear the supplied output buffer, while invalid handles leave every caller
+/// buffer untouched. # C: O(bytes)
+fn native_query_ea(call: NtCall) -> u64 {
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    let Some(ea_list_length) = crate::nt_dispatch::stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
+    let Some(ea_index) = crate::nt_dispatch::stack_argument(7) else { return STATUS_INVALID_PARAMETER; };
+    let Some(restart_scan) = crate::nt_dispatch::stack_argument(8) else { return STATUS_INVALID_PARAMETER; };
+    let _ = (call.args.a4, call.args.a5, ea_list_length, ea_index, restart_scan);
+    let table = cur.thread_group.nt_handles();
+    let native = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
+    if native == sched::nt_object::NtHandle::invalid() {
+        return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH;
+    }
+    let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::File), FILE_READ_EA) {
+        Ok(object) => object,
+        Err(error) => return u64::from(error.status()),
+    };
+    if object.file().is_none() { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; }
+    let length = call.args.a3 as usize;
+    if length > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
+    if length != 0 {
+        let zeros = vec![0u8; length];
+        if call.args.a2 == 0 || uaccess::copy_to_user(call.args.a2, &zeros).is_err() {
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+    STATUS_NO_EAS_ON_FILE
+}
+
+/// EA writes are not backed by the current VFS contract yet, but they now
+/// reach the file-object admission path and report the native refusal instead
+/// of being mistaken for an unknown NT service. # C: O(1)
+fn native_set_ea(call: NtCall) -> u64 {
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    let table = cur.thread_group.nt_handles();
+    let native = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
+    let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::File), FILE_WRITE_EA) {
+        Ok(object) => object,
+        Err(error) => return u64::from(error.status()),
+    };
+    if object.file().is_none() { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; }
+    STATUS_EAS_NOT_SUPPORTED
 }
 
 /// Read one registry hive through the canonical VFS file owner. The registry
