@@ -1,3 +1,17 @@
+## B4229 NT EA query sentinel admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 180/2 | 54/2 | 2,942 / 2,940 |
+
+`NtQueryEaFile` and `NtSetEaFile` are now published through the NT service
+catalog. Empty-EA queries validate the file handle, preserve the I/O status
+block, return `STATUS_NO_EAS_ON_FILE`, and zero the requested output buffer;
+the `INVALID_HANDLE_VALUE` sentinel now reports the native object-type
+mismatch. The focused lane reduced failures 188→180. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4229-nt-ea-sentinel` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4207 NT delete-file service admission — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

@@ -9,7 +9,7 @@
 use syscall::nt::NtService as S;
 
 /// `(export name, service)` for every system service the kernel serves.
-pub const SERVICES: [(&[u8], S); 209] = [
+pub const SERVICES: [(&[u8], S); 211] = [
     (b"NtAccessCheck", S::NtAccessCheck),
     (b"NtAddAtom", S::AddAtom),
     (b"NtAdjustGroupsToken", S::NtAdjustGroupsToken),
@@ -126,6 +126,7 @@ pub const SERVICES: [(&[u8], S); 209] = [
     (b"NtQueryDefaultUILanguage", S::NtQueryDefaultUILanguage),
     (b"NtQueryDirectoryFile", S::QueryDirectoryFile),
     (b"NtQueryDirectoryObject", S::NtQueryDirectoryObject),
+    (b"NtQueryEaFile", S::NtQueryEaFile),
     (b"NtQueryEvent", S::NtQueryEvent),
     (b"NtQueryFullAttributesFile", S::NtQueryFullAttributesFile),
     (b"NtQueryInformationAtom", S::QueryInformationAtom),
@@ -177,6 +178,7 @@ pub const SERVICES: [(&[u8], S); 209] = [
     (b"NtSetContextThread", S::NtSetContextThread),
     (b"NtSetDefaultLocale", S::NtSetDefaultLocale),
     (b"NtSetDefaultUILanguage", S::NtSetDefaultUILanguage),
+    (b"NtSetEaFile", S::NtSetEaFile),
     (b"NtSetEvent", S::SetEvent),
     (b"NtSetEventBoostPriority", S::NtSetEventBoostPriority),
     (b"NtSetInformationDebugObject", S::SetInformationDebugObject),
