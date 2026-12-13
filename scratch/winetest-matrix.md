@@ -2517,3 +2517,17 @@ modes. This removes the repeated completion-notification failures at
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4215-nt-file-default-info/report.md`.
 
+## B4216 NT file metadata information — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 197/2 | 54/2 | 2,942 / 2,940 |
+
+`FileStatInformation` now reports the existing stat-derived timestamps, sizes,
+attributes, link count, file ID, and effective access. `FileIdInformation`
+also receives the drive volume serial from the mount-manager path instead of
+returning a zero serial. The focused lane removes the corresponding metadata
+failures, reducing measured excess from 145 to 143.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4216-nt-file-metadata/report.md`.
+
