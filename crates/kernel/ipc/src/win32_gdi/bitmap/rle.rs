@@ -25,6 +25,8 @@ const DELTA: u8 = 2;
 pub fn expand_rle(header: &DibHeader, input: &[u8]) -> Option<RleImage> {
     let bpp = match (header.compression, header.bit_count) { (BI_RLE8, RLE8_BITS) => 8u32, (BI_RLE4, RLE4_BITS) => 4, _ => return None };
     if header.width <= 0 || header.height <= 0 { return None; }
+    let count = (header.width as usize).checked_mul(header.height as usize)?;
+    if count > super::MAX_SURFACE_PIXELS { return None; }
     let mut out = DibHeader { compression: BI_RGB, ..*header };
     out.size_image = out.image_size()?;
     let rows = out.rows()?;
@@ -32,7 +34,6 @@ pub fn expand_rle(header: &DibHeader, input: &[u8]) -> Option<RleImage> {
     let mut bits = Vec::new();
     bits.try_reserve_exact(out.size_image as usize).ok()?;
     bits.resize(out.size_image as usize, 0);
-    let count = (width as usize).checked_mul(height as usize)?;
     let mut written = Vec::new();
     written.try_reserve_exact(count).ok()?;
     written.resize(count, false);

@@ -13,6 +13,7 @@
 //! `pal_pattern.rs` owns pattern brushes whose colours are palette indices;
 //! `dib_pattern.rs` owns pattern brushes copied from a caller's packed DIB;
 //! `pixel_color.rs` owns colour to destination pixel and the monochrome rules;
+//! `scanlines.rs` maps partial device transfers and readback bands;
 //! `stretch_dib.rs` owns the extents of a device-independent stretch;
 //! `rle.rs` owns expanding a run-length-compressed image.
 use alloc::vec::Vec;
@@ -45,6 +46,9 @@ mod pal_pattern;
 mod dib_pattern;
 #[path = "bitmap/pixel_color.rs"]
 mod pixel_color;
+#[path = "bitmap/scanlines.rs"]
+mod scanlines;
+pub use scanlines::DeviceBand;
 #[path = "bitmap/stretch_dib.rs"]
 mod stretch_dib;
 pub use stretch_dib::stretch_dib_geometry;

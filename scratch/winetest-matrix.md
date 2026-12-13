@@ -1,5 +1,45 @@
 # Wine conformance matrix
 
+## B4152 Bitmap headers, compressed writes and partial rows, 2026-12-12
+
+Combined both B4151 runs with the new 37-check `dib_transfer` probe.
+Oxide x64 GNOME passed 19 of 23 units across 3,933,006 parent checks.
+Stock Wine 11.16 passed 23 of 23 across 3,935,655. Both completed.
+See `../lane-scratch/B4152/{vm2,result2.md,verify.py,groups.py}`.
+Both runs used the same stock baseline and probes. During the final run
+the host runner exited. The same guest finished all 23 units, wrote DONE
+and powered off after reconnect. Serial capture has a gap. The per-unit
+logs and results were complete.
+
+| gdi32:bitmap failures | B4151 | B4152 first boot | B4152 final |
+|---|---:|---:|---:|
+| Core header and format checks | 787 | 3 | 0 |
+| GetDIBits scan lines | 323 | 0 | 0 |
+| SetDIBitsToDevice partial rows | 1,540 | 0 | 0 |
+| RLE4 and RLE8 transfer cases | 74 | 2 | 0 |
+| D3DKMTCreateDCFromMemory | 108 | 108 | 108 |
+| Other bitmap operations | 78 | 78 | 78 |
+| Total | 2,910 | 191 | 186 |
+
+The first boot exposed a new failure at bitmap.c:5730. The final build
+reports ERROR_INVALID_PARAMETER on invalid compressed writes at both
+5105 and 5730. No new failure locations or increases by line remained.
+Oxide ran 1,546,390 bitmap checks versus 1,549,034 on stock. Differences in
+branch coverage remain. The other 21 prior units kept their exact counts,
+including clipping (2 unexpected successes), dc (14 failures) and gdiobj
+(18 failures). All ten probes passed.
+
+KI-2394 still covers GetDIBits and selected DDBs (37), alpha blend (21),
+stretch (9), gradient (8) and bitmap creation or metadata (3). KI-2397
+tracks the 108 memory DC failures separately. Check storage ownership
+and destruction before adding D3DKMT entry points.
+
+Hosted checks passed 2,012 IPC, 1,879 NT, 102 pen and call surface, and
+27 editor paint and GDI output tests. The hosted `band_cost.rs` checked
+matching bytes with full and band-sized buffers for 1, 8, 64 and 1,080
+rows of a 1920 by 1080 32-bit image. One row requires 7,680 bytes of
+output storage versus 8,294,400 for the full image.
+
 ## B4151 Monochrome transfers and brush conversion, 2026-12-12
 
 Repeat B4150 with `gdi32:brush` and probes `mono_copy,brush_convert`.

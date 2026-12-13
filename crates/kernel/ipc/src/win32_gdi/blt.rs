@@ -82,6 +82,14 @@ impl RasterMap {
         }
         Some(BltCoords { x, y, width: right.checked_sub(x)?, height: bottom.checked_sub(y)? })
     }
+
+    /// Device transfers map only the destination point. In RTL layout
+    /// the mapped x names the last pixel of the unscaled row. # C: O(1)
+    pub fn device_origin(self, x: i32, y: i32, width: i32) -> Option<(i32, i32)> {
+        let (x, y) = self.point(x, y)?;
+        let x = if self.layout & super::LAYOUT_RTL != 0 { x.checked_sub(width.checked_sub(1)?)? } else { x };
+        Some((x, y))
+    }
 }
 
 impl BltCoords {

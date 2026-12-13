@@ -62,3 +62,27 @@ fn an_unstretched_copy_leaves_the_pixels_the_stream_never_wrote() {
         assert_eq!((pixels[7 * 8], pixels[7 * 8 + 7], pixels[0]), (0x0002_0202, untouched, untouched), "clip {clip}");
     }
 }
+
+#[test]
+fn sparse_rle_writes_keep_uncovered_bitmap_pixels_and_read_bottom_first() {
+    use crate::win32_gdi::{GdiManager, Rgb};
+    let table = [Rgb::default(), Rgb::from_xrgb(0xff0000), Rgb::from_xrgb(0xff)];
+    for (depth, compression, a, b) in [(4, BI_RLE4, 0x11, 0x22), (8, BI_RLE8, 1, 2)] {
+        let mut gdi = GdiManager::new();
+        let bitmap = gdi.create_bitmap(4, 2, 1, 32, Some(&[0x44;32])).unwrap();
+        let h = DibHeader { width: 4, height: 2, ..header(depth, compression, 12) };
+        let image = expand_rle(&h, &[2,a,0,0,0,2,1,0,2,b,0,1]).unwrap();
+        assert_eq!(gdi.put_rle_rows(bitmap, &image, &table), Ok(2));
+        let target = gdi.bitmap(bitmap).unwrap();
+        let kept = 0x44444444;
+        for (i, value) in [kept,0xff,0xff,kept,0xff0000,0xff0000,kept,kept].into_iter().enumerate() {
+            assert_eq!(target.pixel(i as i32 % 4, i as i32 / 4), Some(value));
+        }
+    }
+}
+
+#[test]
+fn reject_oversized_expanded_coverage_before_allocating_rows() {
+    let h = DibHeader { width: 8192, height: 8192, ..header(4, BI_RLE4, 2) };
+    assert!(expand_rle(&h, &[0,1]).is_none());
+}
