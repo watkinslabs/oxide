@@ -166,7 +166,14 @@ fn read_transfer(header: &DibHeader, bits: u64) -> Option<Transfer> {
 fn set_di_bits(dc: u64, bitmap: u32, start: u32, lines: u32, bits: u64, info: u64, usage: u32) -> u64 {
     if lines == 0 { return 0; }
     let Some(info) = read_source_info(info, dc, usage) else { return 0; };
-    let Some(source) = read_transfer(&info.header, bits) else { return 0; };
+    let source = if compressed(&info.header) { read_transfer(&info.header, bits) } else {
+        if !info.header.is_valid(false) { return 0; }
+        let rows = if info.header.top_down() { lines } else { info.header.readback_lines(start, lines) };
+        let Some(len) = ipc::win32_gdi::dib_band_bytes(&info.header, rows) else { return 0; };
+        if len > ipc::win32_gdi::MAX_BITMAP_BYTES as usize { return 0; }
+        read_bits(bits, len).map(Transfer::Rows)
+    };
+    let Some(source) = source else { return 0; };
     let result = crate::nt_gdi::with_gdi(|state| match &source {
         Transfer::Rows(rows) => state.put_dib_rows(bitmap, &info.header, &info.table, info.masks, rows, start, lines),
         Transfer::Runs(image) => state.put_rle_rows(bitmap, image, &info.table),
@@ -234,16 +241,16 @@ fn get_dibits(dc: u64, bitmap: u64, start: u32, lines: u32, bits: u64, info: u64
     };
     let table = colors.table.as_deref().unwrap_or(&request.table);
     let masks = colors.masks.unwrap_or(request.masks);
-    let Some(len) = image_bytes(&request.header) else { return 0; };
+    let requested = request.header.readback_lines(start, lines);
+    let Some(len) = ipc::win32_gdi::dib_band_bytes(&request.header, requested) else { return 0; };
+    if len > ipc::win32_gdi::MAX_BITMAP_BYTES as usize { return 0; }
     let mut out = Vec::new();
     if out.try_reserve(len).is_err() { return 0; }
     out.resize(len, 0);
     let Ok(rows) = crate::nt_gdi::with_gdi(|state| state.take_dib_rows(bitmap, &request.header, table,
         masks, &mut out, start, lines)) else { return 0; };
-    if rows == 0 { return 0; }
-    // The destination holds the band the request named, not the whole image.
-    let Some(band) = ipc::win32_gdi::dib_band_bytes(&request.header, rows) else { return 0; };
-    if uaccess::copy_to_user(bits, &out[..band.min(out.len())]).is_err() { return 0; }
+    // The band includes padding even when no source rows intersect it.
+    if uaccess::copy_to_user(bits, &out).is_err() { return 0; }
     if !write_colors(info, &request, &colors) || !write_size(info, request.size, size_image) { return 0; }
     u64::from(rows)
 }
@@ -289,34 +296,22 @@ fn set_dibits_to_device(dc: u64, dst: Rect, src_x: i32, src_y: i32, start: u32, 
     if usage > ipc::win32_gdi::DIB_PAL_INDICES { return 0; }
     if lines == 0 { return 0; }
     let Some(request) = read_source_info(info, dc, usage) else { return 0; };
-    let mut header = request.header;
-    let runs = compressed(&header);
-    if runs {
-        // Device writes decode a bottom-up stream bounded by the requested
-        // source extent. Their return count still names the original image.
-        if !header.is_valid(true) { return 0; }
-        let (Some(w), Some(h)) = (src_x.checked_add(dst.width), src_y.checked_add(dst.height)) else { return 0; };
-        header.width = w;
-        header.height = h;
-    }
-    let Some(source) = read_transfer(&header, bits) else { return 0; };
+    let rect = ipc::win32_gdi::BltCoords { x: src_x, y: src_y, width: dst.width, height: dst.height };
     let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
-    let source_rect = ipc::win32_gdi::BltCoords { x: src_x, y: if runs { 0 } else { src_y },
-        width: dst.width, height: dst.height };
-    // SetDIBitsToDevice maps the position only. Image dimensions are in pixels.
-    let Some((x, y)) = raster.map.point(dst.x, dst.y) else { return 0; };
+    let (header, source_rect, reported) = match request.header.device_band(rect, start, lines) {
+        ipc::win32_gdi::DeviceBand::Empty(answer) => return u64::from(answer),
+        ipc::win32_gdi::DeviceBand::Copy { header, source, reported } => (header, source, reported),
+    };
+    let Some((x, y)) = raster.map.device_origin(dst.x, dst.y, dst.width) else { return 0; };
     let target = ipc::win32_gdi::BltCoords { x, y, width: dst.width, height: dst.height };
-    let (rows, header, start, lines, written) = match &source {
-        Transfer::Rows(rows) => (&rows[..], &request.header, start, lines, None),
-        Transfer::Runs(image) => (&image.bits[..], &image.header, 0, image.header.height as u32, Some(&image.written[..])),
+    let Some(transfer) = read_transfer(&header, bits) else { return 0; };
+    let (rows, header, written) = match &transfer {
+        Transfer::Rows(rows) => (&rows[..], &header, None),
+        Transfer::Runs(image) => (&image.bits[..], &image.header, Some(&image.written[..])),
     };
     let result = crate::nt_gdi::with_gdi(|state| state.draw_dib(handle, target, source_rect, header, &request.table,
-        request.masks, rows, start, lines, SRCCOPY, raster.colors, ipc::win32_gdi::COLORONCOLOR, written));
-    match result {
-        Ok(_) if runs => request.header.height as u64,
-        Ok(count) => u64::from(count),
-        Err(_) => 0,
-    }
+        request.masks, rows, 0, header.height.unsigned_abs(), SRCCOPY, raster.colors, ipc::win32_gdi::COLORONCOLOR, written));
+    if result.is_ok() { u64::from(reported) } else { 0 }
 }
 
 fn stretch_dibits(dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u32, code: u32) -> u64 {

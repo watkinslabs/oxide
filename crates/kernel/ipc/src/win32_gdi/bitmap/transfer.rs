@@ -172,19 +172,24 @@ impl GdiManager {
         Ok(result)
     }
 
-    /// Read bitmap rows into a caller image, answering the row count the
-    /// request named. # C: O(rows*width)
+    /// Read into the caller's band. Zero-pad rows outside the bitmap but
+    /// report only rows supplied by it. # C: O(rows*width)
     pub fn take_dib_rows(&self, handle: u32, header: &DibHeader, table: &[Rgb], masks: [u32; 3],
         out: &mut [u8], start: u32, lines: u32) -> Result<u32, GdiError> {
         let image = DibImage::new(header, table, masks, &[]);
         let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
-        let (offset, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
+        let lines = header.readback_lines(start, lines);
+        let (offset, top, bottom, _) = transfer_band(header.top_down(), height, start, lines);
         let bitmap = self.bitmap(handle)?;
         let width = bitmap.width.min(header.width);
+        let mut result = 0;
+        let len = dib_band_bytes(header, lines).ok_or(GdiError::InvalidDimensions)?;
+        out.get_mut(..len).ok_or(GdiError::InvalidDimensions)?.fill(0);
         let index_rows = if image.shares_indices(bitmap) { header.rows() } else { None };
         for row in top..bottom {
             let Some(source) = row.checked_add(offset) else { continue; };
             if source < 0 || source >= bitmap.height { continue; }
+            result += 1;
             for column in 0..width {
                 if let Some(rows) = index_rows {
                     if let Some(index) = pixels::raw_pixel(bitmap.bits(), bitmap.rows, bitmap.bpp, column, source) {
