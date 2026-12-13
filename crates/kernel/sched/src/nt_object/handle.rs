@@ -141,8 +141,8 @@ impl NtHandleTable {
     }
 
     /// A file object opening a file-system device itself. # C: O(1)
-    pub fn new_fs_device_file(&self, device: super::NtFsDevice) -> Arc<NtObject> {
-        NtObject::new_fs_device_file(self.next_object_id.fetch_add(1, Ordering::Relaxed), device)
+    pub fn new_fs_device_file(&self, device: super::NtFsDevice, options: u32) -> Arc<NtObject> {
+        NtObject::new_fs_device_file(self.next_object_id.fetch_add(1, Ordering::Relaxed), device, options)
     }
 
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)

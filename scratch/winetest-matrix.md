@@ -2531,3 +2531,17 @@ failures, reducing measured excess from 145 to 143.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4216-nt-file-metadata/report.md`.
 
+## B4218 NT file mode options on device handles — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 191/2 | 54/2 | 2,942 / 2,940 |
+
+Filesystem-device objects now retain the open's synchronous/alertable options
+per handle, and mount-manager opens use the same option-bearing wrapper.
+`FileModeInformation` therefore reports the alertable mode for pipe,
+mailslot, and mount-manager opens. The focused lane removes the remaining
+four mode failures, reducing measured excess from 141 to 137.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4218-nt-file-mode-final/report.md`.
+
