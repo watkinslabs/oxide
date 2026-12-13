@@ -294,6 +294,8 @@ pub enum NtService {
     NtAlertThread = 638,
     /// Alert and resume one suspension level, returning the previous depth.
     NtAlertResumeThread = 639,
+    /// Probe the kernel-debugger control channel.
+    NtSystemDebugControl = 640,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -727,6 +729,7 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 638 { return Some(NtCall { service: NtService::NtAlertThread, args }); }
     if service == 639 { return Some(NtCall { service: NtService::NtAlertResumeThread, args }); }
     if service == 637 { return Some(NtCall { service: NtService::NtQueueApcThreadEx, args }); }
+    if service == 640 { return Some(NtCall { service: NtService::NtSystemDebugControl, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -885,6 +888,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         | NtService::SignalAndWait | NtService::OpenProcessToken | NtService::OpenThreadToken | NtService::QueryToken | NtService::QueryObject | NtService::QuerySecurityObject | NtService::NtQueryPerformanceCounter | NtService::NtQuerySystemInformationEx | NtService::RenameKey | NtService::SetSecurityObject => Err(Errno::Enosys),
         NtService::NtMakePermanentObject => Err(Errno::Enosys),
         NtService::NtQueryValueKey | NtService::NtQueryVolumeInformationFile | NtService::NtQueueApcThread | NtService::NtQueueApcThreadEx2 | NtService::NtRaiseException | NtService::NtReadFileScatter | NtService::NtReadVirtualMemory | NtService::NtRemoveIoCompletionEx | NtService::NtResetWriteWatch | NtService::NtResumeThread | NtService::NtSaveKey | NtService::NtSetContextThread | NtService::NtSetInformationObject | NtService::NtSetInformationToken | NtService::NtSetInformationVirtualMemory | NtService::NtSetSystemInformation | NtService::NtSetSystemTime | NtService::NtSetValueKey | NtService::NtSuspendThread | NtService::NtTestAlert | NtService::NtContinue | NtService::NtUnloadKey | NtService::NtWriteVirtualMemory | NtService::NtYieldExecution => Err(Errno::Enosys),
+        NtService::NtSystemDebugControl => Err(Errno::Enosys),
         NtService::BitBltGdiSurface => Err(Errno::Enosys),
         NtService::NtAccessCheck => Err(Errno::Enosys),
         NtService::NtAdjustGroupsToken => Err(Errno::Enosys),

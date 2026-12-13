@@ -1,3 +1,15 @@
+## B4161 NT system-debug-control inactive contract — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| ntdll:info | 48/1 | 0/1 | 2581 |
+
+The raw ordinal route now publishes `NtSystemDebugControl` end-to-end and
+returns `STATUS_DEBUGGER_INACTIVE` when no debugger endpoint exists. This
+removes the 39 debugger-control status failures from the prior 87-failure
+run; the remaining failures are unrelated NT information classes. Raw
+evidence: `/home/nd/oxide/lane-scratch/B4161-system-debug-control/`.
+
 ## B4160 NT mapped-filename contract — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
