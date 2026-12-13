@@ -19,6 +19,7 @@ pub(crate) struct OwnedRequest {
     pub image: String, pub image_path: String,
     pub command: String, pub environment: Vec<String>,
     pub current_directory: String, pub current_directory_handle: u64,
+    pub image_key_missing: bool,
     /// The child's starting handles and the values its parameters carry.
     pub handles: crate::nt_process_create::handles::ChildHandles,
     /// The creator's startup fields; `None` publishes the defaults.
@@ -52,12 +53,12 @@ impl OwnedStartup {
 pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     -> Result<(Arc<sched::Task>, PeLaunchContinuation), u64> {
     let OwnedRequest { parent, image, image_path, command, environment, current_directory,
-        current_directory_handle, handles, startup, token } = request;
+        current_directory_handle, image_key_missing, handles, startup, token } = request;
     let crate::nt_process_create::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
     let environment_refs: Vec<&str> = environment.iter().map(String::as_str).collect();
     let params = elf_load::process_env::NtProcessParameters {
         current_directory: current_directory.as_str(), current_directory_handle,
-        console_handle, standard_handles, startup: startup.as_ref().map(OwnedStartup::view),
+        console_handle, standard_handles, startup: startup.as_ref().map(OwnedStartup::view), image_key_missing,
     };
     let (blob, vp) = crate::nt_process_image::open_for_read(cur, &image)?;
     // The main image is an image section like any other: a placeholder or

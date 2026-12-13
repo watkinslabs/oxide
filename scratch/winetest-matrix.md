@@ -1,3 +1,18 @@
+## B4179 NT process-parameter image-key flag — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 8/5 | 0/1 | 2592 / 3701 |
+
+The process-parameter `PROCESS_PARAMS_IMAGE_KEY_MISSING` bit now comes from
+the canonical parameter owner. Normal launches set it, explicit debug-object
+launches clear it, and the creation path checks the creator's registry for the
+Image File Execution Options key. The six process-parameter failures at
+`info.c:4588`, `4591`, `4613`, `4628`, `4636`, and `4641` are gone. Remaining
+failures are the known TEB lookup and instrumentation-callback cases at
+`info.c:686`, `4191`, and `4195`. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4179-nt-process-parameter-image-flag/run2`.
+
 ## B4178 NT idle-cycle null-output contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

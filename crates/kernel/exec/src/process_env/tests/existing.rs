@@ -52,7 +52,7 @@ fn supplied_windows_process_parameters_are_encoded() {
     }, &[NtModuleInput { base: 0x1400_0000, entry: 0x1400_1000, size: 0x5000,
         full_name: "C:\\notepad.exe", base_name: "notepad.exe" }], &NtProcessParameters {
         current_directory: "C:\\Users\\oxide", current_directory_handle: 0x21, console_handle: 0x31,
-        standard_handles: [0x41, 0x42, 0x43], startup: None,
+        standard_handles: [0x41, 0x42, 0x43], startup: None, image_key_missing: true,
     }, &as_).unwrap();
     let vma = as_.find_vma(e.base).unwrap();
     let (bytes, off) = match vma.backing { VmaBacking::KernelBytes { data, off } => (data, off), _ => panic!("environment must be kernel bytes") };
@@ -73,7 +73,7 @@ fn a_partial_standard_handle_triplet_is_published_verbatim() {
     }, &[NtModuleInput { base: 0x1400_0000, entry: 0x1400_1000, size: 0x5000,
         full_name: "C:\\hello.exe", base_name: "hello.exe" }], &NtProcessParameters {
         current_directory: "C:\\", current_directory_handle: 0, console_handle: 0,
-        standard_handles: [0, 0x42, 0x43], startup: None,
+        standard_handles: [0, 0x42, 0x43], startup: None, image_key_missing: true,
     }, &as_).unwrap();
     assert_eq!(process_console_handles(&as_, &e), Some((0, [0, 0x42, 0x43])));
 }
@@ -153,7 +153,7 @@ fn normalized_process_parameters_publish_sizes_consumed_by_environment_apis() {
     let read64 = |offset: usize| u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap());
     assert_eq!(read32(PARAM_OFF), PARAM_SIZE);
     assert_eq!(read32(PARAM_OFF + 4), PARAM_SIZE);
-    assert_eq!(read32(PARAM_OFF + 8), PARAM_FLAGS_NORMALIZED);
+    assert_eq!(read32(PARAM_OFF + 8), PARAM_FLAGS_NORMALIZED | PARAM_FLAGS_IMAGE_KEY_MISSING);
     assert_eq!(read64(PARAM_OFF + PARAM_ENVIRONMENT_SIZE_OFF), "TEMP=C:\\Temp\0PATH=C:\\Windows\0\0".encode_utf16().count() as u64 * 2);
     assert_eq!(read64(PARAM_OFF + 0x80), e.base.as_u64() + ENV_OFF as u64);
     assert_eq!(read64(PARAM_OFF + 0x80), e.environment.as_u64());
@@ -229,7 +229,7 @@ fn rejects_oversized_current_directory_before_mapping_any_bytes() {
     }, &[NtModuleInput { base: 0x1400_0000, entry: 0x1400_1000, size: 0x5000,
         full_name: "C:\\notepad.exe", base_name: "notepad.exe" }], &NtProcessParameters {
         current_directory: &current_directory, current_directory_handle: 0,
-        console_handle: 0, standard_handles: [0; 3], startup: None,
+        console_handle: 0, standard_handles: [0; 3], startup: None, image_key_missing: true,
     }, &as_);
     assert_eq!(result, Err(Error::Einval));
     assert_eq!(as_.vma_count(), 0);

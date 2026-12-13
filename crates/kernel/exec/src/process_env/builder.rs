@@ -73,7 +73,8 @@ pub fn peb_process_heap(as_: &AddressSpace, env: &NtProcessEnvironment) -> Optio
 impl NtProcessParameters<'_> {
     /// The parameters a process gets when no parent supplied any. # C: O(1)
     pub fn default_for() -> Self {
-        Self { current_directory: CURRENT_DIR, current_directory_handle: 0, console_handle: 0, standard_handles: [0; 3], startup: None }
+        Self { current_directory: CURRENT_DIR, current_directory_handle: 0, console_handle: 0, standard_handles: [0; 3], startup: None,
+            image_key_missing: true }
     }
 }
 
@@ -85,6 +86,8 @@ pub struct NtProcessParameters<'a> {
     pub console_handle: u64,
     /// Published verbatim: any slot may be zero (no handle) independently.
     pub standard_handles: [u64; 3],
+    /// Whether image-file-execution-options lookup found no entry.
+    pub image_key_missing: bool,
     /// The creator's startup fields; `None` publishes the defaults a process
     /// started without a creator gets (normal show, image path as title).
     pub startup: Option<super::startup::NtStartupInfo<'a>>,
@@ -145,7 +148,7 @@ pub fn build_with_modules(input: &EnvironmentInput<'_>, modules: &[NtModuleInput
 pub fn build_with_modules_and_stack(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], stack_base: u64, stack_top: u64, as_: &AddressSpace) -> Result<NtProcessEnvironment, Error> {
     build_with_modules_and_params_and_stack(input, modules, &NtProcessParameters {
         current_directory: CURRENT_DIR, current_directory_handle: 0,
-        console_handle: 0, standard_handles: [0; 3], startup: None,
+        console_handle: 0, standard_handles: [0; 3], startup: None, image_key_missing: true,
     }, stack_base, stack_top, as_)
 }
 
@@ -262,7 +265,8 @@ fn build_with_loader_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInpu
     // separate extents. EnvironmentSize includes its terminating WCHAR.
     put_u32(&mut block, PARAM_OFF, PARAM_SIZE);
     put_u32(&mut block, PARAM_OFF + 4, PARAM_SIZE);
-    put_u32(&mut block, PARAM_OFF + 8, PARAM_FLAGS_NORMALIZED);
+    let flags = PARAM_FLAGS_NORMALIZED | if params.image_key_missing { PARAM_FLAGS_IMAGE_KEY_MISSING } else { 0 };
+    put_u32(&mut block, PARAM_OFF + 8, flags);
     if kernel_loader {
         // PEB.TlsBitmap/TlsExpansionBitmap are RTL_BITMAP pointers at these
         // x86-64 offsets; TLS allocation needs both descriptors valid before
