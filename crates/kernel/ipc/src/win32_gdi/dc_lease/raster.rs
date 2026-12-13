@@ -115,9 +115,9 @@ impl DcRaster<'_> {
     /// # C: O(colour table)
     pub fn pixel_value(&self, color: u32) -> u32 { self.target.encode(color) }
 
-    /// Indexed destinations cannot represent arbitrary gray text levels. # C: O(1)
-    pub fn is_indexed(&self) -> bool {
-        matches!(self.target, RasterTarget::Bitmap { bpp: 1..=8, .. })
+    /// Palette index width, absent for direct color. # C: O(1)
+    pub fn index_depth(&self) -> Option<u32> {
+        match self.target { RasterTarget::Bitmap { bpp, .. } if bpp <= 8 => Some(bpp), _ => None }
     }
     /// XRGB colour one stored value of this destination names. # C: O(1)
     pub fn value_color(&self, raw: u32) -> u32 { self.target.decode(raw) }
@@ -125,8 +125,14 @@ impl DcRaster<'_> {
     /// operands are stored values (`pixel_value`); the result is stored as
     /// the depth holds it. Admission as `update`. # C: O(region rectangles)
     pub fn update_stored(&mut self, x: i32, y: i32, operation: impl FnOnce(u32)->u32) -> bool {
+        self.map_stored(x, y, |_, old| operation(old))
+    }
+
+    /// Let the operation use this target's codec during one clip admission.
+    /// # C: O(region rectangles + operation)
+    pub fn map_stored(&mut self, x: i32, y: i32, operation: impl FnOnce(&Self, u32) -> u32) -> bool {
         let Some((dx,dy))=self.admit(x,y) else{return false;};
-        let next=operation(self.target.get_raw(dx,dy));
+        let next=operation(self, self.target.get_raw(dx,dy));
         self.target.put_raw(dx,dy,next);
         super::super::output::merge(&mut self.changed,Rect{left:dx,top:dy,right:dx+1,bottom:dy+1});true
     }

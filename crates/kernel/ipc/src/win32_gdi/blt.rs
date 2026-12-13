@@ -1,7 +1,9 @@
 //! Source-dependent raster operations between device contexts; 31fk§4.
 //! Module manifest: `rop.rs` owns the ternary raster truth table and the
 //! stretch sampling; `pixel.rs` owns single-pixel read, write and flood fill;
-//! `blend.rs` owns per-pixel alpha, transparency and gradient interpolation;
+//! `blend.rs` owns per-pixel alpha, transparency and gradient inputs;
+//! `gradient.rs` owns gradient coverage, channel stepping and dithering;
+//! `indexed.rs` owns bulk palette conversion;
 //! `mask.rs` owns the masked and parallelogram copies built on them;
 //! `mono.rs` owns monochrome/colour conversion of a copied source.
 use super::{GdiError, GdiManager, Rect, SharedDcColors};
@@ -11,6 +13,12 @@ mod rop;
 mod pixel;
 #[path = "blt/blend.rs"]
 mod blend;
+#[path = "blt/gradient.rs"]
+mod gradient;
+#[path = "blt/indexed.rs"]
+mod indexed;
+pub(super) use indexed::SourcePixels;
+use indexed::PaletteLookup;
 #[path = "blt/mask.rs"]
 mod mask;
 #[path = "blt/mono.rs"]
@@ -110,11 +118,15 @@ impl GdiManager {
         }
         // A halftone stretch averages colour channels, which stored values do not carry.
         if let Some((width, height, source)) = (mode != HALFTONE).then(|| self.blt_stored_source(src, dst)).flatten() {
-            return self.blt_values(dst, dst_rect, src_rect, &source, width, height, code, colors, mode, true, None);
+            return self.blt_values(dst, dst_rect, src_rect, &source, width, height, code, colors, mode, SourcePixels::Stored, None);
         }
         let (source_width, source_height, source) = self.blt_source_raster(src, dst, colors, source_background)
             .ok_or(GdiError::NoSuchObject)?;
-        self.blt_raster(dst, dst_rect, src_rect, &source, source_width, source_height, code, colors, mode)
+        let origin = match self.dc_bitmap(src) {
+            Some(id) => SourcePixels::from_depth(self.bitmap(id)?.bpp),
+            None => SourcePixels::Direct,
+        };
+        self.blt_values(dst, dst_rect, src_rect, &source, source_width, source_height, code, colors, mode, origin, None)
     }
 
     /// Combine one immutable XRGB raster with the destination through a
@@ -124,15 +136,15 @@ impl GdiManager {
     /// # C: O(DCs + clipped pixels)
     pub fn blt_raster(&mut self, dst: u32, dst_rect: BltCoords, src_rect: BltCoords, source: &[u32],
         source_width: i32, source_height: i32, code: u32, colors: SharedDcColors, mode: StretchMode) -> Result<(), GdiError> {
-        self.blt_values(dst, dst_rect, src_rect, source, source_width, source_height, code, colors, mode, false, None)
+        self.blt_values(dst, dst_rect, src_rect, source, source_width, source_height, code, colors, mode, SourcePixels::Direct, None)
     }
 
     /// The truth-table owner: `source` holds XRGB colours, or the
     /// destination's own stored values when `stored`; `written` clips the
     /// copy to the source pixels an image supplies. Pattern and source are
     /// combined with the destination as stored values. # C: O(DCs + clipped pixels)
-    pub(crate) fn blt_values(&mut self, dst: u32, dst_rect: BltCoords, src_rect: BltCoords, source: &[u32],
-        source_width: i32, source_height: i32, code: u32, colors: SharedDcColors, mode: StretchMode, stored: bool,
+    pub(super) fn blt_values(&mut self, dst: u32, dst_rect: BltCoords, src_rect: BltCoords, source: &[u32],
+        source_width: i32, source_height: i32, code: u32, colors: SharedDcColors, mode: StretchMode, origin: SourcePixels,
         written: Option<&[bool]>) -> Result<(), GdiError> {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
@@ -145,10 +157,13 @@ impl GdiManager {
         let clip = target.bounds();
         let (left, right) = rop::signed_span(dst_rect.x, dst_rect.width, clip.left, clip.right);
         let (top, bottom) = rop::signed_span(dst_rect.y, dst_rect.height, clip.top, clip.bottom);
+        let mut lookup = PaletteLookup::new(origin == SourcePixels::Direct && target.index_depth() == Some(8),
+            left, top, right, bottom);
         for y in top..bottom { for x in left..right {
             let Some(source_pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
             let Some(pattern) = fill.pixel(&target, x, y) else { continue; };
-            let source_pixel = if stored { source_pixel } else { target.pixel_value(source_pixel) };
+            let source_pixel = if origin == SourcePixels::Stored { source_pixel }
+                else { lookup.encode(&target, source_pixel) };
             target.update_stored(x, y, |old| rop3(table, pattern, source_pixel, old));
         } }
         Ok(())
@@ -213,9 +228,13 @@ impl GdiManager {
         let clip = target.bounds();
         let (left, right) = rop::signed_span(dst_rect.x, dst_rect.width, clip.left, clip.right);
         let (top, bottom) = rop::signed_span(dst_rect.y, dst_rect.height, clip.top, clip.bottom);
+        let mut lookup = PaletteLookup::new(matches!(target.index_depth(), Some(4 | 8)), left, top, right, bottom);
         for y in top..bottom { for x in left..right {
             let Some(pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
-            target.update(x, y, |old| blend.apply(pixel, old, argb_source));
+            target.map_stored(x, y, |surface, old| {
+                let mixed = blend.apply(pixel, surface.value_color(old), argb_source);
+                lookup.encode(surface, mixed)
+            });
         } }
         Ok(())
     }
@@ -224,20 +243,18 @@ impl GdiManager {
     /// index must name a supplied vertex, and the mode must be one the
     /// reference names. # C: O(DCs + covered pixels)
     pub fn gradient_fill(&mut self, dc: u32, vertices: &[TriVertex], indexes: &[u32], mode: GradientMode) -> Result<(), GdiError> {
-        let shapes = blend::gradient_shapes(vertices, indexes, mode).ok_or(GdiError::InvalidDimensions)?;
+        let shapes = gradient::gradient_shapes(vertices, indexes, mode).ok_or(GdiError::InvalidDimensions)?;
         let mut covered = super::empty_bounds();
         for shape in &shapes { super::add_bounds_rect(&mut covered, &shape.bounds()); }
         self.add_clipped_bounds(dc, covered)?;
+        let format = gradient::Format::for_bitmap(self.dc_bitmap(dc).map(|id| self.bitmap(id)).transpose()?);
         let mut target = self.raster_dc(dc)?;
         let clip = target.bounds();
         for shape in &shapes {
-            let bounds = shape.bounds();
-            for y in bounds.top.max(clip.top)..bounds.bottom.min(clip.bottom) {
-                for x in bounds.left.max(clip.left)..bounds.right.min(clip.right) {
-                    let Some(color) = shape.color_at(x, y) else { continue; };
-                    target.update(x, y, |_| color);
-                }
-            }
+            shape.draw(clip, format, |x, y, color| {
+                let raw = target.pixel_value(color);
+                target.update_raw(x, y, raw);
+            });
         }
         Ok(())
     }
