@@ -35,6 +35,7 @@ const FILE_STANDARD_INFORMATION: u32 = 5;
 const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
 const FILE_INTERNAL_INFORMATION: u32 = 6;
+const FILE_ID_INFORMATION: u32 = 59;
 const FILE_EA_INFORMATION: u32 = 7;
 const FILE_ACCESS_INFORMATION: u32 = 8;
 const FILE_MODE_INFORMATION: u32 = 16;
@@ -54,6 +55,8 @@ const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
 const FSCTL_GET_OBJECT_ID: u32 = 0x0009_009c;
+const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
+const FSCTL_DELETE_REPARSE_POINT: u32 = 0x0009_00ac;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const REGISTRY_HIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -183,6 +186,24 @@ fn native_fs_control(call: NtCall) -> u64 {
     let output_length = u64::from(request.output_length);
     let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2,
         apc_context: request.apc_context, io_status: call.args.a4, buffer: 0 };
+    if code == FSCTL_SET_REPARSE_POINT || code == FSCTL_DELETE_REPARSE_POINT {
+        let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
+        if code == FSCTL_DELETE_REPARSE_POINT {
+            file.inode().set_reparse_tag(0);
+            return STATUS_SUCCESS;
+        }
+        let Ok(input_len) = usize::try_from(input_length) else { return STATUS_INVALID_PARAMETER; };
+        let mut data = alloc::vec::Vec::new();
+        if data.try_reserve_exact(input_len).is_err() { return STATUS_INVALID_PARAMETER; }
+        data.resize(input_len, 0);
+        if input_len != 0 && uaccess::copy_from_user(&mut data, input).is_err() { return STATUS_INVALID_PARAMETER; }
+        if data.len() < 24 { return STATUS_INVALID_PARAMETER; }
+        let tag = u32::from_le_bytes(data[0..4].try_into().unwrap_or([0; 4]));
+        let length = u16::from_le_bytes(data[4..6].try_into().unwrap_or([0; 2])) as usize;
+        if 24usize.checked_add(length) != Some(data.len()) { return STATUS_INVALID_PARAMETER; }
+        file.inode().set_reparse_tag(tag);
+        return STATUS_SUCCESS;
+    }
     // A driver-owned device answers every file-system control itself.
     if object.device_file().is_some() {
         return crate::nt_driver_io::control(cur, &object, code, input, input_length as usize, output, output_length as usize, report);
@@ -780,6 +801,11 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         FILE_BASIC_INFORMATION => { out.resize(BASIC_SIZE, 0); info.put_basic(&mut out); BASIC_SIZE }
         FILE_STANDARD_INFORMATION => { out.resize(STANDARD_SIZE, 0); info.put_standard(&mut out); STANDARD_SIZE }
         FILE_INTERNAL_INFORMATION => { out.resize(8, 0); put_i64(&mut out, 0, info.index as i64); 8 }
+        FILE_ID_INFORMATION => {
+            out.resize(24, 0);
+            out[8..16].copy_from_slice(&info.index.to_ne_bytes());
+            24
+        }
         FILE_EA_INFORMATION => { out.resize(4, 0); 4 }
         FILE_ACCESS_INFORMATION => {
             out.resize(4, 0);
@@ -946,7 +972,9 @@ fn put_i64(out: &mut [u8], offset: usize, value: i64) {
 
 /// The one stat source for every NT information record of `inode`. # C: O(1)
 pub(crate) fn nt_stat(inode: &vfs::Inode) -> crate::nt_file_info::NtFileStat {
-    crate::nt_file_info::NtFileStat::new(&vfs::generic_fillattr(inode, &vfs::IDENTITY), inode.windows_attributes().raw())
+    let mut attributes = inode.windows_attributes().raw();
+    if inode.reparse_tag() != 0 { attributes |= crate::nt_dir_enum::FILE_ATTRIBUTE_REPARSE_POINT; }
+    crate::nt_file_info::NtFileStat::new(&vfs::generic_fillattr(inode, &vfs::IDENTITY), attributes)
 }
 
 fn object_path(attrs: u64) -> Option<String> {

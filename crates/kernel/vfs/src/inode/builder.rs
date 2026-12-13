@@ -193,6 +193,7 @@ impl InodeBuilder {
                     self.mode as u16 & crate::types::S_IFMT == crate::types::S_IFDIR,
                     self.mode as u16 & 0o222 == 0,
                 ).raw()),
+            i_reparse_tag: AtomicU32::new(0),
             i_security: AtomicU32::new(super::metadata::SECURITY_SID_UNSET),
             i_security_class: core::sync::atomic::AtomicU16::new(0),
             i_security_seq: AtomicU32::new(0),

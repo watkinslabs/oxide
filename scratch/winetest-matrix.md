@@ -1,3 +1,18 @@
+## B4186 NT directory reparse-control and file-ID contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:directory | 0/3 | 0/3 | 8,177 / 7,860 |
+
+Filesystem reparse controls now accept and persist the custom reparse tag on
+the inode, expose it through directory information and NT attributes, and
+answer `FileIdInformation`. The read/write policy also uses the native
+`FILE_SYNCHRONOUS_IO_ALERT` (`0x10`) and `NONALERT` (`0x20`) bits, so
+`FILE_NON_DIRECTORY_FILE` (`0x40`) is not misclassified as synchronous I/O.
+Authoritative raw evidence:
+`/home/nd/oxide/lane-scratch/B4186-nt-directory-reparse-control/rerun3` and
+`/home/nd/oxide/lane-scratch/B4186-nt-directory-reparse-control/rerun3-report.md`.
+
 ## B4185 NT registry object-attribute length contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
