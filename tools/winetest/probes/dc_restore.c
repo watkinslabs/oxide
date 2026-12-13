@@ -46,6 +46,33 @@ static void exercise(HDC dc)
     CHECK(!RestoreDC(dc, -1));
 }
 
+static void recording_bounds(void)
+{
+    HDC dc = CreateEnhMetaFileW(NULL, NULL, NULL, NULL);
+    HENHMETAFILE file;
+    ENHMETAHEADER header = {0};
+    POINT pt;
+    CHECK(dc != NULL);
+    if (!dc) return;
+    CHECK(MoveToEx(dc, 10, 20, NULL));
+    CHECK(SaveDC(dc) == 1);
+    CHECK(LineTo(dc, 55, 25));
+    CHECK(GetCurrentPositionEx(dc, &pt) && pt.x == 55 && pt.y == 25);
+    CHECK(RestoreDC(dc, -1));
+    CHECK(GetCurrentPositionEx(dc, &pt) && pt.x == 10 && pt.y == 20);
+    CHECK(Rectangle(dc, 7, 15, 13, 41));
+    CHECK(SetPixel(dc, 3, 30, RGB(1,2,3)) == CLR_INVALID);
+    CHECK(GetPixel(dc, 3, 30) == CLR_INVALID);
+    file = CloseEnhMetaFile(dc);
+    CHECK(file != NULL);
+    CHECK(GetEnhMetaFileHeader(file, sizeof(header), &header) != 0);
+    CHECK(header.rclBounds.left == 3);
+    CHECK(header.rclBounds.top == 15);
+    CHECK(header.rclBounds.right == 55);
+    CHECK(header.rclBounds.bottom == 40);
+    CHECK(DeleteEnhMetaFile(file));
+}
+
 int main(void)
 {
     HDC dc = CreateCompatibleDC(NULL);
@@ -54,6 +81,7 @@ int main(void)
     dc = CreateEnhMetaFileW(NULL, NULL, NULL, NULL);
     exercise(dc);
     CHECK(DeleteEnhMetaFile(CloseEnhMetaFile(dc)));
+    recording_bounds();
     printf("%04lx:dc_restore: %d tests executed (0 marked as todo, 0 as flaky, %d failures), 0 skipped.\n",
            GetCurrentProcessId(), checks, failures);
     return failures;

@@ -5,7 +5,9 @@
 //! decision is taken here: the owner owns them all.
 use super::*;
 use ipc::win32_gdi::{GdiError, GdiManager, PageAttr, SavedDrawing};
-use syscall::nt_gdi_client::DC_ATTR_SIZE;
+use syscall::nt_gdi_client::{dc as field, DC_ATTR_SIZE};
+use ipc::win32_gdi::{DcKind, EmfPrimitive};
+use super::client::{ClientBinding, ClientError};
 
 /// Run one operation against the calling process's GDI object owner.
 /// # C: O(processes) plus the operation
@@ -33,7 +35,7 @@ pub(crate) fn with_dc_page<R>(dc: u32, operation: impl FnOnce(&mut GdiManager) -
 /// # C: O(processes + DCs)
 pub(super) fn with_dc_page_locked<R>(gate:&lifecycle::ClientGate, dc:u32,
     operation:impl FnOnce(&mut GdiManager)->Result<R,GdiError>) -> Result<R,GdiError> {
-    with_dc_record(gate, dc, |state, _| operation(state).map(|result| (result, None)))
+    with_dc_record(gate, dc, |state, _| operation(state), |_, _, _| Ok(()))
 }
 
 /// Capture client fields from the same read as the coordinate page.
@@ -41,19 +43,56 @@ pub(super) fn with_dc_page_locked<R>(gate:&lifecycle::ClientGate, dc:u32,
 pub(crate) fn save_dc(dc: u32) -> Result<u32, GdiError> {
     let gate = lifecycle::ClientGate::acquire_current().map_err(|_| GdiError::NoSuchObject)?;
     with_dc_record(&gate, dc, |state, bytes| {
-        state.save_dc_with_drawing(dc, bytes.map(SavedDrawing::capture)).map(|depth| (depth, None))
-    })
+        state.save_dc_with_drawing(dc, bytes.map(SavedDrawing::capture))
+    }, |_, _, _| Ok(()))
 }
 
 /// Restore one level, publishing changed user fields outside the state lock.
 /// # C: O(processes + DCs + discarded levels)
 pub(crate) fn restore_dc(dc: u32, level: i32) -> Result<(), GdiError> {
     let gate = lifecycle::ClientGate::acquire_current().map_err(|_| GdiError::NoSuchObject)?;
-    with_dc_record(&gate, dc, |state, _| state.restore_dc_with_drawing(dc, level).map(|drawing| ((), drawing)))
+    with_dc_record(&gate, dc, |state, _| state.restore_dc_with_drawing(dc, level),
+        |binding, bytes, drawing| {
+            if let Some(drawing) = drawing {
+                for (offset, value) in drawing.changes(bytes) {
+                    binding.write_attr_field(dc, offset, value)?;
+                }
+            }
+            Ok(())
+        }).map(|_| ())
+}
+
+/// Ordinary surfaces continue through raster admission. A recording DC has
+/// no pixel store. The live handle and client record are validated together.
+/// # C: O(processes + DCs) plus amortized path insertion
+pub(crate) fn record_emf(handle: u64, op: EmfPrimitive) -> Option<bool> {
+    let dc = u32::try_from(handle).ok()?;
+    if DcKind::of_handle(dc) != Some(DcKind::EnhMetafile) { return None; }
+    let Ok(gate) = lifecycle::ClientGate::acquire_current() else { return Some(false); };
+    let result = with_dc_record(&gate, dc,
+        |state, bytes| state.record_emf(dc, op, bytes.ok_or(GdiError::NoSuchObject)?),
+        |binding, _, bounds| {
+            if let Some(r) = bounds {
+                let mut data = [0; 16];
+                for (dst, value) in data.chunks_exact_mut(4).zip([r.left, r.top, r.right, r.bottom]) {
+                    dst.copy_from_slice(&value.to_le_bytes());
+                }
+                binding.write_attr_field(dc, field::EMF_BOUNDS, &data)?;
+            }
+            if let EmfPrimitive::LineTo(p) = op {
+                let mut data = [0; 8];
+                data[..4].copy_from_slice(&p.x.to_le_bytes());
+                data[4..].copy_from_slice(&p.y.to_le_bytes());
+                binding.write_attr_field(dc, field::CUR_POS, &data)?;
+            }
+            Ok(())
+        });
+    Some(result.is_ok())
 }
 
 fn with_dc_record<R>(_gate: &lifecycle::ClientGate, dc: u32,
-    operation: impl FnOnce(&mut GdiManager, Option<&[u8; DC_ATTR_SIZE]>) -> Result<(R, Option<SavedDrawing>), GdiError>,
+    operation: impl FnOnce(&mut GdiManager, Option<&[u8; DC_ATTR_SIZE]>) -> Result<R, GdiError>,
+    publish: impl FnOnce(ClientBinding, &[u8; DC_ATTR_SIZE], &R) -> Result<(), ClientError>,
 ) -> Result<R, GdiError> {
     let current = sched::live::current().ok_or(GdiError::NoSuchObject)?;
     let group = Arc::downgrade(&current.thread_group);
@@ -70,13 +109,11 @@ fn with_dc_record<R>(_gate: &lifecycle::ClientGate, dc: u32,
     };
     if let (Some((binding, before, bytes)), Some(after)) = (record, after) {
         for (offset, value) in after.changes(&before) { binding.write_attr_field(dc, offset, &value).map_err(|_| GdiError::NoSuchObject)?; }
-        if let Ok((_, Some(drawing))) = &result {
-            for (offset, value) in drawing.changes(&bytes) {
-                binding.write_attr_field(dc, offset, value).map_err(|_| GdiError::NoSuchObject)?;
-            }
+        if let Ok(value) = &result {
+            publish(binding, &bytes, value).map_err(|_| GdiError::NoSuchObject)?;
         }
     }
-    result.map(|(value, _)| value)
+    result
 }
 
 /// The device geometry the mapping modes read, taken from the same capability

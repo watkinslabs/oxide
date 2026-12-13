@@ -54,6 +54,8 @@ mod draw;
 pub use draw::{ellipse_first_quadrant, arc_points, round_rect_points, flatten_bezier, fill_polygon, ALTERNATE, WINDING, ARC, ARC_TO, CHORD, PIE, POLY_POLYGON, POLY_POLYLINE, POLY_BEZIER, POLY_BEZIER_TO, POLYLINE_TO, POLY_POLYGON_RGN};
 #[path = "win32_gdi/dc_state.rs"]
 mod dc_state;
+mod metafile;
+pub use metafile::EmfPrimitive;
 pub use dc_state::{DcKind, SavedDc, SavedDrawing, GDI_ERROR, SP_ERROR, START_PAGE_RESULT, JOB_RESULT, INIT_SPOOL_RESULT,
     SPOOL_MESSAGE_RESULT, EXT_ESCAPE_RESULT};
 

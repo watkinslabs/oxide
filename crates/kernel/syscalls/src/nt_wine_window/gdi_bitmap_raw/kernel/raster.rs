@@ -88,6 +88,10 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
             }
         }
         Operation::SetPixel { dc, x, y, color } => {
+            use ipc::win32_gdi::{EmfPrimitive, Point};
+            if crate::nt_gdi::dc_state::record_emf(dc, EmfPrimitive::Pixel(Point { x, y })).is_some() {
+                return u64::from(CLR_INVALID);
+            }
             let Some((handle, x, y, rop)) = device_point(dc, x, y) else { return u64::from(CLR_INVALID); };
             match crate::nt_gdi::with_gdi(|state| state.set_pixel_rop(handle, x, y, color, rop)) {
                 Ok(stored) => u64::from(xrgb_colorref(stored)), Err(_) => u64::from(CLR_INVALID),
