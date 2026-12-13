@@ -153,6 +153,7 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
     sched::initialize_new_thread(&child);
     child.set_nt_peb(prepared.process.environment.peb.as_u64());
     child.set_nt_teb(prepared.process.environment.teb.as_u64());
+    child.set_nt_start_address(prepared.process.image.entry.as_u64());
     child.thread_group.set_nt_thread_start(prepared.process.thread_start);
     // The native side runs first and enters the runtime through `START`.
     child.nt_native_thread.begin_start();
