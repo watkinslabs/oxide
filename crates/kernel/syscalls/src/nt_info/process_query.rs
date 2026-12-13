@@ -97,7 +97,7 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         WOW64_INFORMATION => decided(query(ExactEarly(POINTER_BYTES), Fault, Handle(QL)), Record::Wow64),
         IMAGE_FILE_NAME => decided(query(Variable, Fault, Handle(QL)), Record::ImageFileName),
         IMAGE_FILE_NAME_WIN32 => decided(query(Variable, Fault, Handle(QL)), Record::ImageFileNameWin32),
-        DEBUG_OBJECT_HANDLE => decided(query(ExactEarly(POINTER_BYTES), Fault, Handle(QL)), Record::DebugObjectHandle),
+        DEBUG_OBJECT_HANDLE => decided(query(ExactEarly(POINTER_BYTES), FaultNoReport, Handle(QL)), Record::DebugObjectHandle),
         DEBUG_FLAGS => decided(query(Exact(ULONG_BYTES), Check(AV), Handle(QL)), Record::DebugFlags),
         EXECUTE_FLAGS => decided(query(Exact(ULONG_BYTES), Fault, Local), Record::ExecuteFlags),
         COOKIE => decided(query(Exact(ULONG_BYTES), Fault, CurrentOnly(INVALID_PARAMETER)), Record::Cookie),

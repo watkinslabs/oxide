@@ -72,6 +72,14 @@ fn faulting_null_buffer_is_checked_after_the_handle() {
 }
 
 #[test]
+fn faulting_null_buffer_can_leave_return_length_untouched() {
+    let debug_object = query(ExactEarly(8), FaultNoReport, Handle(QL));
+    let (decision, calls) = run(debug_object, 8, true, true, Ok(()));
+    assert_eq!(decision, Decision { status: ACCESS_VIOLATION, reported: None, transfer: None });
+    assert_eq!(calls, 1);
+}
+
+#[test]
 fn truncate_copies_the_shorter_prefix_and_null_skips_after_admission() {
     let basic = query(Truncate(48), Skip, Handle(QL));
     assert_eq!(run(basic, 16, false, false, Ok(())).0, Decision { status: SUCCESS, reported: Some(16), transfer: Some(16) });
