@@ -72,7 +72,7 @@ pub struct Identity { pub charset: u8, pub pitch_and_family: u8, pub underline: 
 struct Outline { font: Arc<TrueTypeFont>, sfnt: Option<Arc<Sfnt>>, size: f32, sized: Option<sfnt::Size>,
     width_scale: f32, width: i32, simulations: Simulations }
 
-pub struct RasterSurface { pub width: u32, pub height: u32, pub pixels: Vec<u32> }
+pub struct RasterSurface<T = u32> { pub width: u32, pub height: u32, pub pixels: Vec<T> }
 
 impl RasterFont {
     /// Load a TrueType/OpenType font from caller-owned bytes. # C: O(font_size)

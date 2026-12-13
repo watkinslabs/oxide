@@ -145,8 +145,15 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
     let (x, y) = if alignment & syscall::nt_native_gdi::TA_UPDATECP != 0 { state.attributes.current_position } else { (x, y) };
     let has_rect = input.rect.is_some();
     // The record's COLORREFs resolve against the context as the run is drawn.
-    let Ok((foreground, background)) = crate::nt_gdi::with_gdi(|gdi| Ok((gdi.dc_rgb(dc as u32, state.attributes.foreground),
-        gdi.dc_rgb(dc as u32, state.attributes.background)))) else { text_trace::refused(dc, b"colors"); return 0; };
+    let Ok((foreground, background, indexed)) = crate::nt_gdi::with_gdi(|gdi| {
+        let dc = dc as u32;
+        Ok((gdi.dc_rgb(dc, state.attributes.foreground), gdi.dc_rgb(dc, state.attributes.background),
+            gdi.memory_dc_surface_bpp(dc)?.is_some_and(|depth| depth <= 8)))
+    }) else { text_trace::refused(dc, b"colors"); return 0; };
+    // Resolve quality for this draw only. Indexed targets need binary outlines
+    // before overlapping glyphs are combined into a single mask.
+    let mut face = font.face;
+    if indexed { face.quality = text_abi::NONANTIALIASED_QUALITY; }
     let mut raw_rect = [0u8; 16];
     if let Some(rect) = input.rect { if uaccess::copy_from_user(&mut raw_rect, rect).is_err() { text_trace::refused(dc, b"rect"); return 0; } }
     let mut request_rect = [0i32; 4];
@@ -156,7 +163,7 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
         width, weight, italic, foreground, background, has_rect: has_rect as u32, reserved: 0,
         background_mode: state.attributes.background_mode, alignment: state.attributes.alignment,
         current_x: state.attributes.current_position.0, current_y: state.attributes.current_position.1,
-        break_extra: state.break_extra, break_rem: state.break_rem, face: font.face };
+        break_extra: state.break_extra, break_rem: state.break_rem, face };
     let Some((request, space)) = attr.map_text_run(request) else { text_trace::refused(dc, b"coordinates"); return 0; };
     let answer = crate::nt_native_gdi::begin(request, &attr);
     let drawn = syscall::nt_native_gdi::answer_drawn(answer);

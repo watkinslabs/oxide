@@ -3,7 +3,7 @@
 //! scale. Characters reach the face through its code page, one byte each.
 use std::sync::Arc;
 use crate::fnt::BitmapFace;
-use super::{RasterError, RasterSurface, FontMeasurement, GlyphRaster, MAX_TEXT_PIXELS, blend};
+use super::{RasterError, RasterSurface, FontMeasurement, GlyphRaster, MAX_TEXT_PIXELS};
 use syscall::nt_native_gdi as abi;
 
 /// `FW_BOLD`: the weight a synthesized bold face reports.
@@ -182,8 +182,8 @@ impl BitmapRealization {
     }
 
     /// Rasterize glyph indices or UTF-16 into one cell-high tile. # C: O(N_text + pixels)
-    pub fn rasterize_positioned(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
-        foreground: u32, background: Option<u32>) -> Result<(i32, i32, RasterSurface), RasterError> {
+    pub(super) fn positioned<T: Copy>(&self, text: &[u16], advances: Option<&[i32]>, flags: u32,
+        blank: T, paint: impl Fn(T, u8) -> T) -> Result<(i32, i32, RasterSurface<T>), RasterError> {
         let paired = flags & abi::PDY != 0;
         let stride = if paired { 2 } else { 1 };
         if flags & !(abi::OPAQUE | abi::CLIPPED | abi::GLYPH_INDEX | abi::PDY | abi::IGNORE_LANGUAGE) != 0
@@ -206,12 +206,12 @@ impl BitmapRealization {
         let width = usize::try_from(bounds[2] - bounds[0]).map_err(|_| RasterError::TooLarge)?;
         let height = usize::try_from(bounds[3] - bounds[1]).map_err(|_| RasterError::TooLarge)?;
         let count = width.checked_mul(height).filter(|n| *n <= MAX_TEXT_PIXELS).ok_or(RasterError::TooLarge)?;
-        let mut pixels = vec![background.unwrap_or(0); count];
+        let mut pixels = vec![blank; count];
         for (x, y, glyph_width, glyph_height, coverage) in placed {
             for row in 0..glyph_height { for column in 0..glyph_width {
                 if coverage[row * glyph_width + column] == 0 { continue; }
                 let dest = &mut pixels[(y - bounds[1] + row as i64) as usize * width + (x - bounds[0] + column as i64) as usize];
-                *dest = match background { Some(_) => blend(foreground, *dest, u32::from(COVERED)), None => 0xff00_0000 | foreground & 0x00ff_ffff };
+                *dest = paint(*dest, COVERED);
             } }
         }
         let x = i32::try_from(bounds[0]).map_err(|_| RasterError::TooLarge)?;

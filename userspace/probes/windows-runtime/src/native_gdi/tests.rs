@@ -85,14 +85,17 @@ fn callback_layout_preserves_shadow_space_alignment_and_copied_array_bounds() {
 }
 
 #[test]
-fn alpha_upload_clips_rows_without_changing_coverage_or_origin() {
-    let surface = RasterSurface { width: 3, height: 2, pixels: vec![0, 0x40123456, 0xff123456, 0, 0x80123456, 0] };
-    let (x, y, tile) = render::alpha_tile(-1, 5, &surface, Some(Rect { left: 0, top: 5, right: 1, bottom: 7 })).unwrap().unwrap();
+fn mask_upload_clips_rows_without_changing_coverage_or_origin() {
+    let make_tile = || RasterSurface { width: 3, height: 2, pixels: vec![0, 64, 255, 0, 128, 0] };
+    let surface = make_tile();
+    let allocation = surface.pixels.as_ptr();
+    let (x, y, tile) = render::coverage_tile(-1, 5, surface, Some(Rect { left: 0, top: 5, right: 1, bottom: 7 })).unwrap().unwrap();
     assert_eq!((x, y, tile.width, tile.height), (0, 5, 1, 2));
-    assert_eq!(tile.pixels, [0x40123456, 0x80123456]);
-    assert!(render::alpha_tile(i32::MAX, 0, &surface, None).is_err());
-    assert!(render::alpha_tile(0, 0, &RasterSurface { width: 3, height: 2, pixels: vec![0] }, None).is_err());
-    assert!(render::alpha_tile(0, 0, &surface, Some(Rect { left: 20, top: 20, right: 30, bottom: 30 })).unwrap().is_none());
+    assert_eq!(allocation, tile.pixels.as_ptr());
+    assert_eq!(tile.pixels, [64, 128]);
+    assert!(render::coverage_tile(i32::MAX, 0, make_tile(), None).is_err());
+    assert!(render::coverage_tile(0, 0, RasterSurface { width: 3, height: 2, pixels: vec![0] }, None).is_err());
+    assert!(render::coverage_tile(0, 0, make_tile(), Some(Rect { left: 20, top: 20, right: 30, bottom: 30 })).unwrap().is_none());
 }
 
 struct Surface { owner: ipc::win32_gdi::GdiManager, uploads: usize }
@@ -100,15 +103,9 @@ impl Sink for Surface {
     fn fill(&mut self, dc: u64, rect: Rect, color: u32) -> Result<(), ()> {
         self.owner.fill_rect(dc as u32, ipc::win32_gdi::Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, color).map_err(|_| ())
     }
-    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface, clip: Option<Rect>, alpha: bool) -> Result<(), ()> {
+    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface<u8>, paint: abi::GlyphPaint) -> Result<(), ()> {
         self.uploads += 1;
-        if alpha {
-            let Some((x, y, tile)) = render::alpha_tile(x, y, raster, clip)? else { return Ok(()); };
-            return self.owner.blend_pixels(dc as u32, x, y, tile.width, tile.height, &tile.pixels).map_err(|_| ());
-        }
-        assert!(clip.is_none());
-        self.owner.blit_pixels(dc as u32, x, y, raster.width as i32, raster.height as i32,
-            raster.width as i32, &raster.pixels).map_err(|_| ())
+        self.owner.draw_glyph_mask(dc as u32, x, y, raster.width, raster.height, &raster.pixels, paint).map_err(|_| ())
     }
 }
 
@@ -151,13 +148,12 @@ fn transparent_glyphs_keep_coverage_and_do_not_request_background_fill() {
     struct Alpha { uploads: usize }
     impl Sink for Alpha {
         fn fill(&mut self, _: u64, _: Rect, _: u32) -> Result<(), ()> { panic!("transparent output cannot erase background"); }
-        fn upload(&mut self, _: u64, _: i32, _: i32, raster: &RasterSurface, _: Option<Rect>, alpha: bool) -> Result<(), ()> {
-            assert!(alpha);
-            assert!(raster.pixels.iter().any(|p| *p >> 24 == 0));
-            assert!(raster.pixels.iter().any(|p| *p >> 24 > 0));
-            assert!(raster.pixels.iter().any(|p| (1..255).contains(&(*p >> 24))));
-            assert!(raster.pixels.iter().filter(|p| **p >> 24 != 0).all(|p| *p & 0x00ff_ffff == 0x006b_c134),
-                "coverage upload carries non-premultiplied foreground RGB");
+        fn upload(&mut self, _: u64, _: i32, _: i32, raster: &RasterSurface<u8>, paint: abi::GlyphPaint) -> Result<(), ()> {
+            assert!(paint.background.is_none());
+            assert!(raster.pixels.iter().any(|p| *p == 0));
+            assert!(raster.pixels.iter().any(|p| *p > 0));
+            assert!(raster.pixels.iter().any(|p| (1..=254).contains(p)));
+            assert_eq!(paint.foreground, 0x006b_c134);
             self.uploads += 1; Ok(())
         }
     }
@@ -253,7 +249,7 @@ fn caption_origin_translates_glyphs_and_clip_without_changing_metrics() {
 struct Placement { fills: Vec<Rect>, uploads: Vec<(i32, i32)> }
 impl Sink for Placement {
     fn fill(&mut self, _: u64, rect: Rect, _: u32) -> Result<(), ()> { self.fills.push(rect); Ok(()) }
-    fn upload(&mut self, _: u64, x: i32, y: i32, _: &RasterSurface, _: Option<Rect>, _: bool) -> Result<(), ()> { self.uploads.push((x, y)); Ok(()) }
+    fn upload(&mut self, _: u64, x: i32, y: i32, _: &RasterSurface<u8>, _: abi::GlyphPaint) -> Result<(), ()> { self.uploads.push((x, y)); Ok(()) }
 }
 
 #[test]
@@ -290,4 +286,82 @@ fn a_run_is_placed_from_the_reference_point_its_alignment_names() {
     assert_eq!(place(abi::TA_RIGHT), (top.0 - width, top.1));
     assert_eq!(place(abi::TA_CENTER | abi::TA_BASELINE), (top.0 - width / 2, top.1 - ascent));
     assert!(width > 0 && ascent > 0 && descent > 0);
+}
+
+#[test]
+fn overprinting_a_monochrome_glyph_does_not_expand_its_outline() {
+    let bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
+    let font = RasterFont::from_bytes(&bytes, 24.0).unwrap();
+    let render_count = |count: usize| {
+        let mut sink = Surface { owner: ipc::win32_gdi::GdiManager::new(), uploads: 0 };
+        let dc = sink.owner.create_dc(48, 48).unwrap();
+        let mut request = request();
+        request.dc = dc as u64;
+        request.foreground = 0xffffff;
+        request.background_mode = abi::TRANSPARENT;
+        request.face.quality = abi::NONANTIALIASED_QUALITY;
+        request.advances = 1;
+        request.count = count as u32;
+        render::draw(&font, &request, &vec![u16::from(b'R'); count], Some(&vec![0; count]), &mut sink).unwrap();
+        let pixels = sink.owner.pixels(dc).unwrap();
+        assert!(pixels.contains(&0xffffff));
+        pixels.to_vec()
+    };
+    assert!(render_count(1) == render_count(2));
+}
+
+#[test]
+fn monochrome_run_matches_the_individual_outline_records_including_spaces() {
+    super::native::prepare_fonts().unwrap();
+    let face = super::native::selected_font_with_width(24, 0, 400, 0).unwrap();
+    let mut sink = Surface { owner: ipc::win32_gdi::GdiManager::new(), uploads: 0 };
+    let dc = sink.owner.create_dc(200, 60).unwrap();
+    let text: Vec<u16> = "Hello Wine".encode_utf16().collect();
+    let mut run = request();
+    run.dc = dc as u64;
+    run.y = 40;
+    run.height = 24;
+    run.alignment = abi::TA_BASELINE;
+    run.foreground = 0xff0000;
+    run.background_mode = abi::TRANSPARENT;
+    run.face.quality = abi::NONANTIALIASED_QUALITY;
+    run.count = text.len() as u32;
+    render::draw(&face, &run, &text, None, &mut sink).unwrap();
+    let mut expected = vec![0; 200 * 60];
+    let mut pen = run.x;
+    for unit in text {
+        let mut query = abi::QueryRequest {
+            version: abi::VERSION, size: std::mem::size_of::<abi::QueryRequest>() as u32,
+            dc: run.dc, kind: abi::QUERY_GLYPH_OUTLINE, flags: 1, height: run.height, width: 0,
+            weight: run.weight, italic: 0, first: u32::from(unit), count: abi::MAT2_WORDS,
+            input: 1, output: 0, table: 0, offset: 0, capacity: 0, reserved: 0,
+            aux: 1, value: 0, aux_bytes: abi::GLYPH_METRICS_BYTES, reserved2: 0, face: run.face,
+        };
+        let outline = |query: &abi::QueryRequest| {
+            let (result, data) = super::family::execute(&face, query, &[0,1,0,0,0,0,0,1]).unwrap();
+            let out = abi::QueryOutput { result, length: data.len() as u32, data: data.as_ptr() as u64, reserved: 0 };
+            assert!(query.accepts(&out), "glyph {unit} size {result}");
+            (result, data)
+        };
+        let (size, metrics) = outline(&query);
+        let field = |i: usize| i32::from_le_bytes(metrics[i..i + 4].try_into().unwrap());
+        let (left, top) = (pen + field(8), run.y - field(12));
+        pen += i32::from(i16::from_le_bytes(metrics[16..18].try_into().unwrap()));
+        if size == 0 { continue; }
+        query.capacity = 10000;
+        query.output = 1;
+        let (copied, data) = outline(&query);
+        assert_eq!(size, copied);
+        let pitch = ((field(0) + 31) / 32) * 4;
+        for y in 0..field(4) {
+            for x in 0..field(0) {
+                if data[metrics.len() + (y * pitch + x / 8) as usize] & (128 >> (x % 8)) != 0 {
+                    expected[((top + y) * 200 + left + x) as usize] = run.foreground;
+                }
+            }
+        }
+    }
+    for (index, actual) in sink.owner.pixels(dc).unwrap().iter().enumerate() {
+        assert_eq!(*actual, expected[index], "at {},{}", index % 200, index / 200);
+    }
 }

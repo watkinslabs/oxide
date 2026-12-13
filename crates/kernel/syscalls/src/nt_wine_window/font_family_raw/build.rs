@@ -40,14 +40,15 @@ pub(super) fn build(ordinal: u64, args: &[u64], fetched: Option<u64>) -> Option<
             request.first = dword(args[1]) & 0xffff;
             request.flags = dword(args[2]);
             request.aux = args[3];
-            request.capacity = bounded(args[4])?;
+            // The caller need only initialize the low DWORD of this stack slot.
+            request.capacity = bounded(u64::from(dword(args[4])))?;
             request.output = args[5];
             request.input = args[6];
             request.count = abi::MAT2_WORDS;
         }
         GET_KERNING_PAIRS => {
             // A zero pair count with a destination is the caller's error, not a size query.
-            if args[1] == 0 && args[2] != 0 { return None; }
+            if dword(args[1]) == 0 && args[2] != 0 { return None; }
             request.value = dword(args[1]) as u64;
             request.output = args[2];
             request.capacity = if request.output == 0 { 0 } else { bounded(request.value * abi::KERNING_PAIR_BYTES as u64)? };
@@ -79,7 +80,7 @@ pub(super) fn build(ordinal: u64, args: &[u64], fetched: Option<u64>) -> Option<
             request.dc = 0;
             request.flags = dword(args[0]);
             request.output = args[1];
-            request.capacity = bounded(args[2])?;
+            request.capacity = bounded(u64::from(dword(args[2])))?;
             request.input = args[3];
             let bytes = dword(args[4]);
             if bytes <= 2 || bytes % 2 != 0 { return None; }

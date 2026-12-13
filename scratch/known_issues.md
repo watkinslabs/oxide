@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1091** — 1073 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 1090** — 1072 `OPEN`, 18 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1533,5 +1533,4 @@ representation, including every subauthority.
 | KI-2380 | OPEN | DEFECT | low | USER32 bitmap scaling differs from stock Wine for CopyImage and LoadImageA with LR_CREATEDIBSECTION | B4143 vm user32:cursoricon.c 3084 and 3095. Each pixel comparison marks 12 todos on Oxide and 9 on the stock Wine 11.16 Xvfb baseline. See ../lane-scratch/B4143/vm/{oxide,baseline}/logs/user32/cursoricon.log. Compare bitmap creation and GDI stretch modes before assigning cause. No hard failures in the unit. | win32u |
 | KI-2383 | OPEN | DEFECT | low | ExtCreateRegion rejects a short RGNDATA header without setting ERROR_INVALID_PARAMETER | B4145 vm gdi32:clipping.c line 231 retains 0xdeadbeef for a 31 byte header. Confirm last error independently. Lines 229 and 271 are Wine todo unexpected successes because Oxide rejects undersized input. Retain bounds checks and distinguish a short header from a short rectangle array where last error should be preserved. | win32u |
 | KI-2385 | OPEN | MISSING | med | Advanced text output cannot transform glyph outlines for a rotated, sheared or unequal-axis world transform | B4146 mapped the page and axis-aligned text placement in KI-2004. DcAttr::font_space rejects nonzero m12/m21 or unequal m11/m22 under GM_ADVANCED. map_text_run propagates that refusal for runs with glyphs. See KI-0515 for the outline backend. Verify glyph orientation, advances, clipping and current position in a native PE test. | win32u |
-| KI-2386 | OPEN | DEFECT | med | DIB text output differs from the GetGlyphOutline and SetPixel reconstruction | B4146 guest2 gdi32:dib at dib.c:3118 and 3128, 25 hash mismatches each. The second comparison reuses the same reference after a rejected ExtTextOutA. The same counts appear in B4083 boot1. Stock Wine passes. Compare glyph coverage and color conversion with KI-2167. | win32u |
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |

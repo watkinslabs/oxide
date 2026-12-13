@@ -3,7 +3,7 @@ use windows_gdi::{Gdi, RasterFont, RasterSurface, Rect};
 
 pub(super) trait Sink {
     fn fill(&mut self, dc: u64, rect: Rect, color: u32) -> Result<(), ()>;
-    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface, clip: Option<Rect>, alpha: bool) -> Result<(), ()>;
+    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface<u8>, paint: abi::GlyphPaint) -> Result<(), ()>;
 }
 
 pub(super) struct NativeSink;
@@ -11,13 +11,14 @@ impl Sink for NativeSink {
     fn fill(&mut self, dc: u64, rect: Rect, color: u32) -> Result<(), ()> {
         Gdi::new().fill_rect(dc, rect, color).map_err(|_| ())
     }
-    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface, clip: Option<Rect>, alpha: bool) -> Result<(), ()> {
-        if alpha { return upload_alpha(dc, x, y, raster, clip); }
-        let gdi = Gdi::new();
-        match clip {
-            Some(clip) => gdi.draw_raster_clipped(dc, x, y, raster, clip),
-            None => gdi.draw_raster(dc, x, y, raster),
-        }.map_err(|_| ())
+    fn upload(&mut self, dc: u64, x: i32, y: i32, raster: &RasterSurface<u8>, paint: abi::GlyphPaint) -> Result<(), ()> {
+        let header = paint.encode(raster.pixels.as_ptr() as u64);
+        let dimensions = raster.width as u64 | (raster.height as u64) << 32;
+        let origin = x as u32 as u64 | (y as u32 as u64) << 32;
+        // SAFETY: the header and contiguous coverage remain live for this synchronous call.
+        let status = unsafe { libc::syscall(syscall::nt::NtService::QueryVirtualMemory.entry() as libc::c_long,
+            abi::GLYPH_UPLOAD, dc, abi::INFO_CLASS, header.as_ptr(), dimensions, origin) };
+        if status == 0 { Ok(()) } else { Err(()) }
     }
 }
 
@@ -49,8 +50,7 @@ pub(super) fn draw(font: &RasterFont, request: &abi::TextRequest, text: &[u16], 
     let advances = justified.as_deref().or(advances);
     // Raster admission precedes mutation; malformed text cannot partially fill the DC.
     let raster = if text.is_empty() { None } else {
-        Some(font.rasterize_positioned(text, advances, request.flags, request.foreground,
-            (request.background_mode != abi::TRANSPARENT).then_some(request.background)).map_err(|_| ())?)
+        Some(font.rasterize_coverage(text, advances, request.flags, request.face.quality).map_err(|_| ())?)
     };
     let width = run_width(font, request, text, advances)?;
     // A run of no text places nothing, so only a run with glyphs needs its cell.
@@ -60,13 +60,16 @@ pub(super) fn draw(font: &RasterFont, request: &abi::TextRequest, text: &[u16], 
         abi::aligned_origin(request.x, request.y, request.alignment, width, word(TM_ASCENT), word(TM_DESCENT)).ok_or(())?
     };
     let raster = match raster {
-        Some((x, y, raster)) => Some((left.checked_add(x).ok_or(())?, top.checked_add(y).ok_or(())?, raster)),
+        Some((x, y, raster)) => coverage_tile(left.checked_add(x).ok_or(())?, top.checked_add(y).ok_or(())?,
+            raster, (request.flags & abi::CLIPPED != 0).then_some(rect))?,
         None => None,
     };
     if request.flags & abi::OPAQUE != 0 { sink.fill(request.dc, rect, request.background)?; }
     if let Some((x, y, raster)) = raster {
-        sink.upload(request.dc, x, y, &raster,
-            (request.flags & abi::CLIPPED != 0).then_some(rect), request.background_mode == abi::TRANSPARENT)?;
+        sink.upload(request.dc, x, y, &raster, abi::GlyphPaint {
+            foreground: request.foreground, quality: request.face.quality,
+            background: (request.background_mode != abi::TRANSPARENT).then_some(request.background),
+        })?;
     }
     Ok(width)
 }
@@ -87,19 +90,9 @@ fn run_width(font: &RasterFont, request: &abi::TextRequest, text: &[u16], advanc
     measured.map(|measured| measured.width).map_err(|_| ())
 }
 
-fn upload_alpha(dc: u64, x: i32, y: i32, raster: &RasterSurface, clip: Option<Rect>) -> Result<(), ()> {
-    let Some((left, top, raster)) = alpha_tile(x, y, raster, clip)? else { return Ok(()); };
-    let dimensions = raster.width as u64 | (raster.height as u64) << 32;
-    let origin = left as u32 as u64 | (top as u32 as u64) << 32;
-    // SAFETY: contiguous ARGB allocation remains alive through bounded synchronous upload.
-    let status = unsafe { libc::syscall(syscall::nt::NtService::QueryVirtualMemory.entry() as libc::c_long,
-        abi::ALPHA_UPLOAD, dc, abi::INFO_CLASS, raster.pixels.as_ptr() as u64, dimensions, origin) };
-    if status == 0 { Ok(()) } else { Err(()) }
-}
-
-pub(super) fn alpha_tile(x: i32, y: i32, raster: &RasterSurface, clip: Option<Rect>) -> Result<Option<(i32, i32, RasterSurface)>, ()> {
-    let words = (raster.width as usize).checked_mul(raster.height as usize).ok_or(())?;
-    if words > 16 * 1024 * 1024 || words != raster.pixels.len()
+pub(super) fn coverage_tile(x: i32, y: i32, mut raster: RasterSurface<u8>, clip: Option<Rect>) -> Result<Option<(i32, i32, RasterSurface<u8>)>, ()> {
+    let samples = (raster.width as usize).checked_mul(raster.height as usize).ok_or(())?;
+    if samples == 0 || samples > 16 * 1024 * 1024 || samples != raster.pixels.len()
         || raster.width > i32::MAX as u32 || raster.height > i32::MAX as u32 { return Err(()); }
     let right = x.checked_add(raster.width as i32).ok_or(())?;
     let bottom = y.checked_add(raster.height as i32).ok_or(())?;
@@ -108,10 +101,14 @@ pub(super) fn alpha_tile(x: i32, y: i32, raster: &RasterSurface, clip: Option<Re
     let right = right.min(clip.right); let bottom = bottom.min(clip.bottom);
     if right <= left || bottom <= top { return Ok(None); }
     let width = (right - left) as usize; let height = (bottom - top) as usize;
-    let mut pixels = Vec::with_capacity(width * height);
-    for row in 0..height {
-        let start = ((top - y) as usize + row) * raster.width as usize + (left - x) as usize;
-        pixels.extend_from_slice(&raster.pixels[start..start + width]);
+    if width != raster.width as usize || height != raster.height as usize {
+        for row in 0..height {
+            let start = ((top - y) as usize + row) * raster.width as usize + (left - x) as usize;
+            raster.pixels.copy_within(start..start + width, row * width);
+        }
+        raster.pixels.truncate(width * height);
+        raster.width = width as u32;
+        raster.height = height as u32;
     }
-    Ok(Some((left, top, RasterSurface { width: width as u32, height: height as u32, pixels })))
+    Ok(Some((left, top, raster)))
 }

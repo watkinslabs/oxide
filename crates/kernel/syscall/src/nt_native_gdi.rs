@@ -21,6 +21,47 @@ pub const INFO_CLASS: u64 = 1007;
 pub const VERSION: u32 = 2;
 pub const REGISTER: u64 = 0;
 pub const ALPHA_UPLOAD: u64 = 2;
+pub const GLYPH_UPLOAD: u64 = 3;
+pub const NONANTIALIASED_QUALITY: u8 = 3;
+pub const ANTIALIASED_QUALITY: u8 = 4;
+pub const MONO_THRESHOLD: u8 = 128;
+
+/// Quantize the rasterizer's coverage to an inclusive GGO gray range. # C: O(1)
+pub const fn gray_level(coverage: u8, maximum: u8) -> u8 {
+    ((coverage as u16 * (maximum as u16 + 1)) >> 8) as u8
+}
+
+/// Colors are XRGB in device order. No background means preserve the destination.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct GlyphPaint {
+    pub foreground: u32,
+    pub background: Option<u32>,
+    pub quality: u8,
+}
+
+impl GlyphPaint {
+    pub const HEADER_SIZE: usize = 24;
+
+    /// Fixed-width little-endian header, independent of Rust option layout. # C: O(1)
+    pub fn encode(self, mask: u64) -> [u8; Self::HEADER_SIZE] {
+        let mut bytes = [0; Self::HEADER_SIZE];
+        bytes[..8].copy_from_slice(&mask.to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.foreground.to_le_bytes());
+        bytes[12..16].copy_from_slice(&self.background.unwrap_or(0).to_le_bytes());
+        bytes[16] = self.quality;
+        bytes[17] = self.background.is_some() as u8;
+        bytes
+    }
+
+    /// Validate opacity and reserved fields before reading the mask. # C: O(1)
+    pub fn decode(bytes: &[u8; Self::HEADER_SIZE]) -> Option<(u64, Self)> {
+        if bytes[17] > 1 || bytes[18..] != [0; 6] { return None; }
+        let mask = u64::from_le_bytes(bytes[..8].try_into().ok()?);
+        let foreground = u32::from_le_bytes(bytes[8..12].try_into().ok()?) & 0xffffff;
+        let color = u32::from_le_bytes(bytes[12..16].try_into().ok()?) & 0xffffff;
+        Some((mask, Self { foreground, background: (bytes[17] != 0).then_some(color), quality: bytes[16] }))
+    }
+}
 pub const TRANSPARENT: u32 = 1;
 pub const BACKGROUND_OPAQUE: u32 = 2;
 pub const TOKEN: u64 = 0x4e54_4744_4954;
