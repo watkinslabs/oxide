@@ -96,11 +96,9 @@ pub(crate) fn move_viewport_org_for_current(dc: u64, origin: (i32, i32), relativ
 
 /// Current-position updates never create another device-context record. # C: O(processes + DCs)
 pub(crate) fn set_text_position_for_current(dc: u64, position: (i32, i32)) -> Result<(i32, i32), u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
-    if let (_, Some(binding)) = snapshot_binding(dc)? {
-        return binding.set_text_position(dc as u32, position).map_err(|_| STATUS_INVALID_PARAMETER);
-    }
-    with_dc(dc, |state, dc| state.set_text_position(dc, position))
+    let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
+    super::dc_state::with_dc_page(dc, |state| state.set_text_position(dc, position))
+        .map_err(|_| STATUS_INVALID_PARAMETER)
 }
 
 /// Validate and copy glyph bytes without the GDI lock, then blend atomically

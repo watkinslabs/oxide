@@ -122,6 +122,24 @@ fn release_returns_reset_projection_before_disabling_cached_raster() {
 }
 
 #[test]
+fn active_alias_refresh_replaces_stale_resize_paint_coverage() {
+    let mut g = GdiManager::new();
+    let backing = g.acquire_window_dc(7, 100, 100).unwrap();
+    let dc = g.acquire_dc_lease(DcLeaseRequest {
+        hwnd: 7, backing_hwnd: 7, backing, origin: (0, 0), screen_origin: (0, 0), width: 100, height: 100,
+        visible: PaintRegion::from_rect(WindowRect { left: 0, top: 0, right: 100, bottom: 100 }).unwrap(),
+        flags: 0, owner: LeaseOwner::Window(7), clip_handle: 0,
+    }).unwrap();
+    g.set_paint_clip(dc, Rect { left: 0, top: 0, right: 50, bottom: 50 }).unwrap();
+    g.preserve_window_position(7, WindowRect { left: 0, top: 0, right: 100, bottom: 100 },
+        WindowRect { left: 0, top: 0, right: 200, bottom: 200 }, None, 0).unwrap();
+    assert_eq!(g.get_app_clip_box(dc).unwrap().1, Rect { left: 0, top: 0, right: 50, bottom: 50 });
+    g.refresh_dc_lease(dc, backing, 7, (0, 0), 200, 200,
+        PaintRegion::from_rect(WindowRect { left: 0, top: 0, right: 200, bottom: 200 }).unwrap()).unwrap();
+    assert_eq!(g.get_app_clip_box(dc).unwrap().1, Rect { left: 0, top: 0, right: 200, bottom: 200 });
+}
+
+#[test]
 fn all_raster_work_functions_use_lease_origin_and_exact_visible_holes() {
     for kind in 0..5 {
         let mut g = GdiManager::new(); let backing = g.acquire_window_dc(7, 9, 10).unwrap();

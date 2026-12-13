@@ -10,7 +10,7 @@ pub const EX_DEFAULT_STATUS: u64 = NOT_IMPLEMENTED;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Record {
-    Basic, Cpu, EmulationCpu, Performance, TimeOfDay, ProcessList, ExtendedProcessList,
+    Basic, Cpu, EmulationCpu, Performance, TimeOfDay, ProcessList, ExtendedProcessList, ModuleList, ModuleListEx,
     ProcessorPerformance, FileCache, Interrupt, TimeAdjustment, KernelDebugger, CurrentTimeZone,
     NumaProcessorMap, SharedDataAlignment, LogicalProcessor, IdleCycleTime, ProcessId,
     DynamicTimeZone, CodeIntegrity, BrandString, KernelDebuggerEx, ProcessorFeatures, CpuSet,
@@ -120,8 +120,8 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         WINE_VERSION => decided(query(Variable, Fault, Local), Record::WineVersion),
         HANDLE => decided(query(Variable, Fault, Local), Record::HandleList),
         EXTENDED_HANDLE => decided(query(Variable, Fault, Local), Record::ExtendedHandleList),
-        // No kernel-module list in the loader-module record form.
-        MODULE | MODULE_EX => Some(Class::Unsupported(INVALID_INFO_CLASS)),
+        MODULE => decided(query(Variable, Fault, Local), Record::ModuleList),
+        MODULE_EX => decided(query(Variable, Fault, Local), Record::ModuleListEx),
         FIRMWARE_TABLE => decided(query(Variable, Fault, Local), Record::FirmwareTable),
         // The registry is a userspace service with no quota accounting.
         REGISTRY_QUOTA => Some(Class::Unsupported(INVALID_INFO_CLASS)),

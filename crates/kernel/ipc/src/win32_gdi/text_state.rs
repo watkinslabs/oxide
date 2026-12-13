@@ -31,6 +31,15 @@ pub struct TextState { pub font: Font, pub attributes: TextAttributes, pub width
 pub enum TextAttribute { Foreground, Background, BackgroundMode, Alignment }
 
 impl GdiManager {
+    /// Import the client-projected text fields before an operation that reads
+    /// them. The client record is their store for NT-owned DCs. # C: O(DCs)
+    pub fn load_text_attributes(&mut self, dc: u32, attributes: TextAttributes) -> Result<(), GdiError> {
+        let (_, state) = self.dcs.iter_mut().find(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
+        state.ensure_active()?;
+        state.text = attributes;
+        Ok(())
+    }
+
     /// An owned snapshot remains valid after the caller releases the GDI lock.
     /// # C: O(DCs + fonts)
     pub fn text_state(&self, dc: u32) -> Result<TextState, GdiError> {
@@ -67,6 +76,12 @@ impl GdiManager {
     pub fn set_text_position(&mut self, dc: u32, position: (i32, i32)) -> Result<(i32, i32), GdiError> {
         // An open path takes the new position as the origin of its next stroke.
         if self.path_recording(dc).unwrap_or(false) { self.path_move_to(dc, position.0, position.1)?; }
+        self.set_text_position_without_path(dc, position)
+    }
+
+    /// Update the DC current position after a drawing operation that has
+    /// already advanced the path's own stroke cursor. # C: O(DCs)
+    pub fn set_text_position_without_path(&mut self, dc: u32, position: (i32, i32)) -> Result<(i32, i32), GdiError> {
         let (_, state) = self.dcs.iter_mut().find(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
         state.ensure_active()?;
         Ok(core::mem::replace(&mut state.text.current_position, position))

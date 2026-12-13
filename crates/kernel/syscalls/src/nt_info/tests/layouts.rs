@@ -51,6 +51,37 @@ fn system_basic_numbers_physical_pages_from_one() {
 }
 
 #[test]
+fn module_information_uses_the_x64_fixed_record_and_path_offset() {
+    let out = s::module_list(&[s::ModuleImage {
+        base: 0x1_0000,
+        size: 0x2400,
+        name: b"\\SystemRoot\\system32\\ntoskrnl.exe".to_vec(),
+    }]);
+    assert_eq!(out.len(), 4 + s::MODULE_RECORD_BYTES);
+    assert_eq!(u32_at(&out, 0), 1);
+    assert_eq!(u64_at(&out, 20), 0x1_0000);
+    assert_eq!(u32_at(&out, 28), 0x2400);
+    assert_eq!(u16::from_le_bytes(out[42..44].try_into().unwrap()), 21);
+    assert_eq!(&out[44 + 21..44 + 21 + 12], b"ntoskrnl.exe");
+}
+
+#[test]
+fn module_information_ex_uses_linked_records_and_terminator() {
+    let out = s::module_list_ex(&[s::ModuleImage {
+        base: 0x1_0000,
+        size: 0x2400,
+        name: b"\\SystemRoot\\system32\\ntoskrnl.exe".to_vec(),
+    }]);
+    assert_eq!(out.len(), s::MODULE_EX_RECORD_BYTES + 2);
+    assert_eq!(u16::from_le_bytes(out[0..2].try_into().unwrap()) as usize, s::MODULE_EX_RECORD_BYTES);
+    assert_eq!(u64_at(&out, 24), 0x1_0000);
+    assert_eq!(u32_at(&out, 32), 0x2400);
+    assert_eq!(u16::from_le_bytes(out[46..48].try_into().unwrap()), 21);
+    assert_eq!(&out[48 + 21..48 + 21 + 12], b"ntoskrnl.exe");
+    assert_eq!(&out[s::MODULE_EX_RECORD_BYTES..s::MODULE_EX_RECORD_BYTES + 2], &[0, 0]);
+}
+
+#[test]
 fn cpu_record_and_emulated_architecture() {
     let out = s::cpu(s::ARCHITECTURE_AMD64, 6, 0x5503, 8, 0x2001_3dfe);
     assert_eq!(out[..8], [9, 0, 6, 0, 3, 0x55, 8, 0]);

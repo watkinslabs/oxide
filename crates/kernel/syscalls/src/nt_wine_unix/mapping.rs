@@ -15,6 +15,10 @@ pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched:
         let Some(memory) = crate::nt_section_memory::alloc(size) else { return server_reply(args, STATUS_NO_MEMORY); };
         let Some(object) = table.new_section_with_flags(size, flags, memory) else { return server_reply(args, STATUS_NO_MEMORY); };
         object
+    } else if flags & SERVER_SEC_IMAGE != 0 {
+        match crate::nt_image_section::create(&table, file_raw, file_access, requested_size, flags, None) {
+            Ok(object) => object, Err(status) => return server_reply(args, status),
+        }
     } else {
         // The file rights, extent and share claim are the native path's.
         let every = vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC;
@@ -93,6 +97,49 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
         return STATUS_INVALID_PARAMETER;
     }
     STATUS_SUCCESS
+}
+
+/// Map the image view Wine's Unix loader has laid out. The loader has already
+/// copied and protected the PE spans in its address space; this request makes
+/// the server retain the section/view relationship and reports the same
+/// preferred-base status as the native NT path. Resource-only loads use this
+/// route for foreign-machine PEs and do not execute their entry point. # C: O(SizeOfImage)
+#[cfg(target_os = "oxide-kernel")]
+pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandleTable) -> u64 {
+    let (Some(mapping_address), Some(base_address), Some(size_address), Some(offset_address)) =
+        (wine_arg(args, 12), wine_arg(args, 16), wine_arg(args, 24), wine_arg(args, 32)) else { return STATUS_INVALID_PARAMETER; };
+    let (Ok(raw), Ok(base), Ok(size), Ok(offset)) = (
+        uaccess::get_user_u32(mapping_address), uaccess::get_user_u64(base_address),
+        uaccess::get_user_u64(size_address), uaccess::get_user_u64(offset_address)) else { return STATUS_INVALID_PARAMETER; };
+    if offset != 0 || size == 0 || base % hal::PAGE_SIZE_BYTES as u64 != 0 { return STATUS_INVALID_PARAMETER; }
+    let handle = sched::nt_object::NtHandle::from_raw(raw);
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), SERVER_SECTION_MAP_READ) {
+        Ok(object) => object, Err(error) => return u64::from(error.status()),
+    };
+    let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
+    let Some(image) = section.image() else { return STATUS_INVALID_PARAMETER; };
+    // Wine reports the page-rounded map_size in map_image_view, while the
+    // section object retains the PE SizeOfImage.  The latter is the layout
+    // extent; the former is the temporary Unix view extent.
+    if section.flags() & SERVER_SEC_IMAGE == 0 || size > image.server.map_size as u64 { return STATUS_INVALID_PARAMETER; }
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
+    let requested = if base == 0 { None } else { hal::UserVirtAddr::new(base) };
+    if let Some(address) = requested {
+        let Some(vma) = mm.find_vma(address) else { return STATUS_CONFLICTING_ADDRESSES; };
+        let Some(end) = address.as_u64().checked_add(size) else { return STATUS_INVALID_PARAMETER; };
+        // Wine has already materialized the PE image through its Unix
+        // loader.  That temporary VMA is not an NT section view yet; the
+        // request is the handoff that replaces precisely that view with the
+        // section-backed layout.
+        if vma.start != address || vma.end.as_u64() < end { return STATUS_CONFLICTING_ADDRESSES; }
+        if elf_load::nt_unmap::unmap_range(&mm, address, size as usize).is_err() { return STATUS_CONFLICTING_ADDRESSES; }
+    }
+    let (_, _, status) = match crate::nt_image_section::map_view(
+        &mm, &image, section.image_pages(), requested, section.view_file(), section.file(), false) {
+        Ok(view) => view, Err(status) => return status,
+    };
+    status
 }
 
 /// The image's shared map address: a relocatable image takes one per image
@@ -180,6 +227,11 @@ pub(super) fn server_get_mapping_info(args: u64, table: &sched::nt_object::NtHan
         if layout.exp { data.extend_from_slice(&image.server.export_name); }
         if !data.is_empty() && uaccess::copy_to_user(reply_data, &data).is_err() { return STATUS_INVALID_PARAMETER; }
     }
+    // Keep these offsets in lockstep with Wine's get_mapping_info_reply:
+    // size, flags, shared_file, name_len, ver_len, total.  The image data
+    // itself is ordered as the PE record, version resource, NT name, and
+    // export name, so the two length fields are intentionally not adjacent
+    // to their payload order in the reply structure.
     let fields = [
         (8, section.size() as u64), (16, section.flags() as u64), (20, 0),
         (24, layout.name_len as u64), (28, layout.ver_len as u64), (32, layout.total as u64),
@@ -222,6 +274,8 @@ pub(super) fn server_open_mapping(_args: u64, _request_size: u32, _table: &sched
 pub(super) fn server_get_mapping_info(_args: u64, _table: &sched::nt_object::NtHandleTable) -> u64 { STATUS_INVALID_PARAMETER }
 #[cfg(not(target_os = "oxide-kernel"))]
 pub(super) fn server_map_view(_args: u64, _table: &sched::nt_object::NtHandleTable) -> u64 { STATUS_INVALID_PARAMETER }
+#[cfg(not(target_os = "oxide-kernel"))]
+pub(super) fn server_map_image_view(_args: u64, _table: &sched::nt_object::NtHandleTable) -> u64 { STATUS_INVALID_PARAMETER }
 #[cfg(not(target_os = "oxide-kernel"))]
 pub(super) fn server_unmap_view(_args: u64) -> u64 { STATUS_INVALID_PARAMETER }
 #[cfg(not(target_os = "oxide-kernel"))]

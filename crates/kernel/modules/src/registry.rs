@@ -29,6 +29,7 @@ impl ModuleState {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModuleSnapshot {
     pub name:     String,
+    pub base:     u64,
     pub license:  Option<String>,
     pub vermagic: Option<String>,
     pub params:   Vec<ModuleParam>,
@@ -123,6 +124,7 @@ pub fn snapshot() -> Vec<ModuleSnapshot> {
     REGISTRY.lock().iter()
         .filter_map(|slot| slot.as_ref().map(|r| ModuleSnapshot {
             name:     r.name.clone(),
+            base:     r.module.sections.iter().map(|s| s.vbase).min().unwrap_or(0),
             license:  r.module.info.license.clone(),
             vermagic: r.module.info.vermagic.clone(),
             params:   r.module.info.params.clone(),

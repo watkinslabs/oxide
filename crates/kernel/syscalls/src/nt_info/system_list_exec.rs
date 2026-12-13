@@ -60,6 +60,8 @@ pub fn variable(record: Record, info: u64, length: u32, ret_len: u64) -> u64 {
             if !write(info, &bytes) { return ACCESS_VIOLATION; }
             report(ret_len, Some(len), status)
         }
+        Record::ModuleList => module_list(info, length, ret_len),
+        Record::ModuleListEx => module_list_ex(info, length, ret_len),
         Record::WineVersion => {
             let payload = rec::wine_version_payload();
             let fits = (length as usize).min(payload.len());
@@ -69,6 +71,43 @@ pub fn variable(record: Record, info: u64, length: u32, ret_len: u64) -> u64 {
         }
         _ => INVALID_PARAMETER,
     }
+}
+
+/// `SystemModuleInformation`: the kernel image and every live loadable module
+/// are projected from their owners into the NT fixed-record array.
+/// # C: O(N modules)
+fn module_list(info: u64, length: u32, ret_len: u64) -> u64 {
+    let bytes = rec::module_list(&module_images());
+    if (length as usize) < bytes.len() { return report(ret_len, Some(bytes.len() as u32), INFO_LENGTH_MISMATCH); }
+    if !write(info, &bytes) { return ACCESS_VIOLATION; }
+    report(ret_len, Some(bytes.len() as u32), SUCCESS)
+}
+
+/// `SystemModuleInformationEx`: extended records share the module projection
+/// and terminate with a zero `NextOffset` record.
+/// # C: O(N modules)
+fn module_list_ex(info: u64, length: u32, ret_len: u64) -> u64 {
+    let bytes = rec::module_list_ex(&module_images());
+    if (length as usize) < bytes.len() { return report(ret_len, Some(bytes.len() as u32), INFO_LENGTH_MISMATCH); }
+    if !write(info, &bytes) { return ACCESS_VIOLATION; }
+    report(ret_len, Some(bytes.len() as u32), SUCCESS)
+}
+
+fn module_images() -> Vec<rec::ModuleImage> {
+    let (start, end) = procfs::kcore::live::image_range();
+    let mut out = alloc::vec![rec::ModuleImage {
+        base: start,
+        size: end.saturating_sub(start),
+        name: b"\\SystemRoot\\system32\\ntoskrnl.exe".to_vec(),
+    }];
+    for module in modules::registry::snapshot() {
+        if module.base == 0 || module.size == 0 { continue; }
+        let mut name = b"\\SystemRoot\\system32\\drivers\\".to_vec();
+        name.extend_from_slice(module.name.as_bytes());
+        name.extend_from_slice(b".sys");
+        out.push(rec::ModuleImage { base: module.base, size: module.size as u64, name });
+    }
+    out
 }
 
 /// Run one `NtQuerySystemInformationEx` call. # C: O(record)

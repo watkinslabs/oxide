@@ -2,6 +2,7 @@
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, Point, Rect};
 use super::{arc_points, round_rect_points, flatten_bezier, WINDING};
+use super::geometry::{atan2_approx, ceil_f64, floor_f64, point_from_norm};
 use crate::win32_gdi::{DcAttr, LAYOUT_RTL, GM_ADVANCED};
 
 /// Draw the arc alone.
@@ -64,6 +65,10 @@ impl GdiManager {
     /// Draw the ellipse inscribed in a logical rectangle. It is the rounded
     /// rectangle whose corner ellipse spans the whole rectangle. # C: O(area)
     pub fn ellipse(&mut self, dc: u32, rect: Rect) -> Result<(), GdiError> {
+        if self.path_recording(dc)? {
+            self.path_ellipse(dc, (rect.left, rect.top, rect.right, rect.bottom))?;
+            return Ok(());
+        }
         self.round_rect(dc, rect, rect.right - rect.left, rect.bottom - rect.top)
     }
 
@@ -71,6 +76,10 @@ impl GdiManager {
     /// either direction degenerates to a plain rectangle. # C: O(area)
     pub fn round_rect(&mut self, dc: u32, rect: Rect, ellipse_width: i32, ellipse_height: i32)
         -> Result<(), GdiError> {
+        if self.path_recording(dc)? {
+            self.path_round_rect(dc, (rect.left, rect.top, rect.right, rect.bottom), ellipse_width, ellipse_height)?;
+            return Ok(());
+        }
         let attr = self.dc_attr(dc)?;
         let Some(device) = Self::device_rect(&attr, rect) else { return Ok(()); };
         let origin = attr.lp_to_dp(Point { x: 0, y: 0 });
@@ -132,12 +141,95 @@ impl GdiManager {
         if kind == PIE { points.push(centre); }
         if points.len() < 2 { return Ok(()); }
         let closed = kind == CHORD || kind == PIE;
+        if self.path_recording(dc)? {
+            self.record_arc_path(dc, device, start_device, end_device, attr.page.arc_direction,
+                kind == ARC_TO, kind == PIE, closed)?;
+            if kind == ARC_TO {
+                if let Some(last) = points.last().copied() {
+                    let logical = attr.dp_to_lp(last);
+                    self.set_text_position_without_path(dc, (logical.x, logical.y))?;
+                }
+            }
+            return Ok(());
+        }
         self.draw_run(dc, &points, closed, closed)?;
         if kind == ARC_TO {
             if let Some(last) = points.last().copied() {
                 let logical = attr.dp_to_lp(last);
-                self.set_text_position(dc, (logical.x, logical.y))?;
+                self.set_text_position_without_path(dc, (logical.x, logical.y))?;
             }
+        }
+        Ok(())
+    }
+
+    fn record_arc_path(&mut self, dc: u32, rect: Rect, start: Point, end: Point, direction: u32,
+        join: bool, pie: bool, close: bool) -> Result<(), GdiError> {
+        let attr = self.dc_attr(dc)?;
+        let left = f64::from(rect.left);
+        let top = f64::from(rect.top);
+        let right = f64::from(rect.right - 1);
+        let bottom = f64::from(rect.bottom - 1);
+        let normalize = |point: Point| {
+            ((f64::from(point.x) - left) / (right - left) * 2.0 - 1.0,
+                (f64::from(point.y) - top) / (bottom - top) * 2.0 - 1.0)
+        };
+        let (sx, sy) = normalize(start);
+        let (ex, ey) = normalize(end);
+        let angle_start = atan2_approx(sy, sx);
+        let mut angle_end = atan2_approx(ey, ex);
+        let clockwise = direction == crate::win32_gdi::AD_CLOCKWISE;
+        if clockwise { if angle_end <= angle_start { angle_end += 2.0 * core::f64::consts::PI; } }
+        else if angle_end >= angle_start { angle_end -= 2.0 * core::f64::consts::PI; }
+        let point = |angle: f64| {
+            let (cos, sin) = cos_sin(angle);
+            Point { x: crate::win32_gdi::gdi_round(left + (right - left) * 0.5 * (cos + 1.0)),
+                y: crate::win32_gdi::gdi_round(top + (bottom - top) * 0.5 * (sin + 1.0)) }
+        };
+        let mut controls = Vec::new();
+        controls.try_reserve(15).map_err(|_| GdiError::HandleLimit)?;
+        let mut first = true;
+        let mut angle = angle_start;
+        while first || (clockwise && angle < angle_end) || (!clockwise && angle > angle_end) {
+            let boundary_quadrant = if clockwise {
+                floor_f64(angle / (core::f64::consts::PI / 2.0)) + 1.0
+            } else {
+                ceil_f64(angle / (core::f64::consts::PI / 2.0)) - 1.0
+            };
+            let quarter = core::f64::consts::PI / 2.0;
+            let mut boundary = boundary_quadrant * quarter;
+            if (boundary - angle).abs() < 0.05 { boundary += if clockwise { quarter } else { -quarter }; }
+            let next = if clockwise { boundary.min(angle_end) } else { boundary.max(angle_end) };
+            let half = (next - angle) / 2.0;
+            let a = if half.abs() < 1.0e-8 { 0.0 }
+                else { let (cos_half, sin_half) = cos_sin(half);
+                    4.0 / 3.0 * (1.0 - cos_half) / sin_half };
+            let (c0, s0) = cos_sin(angle);
+            let (c3, s3) = cos_sin(next);
+            let p3 = point(next);
+            let c1 = point_from_norm(left, top, right, bottom, c0 - a * s0, s0 + a * c0);
+            let c2 = point_from_norm(left, top, right, bottom, c3 + a * s3, s3 - a * c3);
+            controls.extend_from_slice(&[c1, c2, p3]);
+            angle = next;
+            first = false;
+            if (angle - angle_end).abs() < 1.0e-8 { break; }
+        }
+        let start = point(angle_start);
+        let controls: Vec<crate::win32_gdi::region::scan::Point> = controls.into_iter()
+            .map(|point| crate::win32_gdi::region::scan::Point { x: point.x, y: point.y }).collect();
+        if join {
+            let current = self.text_state(dc)?.attributes.current_position;
+            let current = attr.lp_to_dp(Point { x: current.0, y: current.1 });
+            if self.path_position(dc)? != (crate::win32_gdi::region::scan::Point { x: current.x, y: current.y }) {
+                self.path_record_move_to(dc, current.x, current.y)?;
+            }
+        }
+        self.path_curve_run(dc, crate::win32_gdi::region::scan::Point { x: start.x, y: start.y },
+            &controls, join, close && !pie)?;
+        if pie {
+            let centre = crate::win32_gdi::region::scan::Point {
+                x: ((rect.left + rect.right) / 2), y: ((rect.top + rect.bottom) / 2) };
+            self.path_line_to(dc, centre.x, centre.y)?;
+            self.close_figure(dc)?;
         }
         Ok(())
     }
@@ -163,7 +255,7 @@ impl GdiManager {
         let result = self.arc_internal(dc, ARC_TO, rect, first, last);
         self.set_arc_direction(dc, previous)?;
         result?;
-        self.set_text_position(dc, (last.x, last.y))?;
+        self.set_text_position_without_path(dc, (last.x, last.y))?;
         Ok(())
     }
 
@@ -172,6 +264,7 @@ impl GdiManager {
         let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
         let previous = self.dcs[index].1.attr.page.arc_direction;
         self.dcs[index].1.attr.page.arc_direction = direction;
+        self.dcs[index].1.paths.arc_clockwise = direction == crate::win32_gdi::AD_CLOCKWISE;
         Ok(previous)
     }
 
@@ -179,6 +272,17 @@ impl GdiManager {
     /// array, then move the current position to the last point. # C: O(N_points)
     pub fn poly_draw(&mut self, dc: u32, points: &[Point], types: &[u8]) -> Result<(), GdiError> {
         if points.len() != types.len() { return Err(GdiError::InvalidDimensions); }
+        if self.path_recording(dc)? {
+            let previous = self.text_state(dc)?.attributes.current_position;
+            let result = self.path_poly_draw(dc, points, types);
+            let position = if result.is_ok() {
+                points.last().copied().map(|point| (point.x, point.y))
+            } else {
+                Some(previous)
+            };
+            if let Some(position) = position { self.set_text_position_without_path(dc, position)?; }
+            return result.map(|_| ());
+        }
         validate_poly_draw(types)?;
         let attr = self.dc_attr(dc)?;
         let position = self.text_state(dc)?.attributes.current_position;
@@ -247,7 +351,18 @@ impl GdiManager {
                     device.try_reserve(run.len()).map_err(|_| GdiError::HandleLimit)?;
                     for point in run { device.push(attr.lp_to_dp(*point)); }
                     let polygon = function == POLY_POLYGON;
+                    if self.path_recording(dc)? {
+                        if device.len() >= 2 {
+                            self.path_move_to(dc, device[0].x, device[0].y)?;
+                            for point in &device[1..] { self.path_line_to(dc, point.x, point.y)?; }
+                            if polygon { self.close_figure(dc)?; }
+                        }
+                        continue;
+                    }
                     self.draw_run_with_pen(dc, &device, polygon, polygon, pen)?;
+                }
+                if function == POLY_POLYGON || shared.is_none() {
+                    if let Some(last) = points.last() { self.set_text_position_without_path(dc, (last.x, last.y))?; }
                 }
                 Ok(())
             }
@@ -265,6 +380,34 @@ impl GdiManager {
                 device.try_reserve(count + 1).map_err(|_| GdiError::HandleLimit)?;
                 if function != POLY_BEZIER { device.push(attr.lp_to_dp(Point { x: position.0, y: position.1 })); }
                 for point in points { device.push(attr.lp_to_dp(*point)); }
+                if self.path_recording(dc)? {
+                    match function {
+                        POLYLINE_TO => {
+                            self.path_move_to(dc, device[0].x, device[0].y)?;
+                            for point in &device[1..] { self.path_line_to(dc, point.x, point.y)?; }
+                        }
+                        POLY_BEZIER => {
+                            let controls: Vec<crate::win32_gdi::region::scan::Point> = device[1..].iter()
+                                .map(|point| crate::win32_gdi::region::scan::Point { x: point.x, y: point.y }).collect();
+                            let start = device[0];
+                            self.path_move_to(dc, start.x, start.y)?;
+                            self.path_curve_run(dc, crate::win32_gdi::region::scan::Point { x: start.x, y: start.y },
+                                &controls, false, false)?;
+                        }
+                        POLY_BEZIER_TO => {
+                            let controls: Vec<crate::win32_gdi::region::scan::Point> = device[1..].iter()
+                                .map(|point| crate::win32_gdi::region::scan::Point { x: point.x, y: point.y }).collect();
+                            let start = self.path_position(dc)?;
+                            self.path_curve_new_stroke(dc,
+                                crate::win32_gdi::region::scan::Point { x: start.x, y: start.y }, &controls, false)?;
+                        }
+                        _ => return Err(GdiError::InvalidDimensions),
+                    }
+                    if shared.is_none() {
+                        if let Some(last) = points.last() { self.set_text_position_without_path(dc, (last.x, last.y))?; }
+                    }
+                    return Ok(());
+                }
                 let run = if function == POLYLINE_TO { device } else { flatten_bezier(&device)? };
                 self.draw_run_with_pen(dc, &run, false, false, pen)?;
                 if shared.is_none() {
@@ -283,7 +426,7 @@ fn validate_poly_draw(types: &[u8]) -> Result<(), GdiError> {
     let mut index = 0;
     while index < types.len() {
         match types[index] {
-            PT_MOVETO | PT_LINETO | PT_LINETO_CLOSE => {}
+            PT_MOVETO | PT_MOVETO_CLOSE | PT_LINETO | PT_LINETO_CLOSE => {}
             PT_BEZIERTO => {
                 if index + 2 >= types.len() { return Err(GdiError::InvalidDimensions); }
                 if types[index + 1] != PT_BEZIERTO { return Err(GdiError::InvalidDimensions); }
@@ -298,6 +441,7 @@ fn validate_poly_draw(types: &[u8]) -> Result<(), GdiError> {
 }
 
 const PT_LINETO_CLOSE: u8 = PT_LINETO | PT_CLOSEFIGURE;
+const PT_MOVETO_CLOSE: u8 = PT_MOVETO | PT_CLOSEFIGURE;
 
 /// Cosine and sine of an angle in radians, by range reduction onto a Taylor
 /// series over a quarter turn. No floating-point library is linked into the

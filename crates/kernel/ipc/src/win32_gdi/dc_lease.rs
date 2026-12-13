@@ -60,6 +60,32 @@ pub fn dc_lease_flags(mut flags: u32, style: u32, class_style: u32, parent_style
 }
 
 impl GdiManager {
+    /// Active aliases into a backing that is about to change need a fresh GUI
+    /// lease snapshot after the geometry commit. # C: O(DCs)
+    pub fn active_leases_for_backing(&self, backing: u32) -> Vec<(u32, u32, u32, u32)> {
+        self.dcs.iter().filter_map(|(dc, state)| {
+            let lease = state.lease.as_ref().filter(|lease| lease.active && lease.backing == backing)?;
+            Some((*dc, lease.hwnd, lease.flags, backing))
+        }).collect()
+    }
+
+    /// Replace one active alias's GUI-derived geometry without touching its
+    /// application attributes or selected objects. # C: O(DCs + region)
+    pub fn refresh_dc_lease(&mut self, dc: u32, backing: u32, hwnd: u32, origin: (i32, i32), width: i32,
+        height: i32, visible: PaintRegion) -> Result<(), GdiError> {
+        if width < 0 || height < 0 { return Err(GdiError::InvalidDimensions); }
+        let state = &mut self.dcs.iter_mut().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
+        let lease = state.lease.as_mut().filter(|lease| lease.active && lease.backing == backing)
+            .ok_or(GdiError::NoSuchObject)?;
+        lease.hwnd = hwnd; lease.origin = origin; lease.visible = visible;
+        state.width = width; state.height = height; state.attr.set_vis_rect(width, height);
+        // A resize invalidates the old BeginPaint coverage. The GUI snapshot
+        // is the new DCE clip; keeping the old update rectangle leaves a
+        // resized class/window DC stuck at its pre-resize bounds.
+        state.paint_clip = None;
+        Ok(())
+    }
+
     /// Canonical release policy; queried before disabling the lease. # C: O(DCs)
     pub fn dc_lease_resets_on_release(&self, dc:u32)->Result<bool,GdiError>{
         let state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;

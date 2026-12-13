@@ -9,6 +9,13 @@ pub(crate) fn position_preserve_for_current(hwnd:u32,old_window:WindowRect,new_w
     let current=sched::live::current().filter(|c|c.is_nt_personality()).ok_or(STATUS_INVALID_HANDLE)?;
     let _gate=lifecycle::ClientGate::acquire_current().map_err(|_|STATUS_INVALID_HANDLE)?;
     if crate::nt_window::window_rect_for_current(hwnd).map(|(rect,_)|rect)!=Some(new_window){return Err(STATUS_INVALID_HANDLE);}
+    let aliases={
+        let entries=GDI.lock();
+        entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&current.thread_group))).and_then(|e|{
+            let backing=e.state.window_dc(hwnd)?;
+            Some(e.state.active_leases_for_backing(backing))
+        }).unwrap_or_default()
+    };
     let projection={
         let mut entries=GDI.lock();
         let Some(entry)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&current.thread_group)))else{return Ok(());};
@@ -21,5 +28,13 @@ pub(crate) fn position_preserve_for_current(hwnd:u32,old_window:WindowRect,new_w
         }
     };
     if let Some((binding,dc,width,height))=projection{binding.update_dc_dimensions(dc,width,height).map_err(|_|STATUS_INVALID_HANDLE)?;}
+    for (dc,alias,lease_flags,backing) in aliases {
+        let Some(context)=crate::nt_window::dc_lease_context_for_current(alias,lease_flags) else {continue;};
+        if context.backing_hwnd!=hwnd {continue;}
+        let mut entries=GDI.lock();
+        let Some(entry)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&current.thread_group))) else {continue;};
+        entry.state.refresh_dc_lease(dc,backing,context.hwnd,context.origin,context.logical_width,context.logical_height,context.visible)
+            .map_err(|_|STATUS_INVALID_HANDLE)?;
+    }
     Ok(())
 }

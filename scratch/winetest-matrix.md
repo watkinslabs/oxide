@@ -1,4 +1,473 @@
+## B4208 GDI metafile path-routing trace — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+The bounded ordinal trace confirms `StrokeAndFillPath` reaches the enhanced
+metafile DC, but the owner reports no consumable closed path after `GetPath`
+and the deliberately failing second `EndPath`. This identifies the remaining
+failure as client-page/path-state synchronization, not missing ordinal routing.
+Raw evidence: /home/nd/oxide/lane-scratch/B4208-gdi-metafile-trace/{baseline,oxide}/results.tsv.
+
+## B4219 GDI metafile pending-path fix — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 2/5 | 0/5 | 33862 |
+
+The canonical GDI owner now retains one-shot EMF path readiness separately
+from the path-vector shadow. This fixes the EMF `StrokeAndFillPath` failure;
+the remaining failures are outline-font `GetPath` and the EMF path count.
+Raw evidence: /home/nd/oxide/lane-scratch/B4219-gdi-metafile-pending-path/{baseline,oxide}/results.tsv.
+
+## B4217 GDI metafile raw-state opcode trace — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+A trace of raw `SaveDC`/`RestoreDC` calls found no hidden state opcode on the
+target HDC between `GetPath` and `StrokeAndFillPath`; the probe was discarded.
+Raw evidence: /home/nd/oxide/lane-scratch/B4217-gdi-metafile-state-norm/{baseline,oxide}/results.tsv.
+
+## B4215 GDI metafile closed-path shadow experiment — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+Adding a one-shot closed-path shadow marker did not change the result and was
+discarded. The remaining failures are still outline-font `GetPath`, the EMF
+path count, and `StrokeAndFillPath`. Raw evidence:
+/home/nd/oxide/lane-scratch/B4215-gdi-metafile-closed-ready/{baseline,oxide}/results.tsv.
+
+## B4207 GDI pen priority validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:pen | 0/0 | 0/0 | 907 |
+
+The pen priority row is fully green against the Wine baseline. Raw evidence:
+/home/nd/oxide/lane-scratch/B4207-gdi-pen-rerun/{baseline,oxide}/results.tsv.
+
+## B4206 GDI metafile owner-routing validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+Moving the EMF decision into the canonical owner transaction did not change
+the result. The remaining failures are still outline-font `GetPath` and EMF
+path `StrokeAndFillPath`; that routing experiment was discarded. Raw evidence:
+/home/nd/oxide/lane-scratch/B4206-gdi-metafile-owner-path/{baseline,oxide}/results.tsv.
+
+## B4205 GDI metafile closed-path consume rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+The closed EMF path is consumed without flattening before the client-side
+stroke/fill record. The count is unchanged, leaving the outline-font `GetPath`
+case and the EMF path `StrokeAndFillPath` case. Raw evidence:
+/home/nd/oxide/lane-scratch/B4205-gdi-metafile-path-consume/{baseline,oxide}/results.tsv.
+
+## B4204 GDI metafile parallelogram-blit rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 3/5 | 0/5 | 33862 |
+
+`PlgBlt` now admits non-axis-aligned geometry on an enhanced-metafile DC for
+client-side EMF recording. Raw evidence:
+/home/nd/oxide/lane-scratch/B4204-gdi-metafile-plg/{baseline,oxide}/results.tsv.
+
+## B4203 GDI metafile path-owner rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 4/5 | 0/5 | 33862 |
+
+The EMF text admission fix remains effective. The remaining failures are the
+outline-font `GetPath` case, the EMF path `StrokeAndFillPath` case, and
+`PlgBlt`; the path-owner bypass is covered by the hosted GDI regression test.
+Raw evidence: /home/nd/oxide/lane-scratch/B4203-gdi-metafile-path/{baseline,oxide}/results.tsv.
+
+## B4202 GDI metafile text-admission rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 4/5 | 0/5 | 33862 |
+
+Metafile `ExtTextOutW` now admits client-side EMF records instead of entering
+the raster font backend. The six repeated text failures are gone. Raw
+evidence: /home/nd/oxide/lane-scratch/B4202-gdi-metafile-text/{baseline,oxide}/results.tsv.
+
+## B4201 GDI metafile priority rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 10/5 | 0/5 | 33862 |
+
+Ten real failures remain: six `ExtTextOutW` recording calls, one EMF path
+size/readback case, one `StrokeAndFillPath`, one `PlgBlt`, and one related
+conversion check. The repeated first failure is `metafile.c:420`; this is now
+the next actionable GDI drawing cluster. Raw evidence:
+/home/nd/oxide/lane-scratch/B4201-gdi-metafile-rerun/{baseline,oxide}/results.tsv.
+
+## B4200 GDI object validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:gdiobj | 2/0 | 0/2 | 170 |
+
+Both Oxide failures are Wine `todo_wine` cases whose values now succeed:
+the process id is reported correctly. No non-todo object failure remains.
+Raw evidence: /home/nd/oxide/lane-scratch/B4200-gdi-gdiobj-rerun/{baseline,oxide}/results.tsv.
+
+## B4198 GDI device-context priority rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:dc | 4/4 | 0/6 | 1658/1657 |
+
+The four real failures are `DescribePixelFormat` on a memory DC. The kernel
+`NtGdiDescribePixelFormat` ordinal is intentionally a zero-return stub in the
+reference; the passing host result comes from Wine's OpenGL pixel-format
+provider, which is absent in the Oxide image. The remaining differences are
+TODO-only behavior. Raw evidence: /home/nd/oxide/lane-scratch/B4198-gdi-dc-rerun/{baseline,oxide}/results.tsv.
+
+## B4197 GDI clipping validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:clipping | 3/0 | 0/3 | 129 |
+
+All three Oxide failures are Wine `todo_wine` cases that now succeed: the
+short RGNDATA buffer is rejected with `ERROR_INVALID_PARAMETER`, and the
+truncated two-rectangle buffer is rejected while preserving `LastError`.
+There are no non-todo clipping failures. Raw evidence:
+/home/nd/oxide/lane-scratch/B4197-gdi-clipping-rerun/{baseline,oxide}/results.tsv.
+
+## B4196 GDI path full-function cursor ownership rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 0/0 | 0/0 | 2152 |
+
+The complete Wine path unit now matches baseline. Path recording preserves
+native arc cubics, explicit PolylineTo/PolyBezier stroke boundaries, and the
+recorded-path cursor across PolyPolygon followed by PolyBezierTo.
+Raw evidence: /home/nd/oxide/lane-scratch/B4196-gdi-path-cursor-split/{baseline,oxide}/results.tsv.
+
+## B4186 GDI path quadrant-split arc and AngleArc cursor rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 114/3 | 0/0 | 2052 |
+
+The path recorder now follows the reference arc construction: one cubic per
+ellipse quadrant, with ArcTo and AngleArc cursor updates kept out of the path
+move state. `arcto_path` and `anglearc_path` pass; the remaining failures are
+in `all_funcs_path`, primarily mixed PolyBezier/PolyPolygon path ordering.
+Raw evidence: /home/nd/oxide/lane-scratch/B4186-gdi-path-anglearc-cursor/{baseline,oxide}/results.tsv.
+
+## B4180 GDI generic polyline path-recording experiment — reverted — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 176/4 | 0/0 | 2013 |
+
+Recording every internal pen polyline changed ArcTo and AngleArc flattened
+samples into hundreds of line entries. The wiring was replaced with entry-point
+path capture and the regression is retained only as negative evidence.
+Raw evidence: /home/nd/oxide/lane-scratch/B4180-gdi-path-polyline-widen/{baseline,oxide}/results.tsv.
+
+## B4178 GDI empty closed-path error rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 56/3 | 0/0 | 1855 |
+
+Empty closed paths now preserve LastError on conversion refusal, while missing/open paths report `ERROR_CAN_NOT_COMPLETE`. The four B4177 wrong-error failures are gone. Raw evidence: /home/nd/oxide/lane-scratch/B4178-gdi-path-empty-errors/{baseline,oxide}/results.tsv.
+
+## B4177 GDI path error-state and empty-path rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 60/3 | 0/0 | 1855 |
+
+Path failures now report `ERROR_CAN_NOT_COMPLETE`, and empty closed FillPath/StrokeAndFillPath consume successfully. Raw evidence: /home/nd/oxide/lane-scratch/B4177-gdi-path-error-state/{baseline,oxide}/results.tsv.
+
+## B4176 GDI PolyDraw consecutive-moveto rerun — 2026-12-13
+
+Focused result from the full runner before its unrelated guest allocator fault:
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 76/15 | 0/0 | 1855 |
+
+The consecutive-moveto PolyDraw mismatch is gone: the prior 79 failures included a path-size mismatch and two final-entry mismatches; this rerun has neither. The run reached 120/233 units, then the guest halted on a 13,474,656-byte allocation failure while starting a later user32 test, so it is not a complete-suite acceptance result. Raw evidence: /home/nd/oxide/lane-scratch/winetest/run/share/out/results-gdi32.tsv and /home/nd/oxide/lane-scratch/winetest/run/boot/uart.log.
+
+## B4175 GDI PolyDraw rollback-cursor rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 79/12 | 0/0 | 1854 |
+
+Invalid PolyDraw prefixes now retain admitted path points while restoring the DC cursor on failure. Raw evidence: /home/nd/oxide/lane-scratch/B4175-gdi-path-polydraw-rollback-cursor/{baseline,oxide}/results.tsv.
+
+## B4174 GDI PolyDraw partial-prefix rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 92/12 | 0/0 | 1842 |
+
+## B4173 GDI MoveToEx owner-projection rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 100/12 | 0/0 | 1839 |
+
+## B4172 GDI close/restart cursor rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 107/12 | 0/0 | 1834 |
+
+## B4171 GDI projected Begin/End path rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 109/12 | 0/0 | 1849 |
+
+## B4170 GDI text projection import/export rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 110/12 | 0/0 | 1849 |
+
+## B4169 GDI typed PolyDraw first recording rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 119/12 | 0/0 | 1849 |
+
+## B4168 GDI advanced-mode degenerate-figure rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---|---:|---:|
+| gdi32:path | 88/12 | 0/0 | 1790 |
+
+## Current full matrix snapshot
+
+Warning: truncated output (original token count: 30731)
+Total output lines: 1709
+
+## B4167 GDI rectangle constructor experiment — 2026-12-13
+
+Focused Wine 11.16 result (Oxide vs baseline):
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 296/12 | 0/1 | 1609 |
+
+Allowing degenerate rectangles to record four points regressed the focused result from B4166's 228 failures to 296, so that experiment is reverted. Raw evidence: /home/nd/oxide/lane-scratch/B4167-gdi-path-rectangle-constructors/{baseline,oxide}/results.tsv.
+
+## B4166 GDI path page-state sync — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 228/12 | 0/1 | 1577 |
+
+The page-state synchronization reduced the prior B4164 result from 298 failures to 228 by keeping the path arc direction aligned with the active DC attributes. Raw evidence: /home/nd/oxide/lane-scratch/B4166-gdi-path-page-sync/{baseline,oxide}/results.tsv.
+
+## B4165 GDI PolyDraw recording branch — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 319/4 | 0/1 |
+
+The typed PolyDraw recording attempt regressed the focused path result and was reverted.
+
+## B4164 GDI curve direction sync — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 298/13 | 0/1 |
+
+Arc-direction synchronization reduced the B4163 result; raw evidence: /home/nd/oxide/lane-scratch/B4164-gdi-path-arc-direction/{baseline,oxide}/results.tsv.
+
+## B4163 GDI curve constructors — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 423/4 | 0/1 |
+
+Device-space curve constructor work reduced the earlier B4161 result; raw evidence: /home/nd/oxide/lane-scratch/B4163-gdi-path-curves/{baseline,oxide}/results.tsv.
+
+## B4162 GDI path recording branch — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 984/12 | 0/1 |
+
+The explicit device-space recording attempt regressed the path suite and was reverted; raw evidence: /home/nd/oxide/lane-scratch/B4162-gdi-path-device-recording/{baseline,oxide}/results.tsv.
+
+## Current full matrix snapshot
+
 # Wine conformance matrix
+
+Status: MEASURED 2026-12-13. Suite: Wine conformance tests (Wine version 11.16), x86_64 PE, per-unit timeout 180s, 1 modules in parallel. oxide = one headless gnome boot, native PE start; baseline = same build on host Linux (Xvfb). Raw logs: /home/nd/oxide/lane-scratch/B4166-gdi-path-page-sync.
+
+## 1
+
+Per module. Outcome per unit: pass = exit 0 + summary; fail = failed checks; crash = no parent summary or abnormal exit; timeout = per-unit deadline; not-run = never reached.
+
+| Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| gdi32 | 1 | 0 | 1 | 0 | 0 | 0 | 228 | 1 | 0 | 0 | 0 | 0 | 0% | 100% |
+| **total** | 1 | 0 | 1 | 0 | 0 | 0 | 228 | 1 | 0 | 0 | 0 | 0 | 0% | 100% |
+
+Checks executed: oxide 1577 / baseline 2152.
+
+Oxide reported 0 skips and 0 successful exits with zero checks.
+
+Baseline reported 0 skips and 0 successful exits with zero checks.
+
+## 2
+
+Oxide-only failures, ranked (1 units; lost units first, then by excess failed checks; top 60).
+
+| # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |
+|---|---|---|---|---|---|---|
+| 1 | gdi32:path | fail | pass | 228 | path.c:228 | path.c:74: Test failed: WidenPath failed error 203 |
+
+## 3
+
+Oxide-only units per module.
+
+| Module | lost (crash/timeout/not-run) | failing | units |
+|---|---|---|---|
+| gdi32 | 0 | 1 | path(fail) |
+
+## Acceptance failures
+
+Includes failures shared with stock Wine and empty runtime tests. Generated packing tests use compile-time assertions and must return clean summaries on both systems.
+
+| Unit | Oxide | Stock Wine | Oxide checks | Skipped |
+|---|---|---|---|---|
+| gdi32:path | fail | pass | 1577 | 0 |
+## B4161 GDI path device-space investigation — 2026-12-13
+
+Focused Wine 11.16 result (Oxide vs baseline):
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 202/4 | 0/1 |
+
+The attempted path-recording coordinate conversion passed 36/36 IPC path tests but did not reduce the Wine failure count; the conversion was reverted pending a complete fix for mixed logical/device callers. Raw evidence: /home/nd/oxide/lane-scratch/B4161-gdi-path-device-map/{baseline,oxide}/results.tsv.
+
+## B4160 GDI priority rerun — 2026-12-13
+
+Focused Wine 11.16 result (Oxide vs baseline):
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:clipping | 3/12 | 0/1 |
+| gdi32:dc | 4/5 | 0/0 |
+| gdi32:gdiobj | 2/2 | 0/0 |
+| gdi32:mapping | 0/3 | 0/0 |
+| gdi32:metafile | 13/4 | 0/0 |
+| gdi32:path | 202/3 | 0/0 |
+| gdi32:pen | 0/2 | 0/0 |
+
+Raw evidence: /home/nd/oxide/lane-scratch/B4160-gdi-priority/{baseline,oxide}/results.tsv.
+
+# B4159 GDI DCE resize follow-up — 2026-12-13
+
+Focused Wine 11.16 result: the active private/class DC resize case now reports the new 200x200 client clip (the prior dce.c:482 stale 50x50 failure is gone). The transformed ScrollWindow case remains failing at dce.c:603; Oxide reports 2 failed checks / 6 todo checks in user32:dce versus baseline 0 failed / 1 todo. Raw evidence: /home/nd/oxide/lane-scratch/B4159-dce-final4/{baseline,oxide}/results.tsv and oxide/logs/user32/dce.log.
+
+## B4158 MUI resource rerun, 2026-12-13
+
+The focused `kernel32:resource` rerun now passes the previously blocking MUI path. Stock Wine passed the matched unit (`0` failures, `1` todo); Oxide passed with `0` failures and `12` todos in `mui-rerun11`, exiting normally with `0x00000000`. The root cause was the generated resource PE declaring a `SizeOfHeaders` shorter than its present section table; PE admission now maps the actual header extent through that table. The request-69 private server gate and image-resource policy remain covered for the separate private route.
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4158/mui-rerun11/{baseline,oxide}/results.tsv` and `oxide/logs/kernel32/resource.log`.
+
+# KI-1874 loader admission probe, 2026-12-12
+
+The focused `loader_admission` PE probe passed on both sides: Oxide 12/12 and
+stock Wine 12/12. A valid generated AMD64 DLL succeeded through both
+`NtCreateSection(SEC_IMAGE)` and `LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES)`,
+including the reference test's move-to-long-name, `GetShortPathNameA`, and
+`LoadLibraryA(short_path)` sequence. The malformed-file case returned Win32
+error 193 on both sides; stock returned `STATUS_INVALID_IMAGE_NOT_MZ` and
+Oxide returned `STATUS_INVALID_IMAGE_FORMAT`, which are distinct NT statuses
+with the same DOS error. An empty `LOAD_LIBRARY_AS_DATAFILE` also returned
+`ERROR_FILE_INVALID` (1006) on both. The recorded KI-1874 valid-image
+`kernel32:loader` failure therefore is not generic image admission,
+short-name resolution, or the empty-datafile path; it remains a
+runtime-loader/test-fixture issue requiring isolation from the other loader
+cases.
+
+Raw logs: ../lane-scratch/B4158/ki1874-empty-datafile/{baseline,oxide}/logs/probe/loader_admission.log.
+
+## B4158 PE resource-directory extent, 2026-12-12
+
+The shared PE directory reader previously rejected a resource directory whose
+declared extent exactly filled its mapped section. The reference resource
+writer emits that valid layout. `pe` now admits the full-span case; the
+positive-control test fails with the old strict boundary, and the complete
+hosted PE suite passes 138/138. Both kernel target checks pass. This repairs
+resource discovery input without claiming the full `kernel32:resource` unit,
+which still needs a matched guest run.
+
+The retained B4119 `msi_profile` comparison independently passed the generic
+version-resource rewrite on both sides: `BeginUpdateResource`, `UpdateResource`
+for `RT_VERSION`, `EndUpdateResource`, raw file-byte verification, and the
+version-info reread all reported zero failures. Raw logs:
+`../lane-scratch/B4119/boot3/{baseline,oxide}/logs/probe/msi_profile.log`.
+
+Evidence: `cargo test -p pe --lib` (138 passed),
+`cargo run -q -p xtask -- kernel --arch x86_64 --check`, and the same command
+for `aarch64`.
+
+## B4158 foreign-machine resource views, 2026-12-12
+
+The retained B4139 `kernel32:resource` run shows the core resource rewrite
+checks passing before the late MUI cases; the remaining Oxide failures are
+`GetFileMUIInfo` returning Win32 error 193 and then the unit crashing. Wine's
+MUI implementation loads its generated I386 PE with
+`LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE`, which maps it as
+`PAGE_READONLY | SEC_IMAGE`. Oxide previously applied the executable-image
+machine-mismatch status to that read-only view, so the resource module could
+not be opened. The NT image-view policy now permits foreign-machine,
+non-executable resource views while retaining the mismatch for executable
+views. The hosted syscall policy test passes 14/14, and both kernel target
+
+checks pass.
+
+This narrows the next guest priority to rerunning the MUI tail and then
+isolating the independent `kernel32:module` and `kernel32:loader` failures;
+it does not close KI-1874 yet. Raw retained logs:
+`../lane-scratch/B4139/wine/{baseline,oxide}/logs/kernel32/resource.log`.
+
+# Wine conformance matrix
+
+## B4158 NT module information, 2026-12-12
+
+The focused module_info PE probe ran through the existing stock-Wine/Oxide
+comparison harness with one serial x86_64 guest. Both sides passed all
+portable checks: Oxide 22/22 and stock Wine 32/32 for
+SystemModuleInformation (11) and SystemModuleInformationEx (77). The probe
+checked size queries, short-buffer STATUS_INFO_LENGTH_MISMATCH, exact
+buffers, fixed-record bounds, extended links and the zero-offset terminator.
+The broader ntdll:info unit still crashed before reaching this class at
+info.c:686 (TebBaseAddress for winedevice.exe), so KI-1170 is validated by
+the focused probe rather than that unit.
+
+Raw logs: ../lane-scratch/B4158/{module-info2,ntdll-info}.
 
 ## B4157 Metafile clipping and pattern brushes, 2026-12-12
 
@@ -27,6 +496,7 @@ Oxide x64 GNOME KVM at a2ae7fc5c passed 23/29 selected units across
 Both finished without crashes or timeouts and passed all 87 dc_restore
 checks for nested saves and the final EMF header. The other 27 existing
 units matched B4155 on check, skip and failure counts. No new failing
+
 locations appeared.
 
 The first boot cleared two shared state failures. The final boot also
@@ -77,6 +547,7 @@ See `../lane-scratch/B4154/{vm,vm2,vm3,result3.md,verify.py,summary.txt}`.
 | gdi32:metafile | 62 | 0 | EMF recording and state restoration, KI-2058 |
 | gdi32:gdiobj | 17 | 1 | Object records and UnrealizeObject, KI-2396 |
 | gdi32:bitmap | 0 | 7 | Fixed D3DKMT selection |
+
 | gdi32:clipping | 0 | 2 | Verify short-header last error, KI-2383 |
 | Total | 83 | 12 | 95 raw Wine failures |
 
@@ -127,6 +598,7 @@ The final boot reused the stock run from the first B4153 build.
 | GradientFill | 8 | 2 | 0 |
 | Creation and metadata | 3 | 0 | 0 |
 | D3DKMTCreateDCFromMemory | 108 | 108 | 108 |
+
 | Total | 186 | 112 | 108 |
 
 KI-2394 cleared. The final build distinguishes reversed viewports from
@@ -177,6 +649,7 @@ including clipping (2 unexpected successes), dc (14 failures) and gdiobj
 KI-2394 still covers GetDIBits and selected DDBs (37), alpha blend (21),
 stretch (9), gradient (8) and bitmap creation or metadata (3). KI-2397
 tracks the 108 memory DC failures separately. Check storage ownership
+
 and destruction before adding D3DKMT entry points.
 
 Hosted checks passed 2,012 IPC, 1,879 NT, 102 pen and call surface, and
@@ -227,6 +700,7 @@ All three finished on Oxide. The different parent counts need follow-up.
 | GDI32 unit | Oxide checks | Failures | Stock checks | Issues |
 |---|---:|---:|---:|---|
 | bitmap | 1,545,381 | 2,910 | 1,549,034 | KI-2392 through KI-2394 |
+
 | dc | 1,652 | 14 | 1,657 | KI-2395 |
 | gdiobj | 170 | 18 | 170 | KI-2396 |
 
@@ -277,6 +751,7 @@ stock passed 15/15. Both passed the 32 new raw pixel checks and the
 
 | DIB failures by operation | B4148 | B4149 |
 |---|---:|---:|
+
 | GradientFill, eight direct-color formats | 16 | 0 |
 | AlphaBlend to 4/8-bit palettes | 19 | 0 |
 | BitBlt from direct color to 8-bit palettes | 16 | 0 |
@@ -327,6 +802,7 @@ Final VM and stock each executed 2,383,846 parent checks. Oxide passed
 The 2,369,703-check DIB unit dropped from 150 to 100 failures. Only the
 two text comparisons changed, each from 25 to zero (KI-2386). The 100
 graphics hashes and two clipping successes inside todo remain. The probe
+
 checks internal glyph consistency. Its sample run measured 43 pixels on
 Oxide and 42 on stock, so exact cross-system font metrics remain open
 (KI-2364).
@@ -376,6 +852,7 @@ gradients and 12 monochrome destination blits (KI-2167). Check gradient
 channel precision before quantization and alpha handling. The other 50
 failures compare text pixels (KI-2386). Clipping still reports two
 unexpected successes. Track the short header last error under KI-2383.
+
 
 Hosted runs passed 1,979 IPC tests, 1,877 syscall tests filtered by
 `nt_`, 40 client ABI tests, 9 pen integration checks and 91 Windows
@@ -427,6 +904,7 @@ Windows call surface checks. This run did not launch Office or games.
 
 The x64 GNOME guest ran native Wine 11.16 PE units and probes. Stock Wine
 ran the same binaries under Xvfb. The report and raw logs are under
+
 `../lane-scratch/B4145/{result.md,vm}`. Repeat B4144 with
 `WINETEST_PROBES=clip_map,blit_map` and the same seven Wine units.
 
@@ -477,6 +955,7 @@ retains six extra bitmap color todos (KI-2380).
 All eight mapping failures concern RTL clip state (KI-2381). Clipping
 includes two unexpected successes inside Wine todos, two failed region
 checks around ExtCreateRegion (KI-0494), and incorrect default memory DC
+
 bounds (KI-2382). Stock clipping executed 129 checks. All final main
 summaries reported zero skips. Hosted checks passed for 613 GDI cases,
 22 client cases including pinned C headers, and 30 syscall cases.
@@ -527,6 +1006,7 @@ The broader B4140 comparison remains the last complete core run.
   constructor as the desktop reserved NULL. Both direct queries now fail
   with error 1402 and WIC returns 0x8007057a with no image.
 - KI-2379. Invalid window information, geometry and thread queries now
+
   return zero with error 1400. IsWindow(NULL) preserves last error.
   All 16 checks passed on live, null, unknown and destroyed handles as
   applicable. The long user32:win test was not rerun.
@@ -577,6 +1057,7 @@ Host memory pressure during the later units and shared desktop state
 | windowscodecs | 15 | 14 | 1 | 0 | 0 | 0 | 10 | 15 | 0 | 0 | 0 | 0 | 93% | 100% |
 | comdlg32 | 5 | 4 | 1 | 0 | 0 | 0 | 2 | 5 | 0 | 0 | 0 | 0 | 80% | 100% |
 | urlmon | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 0 | 100% | 100% |
+
 | shlwapi | 11 | 11 | 0 | 0 | 0 | 0 | 0 | 11 | 0 | 0 | 0 | 0 | 100% | 100% |
 | shell32 | 19 | 12 | 6 | 0 | 1 | 0 | 13 | 16 | 3 | 0 | 0 | 62 | 63% | 84% |
 | comctl32 | 29 | 15 | 12 | 1 | 1 | 0 | 244 | 29 | 0 | 0 | 0 | 0 | 52% | 100% |
@@ -627,6 +1108,7 @@ the sequential runner and remaining work.
 | comctl32:edit | timeout | pass | 0 | 0 |
 | comctl32:header | fail | pass | 1053 | 0 |
 | comctl32:imagelist | fail | pass | 11030 | 0 |
+
 | comctl32:listview | fail | pass | 10997 | 0 |
 | comctl32:propsheet | fail | pass | 1217 | 0 |
 | comctl32:rebar | fail | pass | 1378 | 1 |
@@ -677,6 +1159,7 @@ the sequential runner and remaining work.
 | ntdll:info | crash | pass | 0 | 0 |
 | ntdll:om | fail | pass | 7742 | 1 |
 | ntdll:pipe | fail | pass | 2378 | 0 |
+
 | ntdll:reg | fail | pass | 4150 | 0 |
 | ntdll:thread | fail | pass | 49 | 0 |
 | ntdll:threadpool | fail | fail | 4721 | 0 |
@@ -727,6 +1210,7 @@ Coverage of this run. The boot was cut early by operator decision; 93 of 233 uni
 
 | Module | Units | oxide data | baseline pass |
 |---|---|---|---|
+
 | ntdll, kernel32, kernelbase, advapi32 | 78 | full output, every unit | see §1 |
 | user32 | 4 of 24 | full output for 4 units; rest not measured | 19/24 |
 | gdi32 | 4 of 14 | full output for 4 units; rest not measured | 14/14 |
@@ -777,6 +1261,7 @@ Oxide-only failures, ranked (61 units; lost units first, then by excess failed c
 | 16 | kernel32:thread | timeout | fail | 0 | thread.c:2 | thread.c:2377: Test succeeded inside todo block: for info 16 expected STATUS_ACCESS_DENIED, got c0000022 (ret_len 0) |
 | 17 | kernel32:virtual | crash | pass | 0 | virtual.c:3810 | virtual.c:4567: Test failed: *p = deadbeef, expected 0 |
 | 18 | ntdll:alpc | crash | pass | 0 | alpc.c:12 | alpc.c:389: Test failed: Got unexpected status 0xc000001c. |
+
 | 19 | ntdll:file | crash | fail | 0 | file.c:248 | file.c:5051: Test failed: expected STATUS_OBJECT_TYPE_MISMATCH, got 0xc000000d |
 | 20 | ntdll:info | crash | pass | 0 | info.c:694 | info.c:667: Test failed: extended 1: i 0 (L"services.exe"): Unexpected TID low bits: 0000000000001139 |
 | 21 | ntdll:pipe | crash | pass | 0 | pipe.c:1 | pipe.c:291: Test failed: NtQueryInformationFile returned 0 |
@@ -827,6 +1312,7 @@ Oxide-only units per module.
 | Module | lost (crash/timeout/not-run) | failing | units |
 |---|---|---|---|
 | kernel32 | 13 | 13 | change(crash) debugger(timeout) fiber(crash) file(timeout) heap(crash) loader(timeout) module(crash) pipe(crash) process(timeout) resource(crash) sync(crash) thread(timeout) virtual(crash) locale(fail) mailslot(fail) actctx(fail) time(fail) volume(fail) directory(fail) path(fail) profile(fail) console(fail) atom(fail) drive(fail) environ(fail) power(fail) |
+
 | ntdll | 9 | 9 | alpc(crash) file(crash) info(crash) pipe(crash) rtl(crash) sync(timeout) thread(timeout) threadpool(timeout) virtual(crash) om(fail) directory(fail) wow64(fail) reg(fail) time(fail) path(fail) atom(fail) change(fail) env(fail) |
 | advapi32 | 3 | 1 | crypt(crash) registry(crash) service(crash) security(fail) |
 | gdi32 | 1 | 3 | bitmap(timeout) dc(fail) brush(fail) clipping(fail) |
@@ -854,42 +1340,7 @@ Oxide-only failure groups (ledger), ranked by lost units then excess failed chec
 
 ## 5
 
-B3988 re-run 2026-12-06 (ntdll, kernel32, msvcrt, ucrtbase, version; one boot; baseline reused). Raw logs: /home/nd/oxide/lane-scratch/B3988/run.
-
-| Module | Units | oxide pass | fail | crash | timeout | oxide failed checks | base pass |
-|---|---|---|---|---|---|---|---|
-| ntdll | 27 | 8 | 10 | 7 | 2 | 1438 | 22 |
-| kernel32 | 33 | 7 | 14 | 8 | 4 | 3040 | 26 |
-| msvcrt | 13 | 10 | 3 | 0 | 0 | 39 | 13 |
-| ucrtbase | 8 | 7 | 1 | 0 | 0 | 1 | 8 |
-| version | 2 | 1 | 1 | 0 | 0 | 3 | 2 |
-
-Affected units, before (§1 run) → after:
-
-| Unit | before | after | note |
-|---|---|---|---|
-| kernel32:process | timeout, 663 failed | timeout, 124 failed | STARTUPINFO propagation and partial std-handle triplet fixed; left: std-handle forwarding rule (KI-1881), toolhelp, console, suspended-child hang (KI-1884) |
-| kernel32:thread | timeout (TerminateThread) | completes (exit 9), 8 failed | left: new thread's x87 control word 0x37f, expected 0x27f |
-| ntdll:threadpool | timeout, 175 failed | completes, 28 failed | MAXLONGLONG wait timeout fixed |
-| ntdll:thread | timeout, 1 failed | timeout, 0 failed | dbg_hidden fixed; timeout cause open (KI-1885) |
-| kernel32:debugger | timeout, 21 failed | timeout, 2 failed | KI-1883 |
-| ntdll:info | crash | crash | client-id identity (KI-1880) |
-| ntdll:rtl | crash | crash | client-id identity (KI-1880) |
-| msvcrt / ucrtbase / version | not measured | 10/13, 7/8, 1/2 pass | measurable after KI-1877 |
-
-## 6
-
-B3989 re-run 2026-12-06 (advapi32, ole32, oleaut32, rpcrt4, shell32, comctl32, comdlg32, shlwapi; two boots, baseline reused). Both boots halted early on an ext4 file-cache panic (KI-1888): run1 reached 56/106 units, run2 (final tree minus the thread-exit watch fix) 35/106. Units now run with the desktop session's supplementary groups (wheel = Administrators), as the session's own processes do; before, nsenter dropped them and every unit ran as a standard user. Raw logs: /home/nd/oxide/lane-scratch/B3989/run1, /home/nd/oxide/lane-scratch/B3989/run2.
-
-| Unit | before (§1 run) | run1 | run2 | note |
-|---|---|---|---|---|
-| advapi32:registry | crash (create got 5) | 13 failed, completes | 8 failed, completes | key create/open/delete with view bits, deleted-key status, .Default unload, subtree notify fixed; left KI-1891 (RegLoadKey 31), KI-1892 (Perflib), thread-exit watch (fixed after run2, unverified) |
-| advapi32:security | 112 failed | 50 failed | not reached | NtAccessCheck absolute SD, implied process rights, no added SYNCHRONIZE fixed; Local SID + widened-dup check after run1 (unverified); left KI-1890, KI-1893 |
-| advapi32:crypt | crash | crash | crash | KI-1889 |
-| advapi32:service | crash | crash | not reached | KI-1889 |
-| ole32:compobj | crash (RegCreateKeyEx 5) | crash, 3 failed | crash, 3 failed | registry failures gone; left KI-1894 |
-| ole32:marshal | crash (CoCreateInstance 0x8000ffff) | exit 2 | pass, 0 failed | |
-| oleaut32 / rpcrt4 / shell32 | not measured | 7/10, 4/6, 8/19 pass | partial | first measurement |
+B3988 re-run 2026-…731 tokens truncated…t measured | 7/10, 4/6, 8/19 pass | partial | first measurement |
 | comctl32 / comdlg32 / shlwapi | not measured | 2/29 reached | not reached | KI-1888 |
 
 ## 7
@@ -927,6 +1378,7 @@ Oxide-only failures, ranked (lost units first, then excess failed checks; top 20
 | 1 | advapi32:crypt | crash | pass | 0 |  |  |
 | 2 | advapi32:service | crash | pass | 0 |  |  |
 | 3 | comctl32:edit | timeout | pass | 0 | edit.c:5 | edit.c:81: Test failed: no win event hook support |
+
 | 4 | comctl32:listbox | crash | pass | 0 | listbox.c:16 | listbox.c:73: Test failed: no win event hook support |
 | 5 | comctl32:misc | crash | pass | 0 | misc.c:50 | misc.c:453: Test failed: System class SysAnimate32 has hInstance 00007FD089990000 |
 | 6 | comctl32:static | timeout | pass | 0 | static.c:14056 | static.c:130: Test failed: expected 2, got 0 |
@@ -976,6 +1428,7 @@ B3994 (KI-1870) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel3
 | kernel32:heap | 0 / exit 0 at heap.c:1655 | unchanged | KI-1913 |
 
 ## 11
+
 
 B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3991 run (§9), run1 = after the APC, change-record, mailslot and pipe-information fixes, run2 = final (2cea92b10). Logs `/home/nd/oxide/lane-scratch/B3992/run{1,2}/oxide/logs`. Two boots.
 
@@ -1027,6 +1480,7 @@ B3998 (KI-1899/1901/1903/1818) before/after: `make winetest-x86` WINETEST_MODULE
 
 | Unit | Before failed / exit | After failed / exit | Fix / row |
 |---|---|---|---|
+
 | ntdll:path | 36 / 0x24 | 0 / pass | NT name element syntax (a48a53e62), KI-1901 |
 | ntdll:directory | 144 / 0x90 | 12 / 0x0c | search snapshot, 8.3 aliases, records, reparse tags (1c038a77c); rest KI-1932 |
 | ntdll:file | 578 / 0xff | 384 / 0xff | read/write offsets and reporting (e288606fe); rest KI-1933 |
@@ -1078,6 +1532,7 @@ Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=o
 | ws2_32:sock | not measured (socket() failed) | timeout, 160 failed checks | pass | KI-1962, KI-1963 (re-bind EADDRINUSE loop to the deadline) |
 | rpcrt4 cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
 
+
 ## B4012 Windows socket follow-ups (KI-1961..1964), 2026-12-07
 
 Same knobs as F1689; baseline reused from F1689 after2. Boot 1 `after1` = 790302b01 + 9732ebe57 (KI-1961, KI-1962); boot 2 `after2b` = + 3cf8066bc (KI-1968 handoff). Logs `/home/nd/oxide/lane-scratch/B4012/after1`, `/home/nd/oxide/lane-scratch/B4012/after2b`.
@@ -1127,6 +1582,7 @@ Same knobs as B4014 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 ## B4019 TCP connect semantics (KI-1984, KI-1985, KI-1980, KI-1964, KI-1986), 2026-12-07
 
 Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused from B4015 run2, WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server); before = B4015 run2. Boot `run1` = 689f8b49e (socket-level connect state, UDP6 connect source, queued AFD connect left to the pump, SYN-SENT close silent); boot `run2` = + 4efd790aa (queued connect hands off pending) faulted in the kernel before any unit ran (#DF in context switch, KI-2000). Logs `/home/nd/oxide/lane-scratch/B4019/run1`, `/home/nd/oxide/lane-scratch/B4019/run2`.
+
 
 | unit | B4015 run2 | run1 | baseline | note |
 |---|---|---|---|---|
@@ -1178,6 +1634,7 @@ Discriminating boot of origin/main 108f794bb (`main-run`, detached worktree), gd
 | ntdll:thread | 1 failed | 1 failed | pass | unchanged (451) |
 | ntdll:exception | 0 failed | 0 failed | exit 5 | unchanged |
 
+
 ## B4025 remote mlock owner, killable registry calls (KI-1934, KI-1891), 2026-12-07
 
 `make winetest-x86` WINETEST_MODULES=kernel32,ntdll,advapi32, WINETEST_UNITS=kernel32:virtual,ntdll:virtual,advapi32:registry,kernel32:process, standard deadlines. Kernel = db33fb0c2 (one mlock owner for any mm; remote NtLock/UnlockVirtualMemory admitted) + 08c3e805f (registry gate and reply reads killable) on origin/main 8669ee70c. Before = B4001 (virtual units), B4004 (registry), B4016 run2 (process). Boot `run1` hung system-wide before any unit finished (KI-2009); boot `run2` (same image) ran every unit. Logs `/home/nd/oxide/lane-scratch/B4025/run1`, `/home/nd/oxide/lane-scratch/B4025/run2`.
@@ -1227,6 +1684,7 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 |---|---|---|---|---|---|
 | rpcrt4:server | crash 0x6be after 2591 | pass (2271 checks) | crash 0x6be after 2591 | pass | KI-1999 intermittent (3/5 crash); run2 client response-header read fails with an error status, server sees no failure |
 | rpcrt4:rpc | pass | — | pass | pass | |
+
 | kernel32:pipe | 12 failed (2874 x4, 3131 x6, 3468, 3483) | — | pass (38455 checks) | pass | KI-1915 fixed by 9e7edf3dd |
 | ntdll:pipe | 7 failed (1688-1702, 2810) | — | 6 failed (515, 519, 1824, 1827 + 2) | pass | old lines pass; new lines are KI-2024 (own APC ends sync wait as STATUS_USER_APC), fixed unverified in f0f139970 |
 
@@ -1276,6 +1734,7 @@ Harness: `progress 0/4` is by design (the counter prints only at multiples of 10
 | kernel32:debugger | 189 failed, completes | timeout, 8 failed | 1741-1744, 1796, 1980-2184 cascade gone (stray int 0x2d thread); 1748 CreateRemoteThread 87 after uncontinued EXIT_THREAD (KI-2046); 1962 NO_MEMORY leaves 19 workers, 2006 loops to deadline (KI-2047); 691 (KI-2048); 559 passes |
 | kernel32:process | 145 failed | 151 failed | not in scope; same console/std-handle families |
 | ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |
+
 
 ## B4047 COM/OLE conformance: message wait arrivals, EMF DC, large fonts (KI-1894, KI-1945, KI-1946), 2026-12-07
 
@@ -1327,6 +1786,7 @@ No unit has a guest after-result except animate (0 → 0). B4054 fixes are hoste
 | comctl32:syslink | 2 / 0xc0000005 | ObjectFromLresult E_FAIL then null deref | KI-2086 |
 | comctl32:dpa | 1 / 0xc0000005 | StgCreateDocfile(NULL) in TEMP fails, null deref | KI-2081 |
 | propsheet 4, datetime 3, updown 2, trackbar 1, progress 1 | small | not classified | — |
+
 | 8 units | 0 | animate, ipaddress, mru, pager, subclass, taskdialog, toolbar, tooltips | pass |
 
 KI-1350: guest probe shows the 6.0 activation context binds C:\windows\winsxs\amd64_microsoft.windows.common-controls_…\comctl32.dll and LoadIconWithScaleDown resolves.
@@ -1377,6 +1837,7 @@ Teardown `system_powerdown` timeout (KI-2040) recurs, pre-existing on every run 
 | msi:package | fail 8 | 7 / 4635 | 0 / 4635 | KI-2179 |
 | msi:automation, db, format, patch, record, source, suminfo | pass | 0 | 0 | automation 865 vs 1036 and patch 124 vs 293 checks (skips) |
 | msxml3:httpreq | timeout | 0 / no output | 0 / 417 | KI-2181 |
+
 | msxml3:domdoc, saxreader, schema, xmldoc, xmlparser, xmlview | pass | 0 | 0 | |
 | gdiplus:font | crash 0xc000008e | 0 / no output | 0 / 770 | FP trap in a user callback, resume at unmapped rip (KI-2175) |
 | gdiplus:brush | timeout | 0 / no output | 0 / 1178 | KI-2175 (same fault at 23.559 s) |
@@ -1427,6 +1888,7 @@ Per unit, sweep1/sweep2 (failures: summary count; `*` = no summary line, failing
 | oleaut32:olepicture | 2 | 2 | 0 | IDI_APPLICATION icon (KI-2056) |
 | oleaut32: dispatch, safearray, tmarshal, typelib, usrmarshal, varformat, vartest, vartype | 0 | 0 | 0 | pass |
 | rpcrt4: cstub, generated, ndr_marshall, rpc, rpc_async, server | 0 | 0 | 0 | pass |
+
 | shell32:brsfolder | 0 | 0 | 3 |  |
 | shell32:ebrowser | 0 | 0 | 57 |  |
 | shell32:recyclebin | 2 | 2 | 0 | size/count 0 after delete-to-recycle (KI-2352) |
@@ -1476,3 +1938,15 @@ Serial follow-up (WINETEST_PARALLEL=1, comctl32:button + ole32:dragdrop, floor 6
 | ole32:dragdrop | 0 failed | 64 failed | regression from 64d005c3d3: captioned style-0 window is WM-managed and placed without position hints (KI-2353); hints added, guest unverified |
 
 Serial verify on 3d1e9d884d (position hints, KI-2353 fixed; raw /home/nd/oxide/lane-scratch/B4126/serial6): ole32:dragdrop 0, comctl32:button 1 (button.c:895 todo now succeeds), shlwapi:ordinal 0, comctl32:propsheet 2.
+## B4246 GDI metafile failed-EndPath lifecycle probe — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| probe:path_lifecycle | 2/0 | 0/0 | 2 |
+
+Both systems accept the first `EndPath`; the second correctly fails. Wine
+still accepts the following `StrokeAndFillPath`, while Oxide loses the closed
+EMF path before that call. This isolates the remaining issue to the failed
+`EndPath` owner/projection lifecycle. Raw evidence:
+/home/nd/oxide/lane-scratch/B4246-path-end-trace/{baseline,oxide}/results.tsv
+and `boot/uart.log`.

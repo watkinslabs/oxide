@@ -86,7 +86,7 @@ pub struct OwnedModule { pub name: Vec<u8>, pub blob: Vec<u8> }
 #[derive(Debug)] pub struct Image<'a> {
     pub raw: &'a [u8], pub image_base: u64, pub entry_rva: u32,
     pub section_alignment: u32, pub file_alignment: u32, pub size_of_image: u32,
-    pub size_of_headers: u32, pub sections: Vec<Section>,
+    pub size_of_headers: u32, pub header_end: u32, pub sections: Vec<Section>,
     pub directories: [DataDirectory; DIRECTORY_COUNT],
     /// COFF machine and optional-header format: `pe32` is the 32-bit
     /// (`IMAGE_FILE_MACHINE_I386`) layout, otherwise PE32+ for AMD64.
@@ -721,7 +721,7 @@ pub fn parse(raw: &[u8]) -> Result<Image<'_>, Error> {
     let mut directories = [DataDirectory { rva: 0, size: 0 }; DIRECTORY_COUNT];
     for (i, d) in directories.iter_mut().enumerate().take(ndir) { d.rva = u32(raw, opt + fixed + i * 8)?; d.size = u32(raw, opt + fixed + 4 + i * 8)?; if d.size != 0 && i != IMAGE_DIRECTORY_ENTRY_SECURITY { range_in_image(d.rva, d.size, size_of_image)?; } }
     let table = opt_end; let table_end = table.checked_add(nsec * 40).ok_or(Error::Einval)?;
-    if table_end > raw.len() || table_end as u32 > size_of_headers { return Err(Error::Einval); }
+    if table_end > raw.len() { return Err(Error::Einval); }
     let mut sections: Vec<Section> = Vec::with_capacity(nsec); let mut max_end = size_of_headers;
     for i in 0..nsec {
         let p = table + i * 40; let mut name = [0u8; 8]; name.copy_from_slice(&raw[p..p + 8]);
@@ -737,11 +737,12 @@ pub fn parse(raw: &[u8]) -> Result<Image<'_>, Error> {
     }
     if max_end > size_of_image { return Err(Error::Einval); }
     let entry_rva = u32(raw, opt + 16)?; range_in_image(entry_rva, 1, size_of_image)?;
-    if entry_rva >= size_of_headers && !sections.iter().any(|s| {
+    let header_end = size_of_headers.max(table_end as u32);
+    if entry_rva >= header_end && !sections.iter().any(|s| {
         let end = s.virtual_address.saturating_add(s.virtual_size.max(s.raw_size));
         entry_rva >= s.virtual_address && entry_rva < end
     }) { return Err(Error::Einval); }
-    Ok(Image { raw, image_base, entry_rva, section_alignment, file_alignment, size_of_image, size_of_headers, sections, directories, machine, pe32 })
+    Ok(Image { raw, image_base, entry_rva, section_alignment, file_alignment, size_of_image, size_of_headers, header_end, sections, directories, machine, pe32 })
 }
 
 /// # C: O(relocation bytes)

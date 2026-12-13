@@ -12,6 +12,22 @@ fn square(g: &mut GdiManager, dc: u32) {
 }
 
 #[test]
+fn arc_to_records_the_current_position_when_the_path_cursor_differs() {
+    use crate::win32_gdi::{ARC, ARC_TO, PT_MOVETO};
+    use crate::win32_gdi::xform::Point as XPoint;
+    let (mut g, dc) = setup();
+    g.set_text_position(dc, (50, 50)).unwrap();
+    g.begin_path(dc).unwrap();
+    g.arc_internal(dc, ARC, Rect { left: 21, top: 21, right: 39, bottom: 29 },
+        XPoint { x: 39, y: 29 }, XPoint { x: 21, y: 21 }).unwrap();
+    g.arc_internal(dc, ARC_TO, Rect { left: 23, top: 23, right: 37, bottom: 27 },
+        XPoint { x: 37, y: 27 }, XPoint { x: 23, y: 23 }).unwrap();
+    g.end_path(dc).unwrap();
+    let (points, flags) = g.path_points(dc).unwrap();
+    assert!(points.iter().zip(flags).any(|(point, flag)| *point == Point { x: 50, y: 50 } && *flag == PT_MOVETO));
+}
+
+#[test]
 fn filling_paints_the_interior_with_the_selected_brush_and_consumes_the_path() {
     let (mut g, dc) = setup();
     let brush = g.create_solid_brush(0x0000_ff00).unwrap();
@@ -46,6 +62,25 @@ fn stroking_and_filling_paints_both_the_interior_and_the_outline() {
     assert_eq!(g.stroke_and_fill_path(dc), Ok(()));
     assert_eq!(g.pixels(dc).unwrap()[5 * 10 + 5], 0x0000_00ff);
     assert_eq!(g.pixels(dc).unwrap()[2 * 10 + 2], 0x00ff_0000);
+}
+
+#[test]
+fn metafile_path_draw_consumes_without_entering_raster() {
+    let mut g = GdiManager::new();
+    let dc = g.create_metafile_dc().unwrap();
+    square(&mut g, dc);
+    assert_eq!(g.stroke_and_fill_path(dc), Ok(()));
+    assert_eq!(g.stroke_and_fill_path(dc), Err(GdiError::InvalidDimensions));
+}
+
+#[test]
+fn metafile_path_draw_uses_pending_record_when_shadow_path_is_missing() {
+    let mut g = GdiManager::new();
+    let dc = g.create_metafile_dc().unwrap();
+    square(&mut g, dc);
+    g.dcs.iter_mut().find(|(handle, _)| *handle == dc).unwrap().1.paths.closed = None;
+    assert_eq!(g.stroke_and_fill_path(dc), Ok(()));
+    assert_eq!(g.stroke_and_fill_path(dc), Err(GdiError::InvalidDimensions));
 }
 
 #[test]

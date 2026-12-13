@@ -3,6 +3,38 @@ use alloc::vec::Vec;
 use super::{GdiError, Point, Rect};
 use crate::win32_gdi::AD_CLOCKWISE;
 
+pub(crate) fn point_from_norm(left: f64, top: f64, right: f64, bottom: f64, x: f64, y: f64) -> Point {
+    Point { x: crate::win32_gdi::gdi_round(left + (right - left) * 0.5 * (x + 1.0)),
+        y: crate::win32_gdi::gdi_round(top + (bottom - top) * 0.5 * (y + 1.0)) }
+}
+
+pub(crate) fn atan2_approx(y: f64, x: f64) -> f64 {
+    let pi = core::f64::consts::PI;
+    let half_pi = pi / 2.0;
+    if x == 0.0 { return if y >= 0.0 { half_pi } else { -half_pi }; }
+    let z = y / x;
+    let atan_small = |value: f64| value / (1.0 + 0.28 * value * value);
+    let atan = if z.abs() <= 1.0 { atan_small(z) }
+        else { if z >= 0.0 { half_pi - atan_small(1.0 / z) }
+            else { -half_pi - atan_small(1.0 / z) } };
+    if x > 0.0 { atan } else if y >= 0.0 { atan + pi } else { atan - pi }
+}
+
+pub(crate) fn floor_f64(value: f64) -> f64 {
+    let integer = trunc(value);
+    if value < integer { integer - 1.0 } else { integer }
+}
+
+pub(crate) fn ceil_f64(value: f64) -> f64 {
+    let integer = trunc(value);
+    if value > integer { integer + 1.0 } else { integer }
+}
+
+fn trunc(value: f64) -> f64 {
+    if !(value.abs() < 9.0e15) { return value; }
+    value as i64 as f64
+}
+
 /// Points on the first quadrant of an ellipse inscribed in `width` by
 /// `height`, running counterclockwise from the x axis. An empty extent has no
 /// points at all. # C: O(width + height)

@@ -40,7 +40,7 @@ fn regions() -> Vec<Region> {
 /// The loaded kernel image's virtual extent, page-aligned outward so a
 /// described region never begins or ends inside a page a reader would map.
 /// # C: O(1)
-fn image_range() -> (u64, u64) {
+pub fn image_range() -> (u64, u64) {
     extern "C" { static __kernel_start: u8; static __kernel_end: u8; }
     let pg = hal::PAGE_SIZE_BYTES;
     let start = core::ptr::addr_of!(__kernel_start) as u64 & !(pg - 1);

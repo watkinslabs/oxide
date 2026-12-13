@@ -57,9 +57,10 @@ pub fn view_layout(image: &Image<'_>) -> Result<Vec<ViewSpan>, Error> {
     let total = image.size_of_image;
     let mut spans = Vec::new();
     spans.try_reserve_exact(image.sections.len() + 1).map_err(|_| Error::Einval)?;
-    let header_size = align_up(image.size_of_headers, align).ok_or(Error::Einval)?;
+    let header_extent = image.size_of_headers.max(image.header_end);
+    let header_size = align_up(header_extent, align).ok_or(Error::Einval)?;
     if header_size > total { return Err(Error::Einval); }
-    spans.push(ViewSpan { rva: 0, size: header_size, prot: SpanProt::headers(), file_offset: 0, file_bytes: image.size_of_headers });
+    spans.push(ViewSpan { rva: 0, size: header_size, prot: SpanProt::headers(), file_offset: 0, file_bytes: header_extent });
     for section in &image.sections {
         let span = if section.virtual_size != 0 { section.virtual_size } else { section.raw_size };
         let size = align_up(span, align).ok_or(Error::Einval)?;

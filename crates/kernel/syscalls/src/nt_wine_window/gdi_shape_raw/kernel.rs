@@ -7,6 +7,7 @@ use ipc::win32_gdi::{CLIP_ERROR, RGN_COPY};
 const FALSE: u64 = 0;
 const TRUE: u64 = 1;
 const NO_HANDLE: u64 = 0;
+const ERROR_CAN_NOT_COMPLETE: u32 = 1003;
 /// A random-region query reports presence, absence, or failure.
 const RGN_PRESENT: u64 = 1;
 const RGN_ABSENT: u64 = 0;
@@ -14,6 +15,12 @@ const RGN_FAILED: u64 = -1i32 as u32 as u64;
 
 fn handle(value: u64) -> Option<u32> { u32::try_from(value).ok() }
 fn boolean(result: Result<(), u64>) -> u64 { if result.is_ok() { TRUE } else { FALSE } }
+fn path_boolean(result: Result<(), u64>) -> u64 {
+    match result {
+        Ok(()) => TRUE,
+        Err(_) => { crate::nt_window::report_last_error(ERROR_CAN_NOT_COMPLETE); FALSE }
+    }
+}
 
 /// Route one admitted request to exactly one owner work function. # C: owner operation cost
 pub(crate) fn dispatch(operation: Operation) -> u64 {
@@ -79,18 +86,22 @@ pub(crate) fn dispatch(operation: Operation) -> u64 {
 fn path(dc: u64, op: PathOp) -> u64 {
     let Some(dc) = handle(dc) else { return if matches!(op, PathOp::ToRegion) { NO_HANDLE } else { FALSE }; };
     match op {
-        PathOp::Begin => boolean(shape::begin_path(dc)),
-        PathOp::End => boolean(shape::end_path(dc)),
-        PathOp::Abort => boolean(shape::abort_path(dc)),
-        PathOp::CloseFigure => boolean(shape::close_figure(dc)),
-        PathOp::Flatten => boolean(shape::flatten_path(dc)),
-        // Widening needs the selected pen geometry the owner does not yet carry.
-        PathOp::Widen => FALSE,
-        PathOp::Fill => boolean(shape::fill_path(dc)),
-        PathOp::Stroke => boolean(shape::stroke_path(dc)),
-        PathOp::StrokeAndFill => boolean(shape::stroke_and_fill_path(dc)),
-        PathOp::ToRegion => shape::path_region(dc)
-            .and_then(shape::create_region).map_or(NO_HANDLE, u64::from),
+        PathOp::Begin => path_boolean(shape::begin_path(dc)),
+        PathOp::End => path_boolean(shape::end_path(dc)),
+        PathOp::Abort => path_boolean(shape::abort_path(dc)),
+        PathOp::CloseFigure => path_boolean(shape::close_figure(dc)),
+        PathOp::Flatten => path_boolean(shape::flatten_path(dc)),
+        PathOp::Widen => path_boolean(shape::widen_path(dc)),
+        PathOp::Fill => path_boolean(shape::fill_path(dc)),
+        PathOp::Stroke => path_boolean(shape::stroke_path(dc)),
+        PathOp::StrokeAndFill => path_boolean(shape::stroke_and_fill_path(dc)),
+        PathOp::ToRegion => {
+            let empty = shape::empty_closed_path(dc).unwrap_or(false);
+            match shape::path_region(dc).and_then(shape::create_region) {
+            Ok(handle) => u64::from(handle),
+            Err(_) => { if !empty { crate::nt_window::report_last_error(ERROR_CAN_NOT_COMPLETE); } NO_HANDLE }
+            }
+        },
     }
 }
 
@@ -111,7 +122,11 @@ fn get_path(dc: u64, points: u64, types: u64, size: i32) -> u64 {
 /// The path becomes a region, that region becomes the application clip, and both are consumed. # C: scan conversion cost
 fn select_clip_path(dc: u64, mode: i32) -> u64 {
     let Some(dc) = handle(dc) else { return FALSE; };
-    let Ok(region) = shape::path_region(dc) else { return FALSE; };
+    let empty = shape::empty_closed_path(dc).unwrap_or(false);
+    let region = match shape::path_region(dc) {
+        Ok(region) => region,
+        Err(_) => { if !empty { crate::nt_window::report_last_error(ERROR_CAN_NOT_COMPLETE); } return FALSE; }
+    };
     if shape::ext_select_clip_rgn(dc, Some(region), mode).map_or(true, |kind| kind == CLIP_ERROR) { return FALSE; }
     TRUE
 }

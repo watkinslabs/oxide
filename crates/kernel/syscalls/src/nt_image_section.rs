@@ -49,7 +49,7 @@ fn image_pages_status(file: &vfs::FileRef) -> Result<Arc<dyn vmm::FileBacking>, 
 /// status the view carries: a view away from the preferred base is reported,
 /// not refused. # C: O(SizeOfImage)
 pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, pages: Option<Arc<dyn vmm::FileBacking>>,
-    requested: Option<hal::UserVirtAddr>, view_file: Option<vmm::VmaFileRef>, file: Option<vfs::FileRef>)
+    requested: Option<hal::UserVirtAddr>, view_file: Option<vmm::VmaFileRef>, file: Option<vfs::FileRef>, executable: bool)
     -> Result<(hal::UserVirtAddr, usize, u64), u64> {
     let len = image.size();
     let placement = match requested {
@@ -73,7 +73,7 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, pages: 
         base: mapped.as_u64(), size: len as u32,
         exception_rva: 0, exception_size: 0, exception_functions: Vec::new(),
         file: file.map(elf_load::pe_modules::ImageFile) });
-    Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()), image.information.machine)))
+    Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()), image.information.machine, executable)))
 }
 
 /// Apply the builtin substitution to one image file's bytes, by the calling

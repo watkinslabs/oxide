@@ -231,6 +231,7 @@ fn server_request_ids_match_wire_protocol() {
     assert_eq!(server_request_kind(65), Some(ServerRequest::GetMappingInfo));
     assert_eq!(server_request_kind(66), Some(ServerRequest::GetImageMapAddress));
     assert_eq!(server_request_kind(67), Some(ServerRequest::MapView));
+    assert_eq!(server_request_kind(69), Some(ServerRequest::MapImageView));
     assert_eq!(server_request_kind(68), None);
     assert_eq!(server_request_kind(70), Some(ServerRequest::GetImageViewInfo));
     assert_eq!(server_request_kind(71), Some(ServerRequest::UnmapView));
@@ -238,7 +239,6 @@ fn server_request_ids_match_wire_protocol() {
     assert_eq!(server_request_kind(59), None);
     assert_eq!(server_request_kind(61), None);
     assert_eq!(server_request_kind(62), None);
-    assert_eq!(server_request_kind(69), None);
     assert_eq!(server_request_kind(23), None);
     assert_eq!(select_opcode_kind(1), Some(0));
     assert_eq!(select_opcode_kind(2), Some(1));

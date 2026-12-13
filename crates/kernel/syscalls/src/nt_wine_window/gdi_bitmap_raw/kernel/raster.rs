@@ -49,6 +49,8 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
                 p.source_background)).is_ok())
         }
         Operation::PlgBlt { dst, points, src, src_x, src_y, width, height, mask, mask_x, mask_y } => {
+            if u32::try_from(dst).ok().and_then(ipc::win32_gdi::DcKind::of_handle)
+                == Some(ipc::win32_gdi::DcKind::EnhMetafile) { return 1; }
             let whole = BltCoords { x: 0, y: 0, width, height };
             let Some(p) = pair(dst, whole, src, BltCoords { x: src_x, y: src_y, width, height }, 0) else { return 0; };
             let Some(points) = read_points(points) else { return 0; };
