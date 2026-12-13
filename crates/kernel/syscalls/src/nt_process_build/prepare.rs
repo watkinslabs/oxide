@@ -57,7 +57,8 @@ fn build_pe_address_space(cur: &sched::Task, stack_bytes: usize, replace_current
     as_.set_mmap_layout(rnd.mmap_base(stack_bytes as u64), true);
     let stack_hint = hal::UserVirtAddr::new(rnd.stack_top().saturating_sub(stack_bytes as u64))
         .ok_or_else(|| nomem(b"[WINDOWS-PE-NOMEM] stack-address\n"))?;
-    let stack = as_.mmap(Some(stack_hint), stack_bytes, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
+    let stack = as_.mmap_with_may(Some(stack_hint), stack_bytes,
+        vmm::VmaProt::READ | vmm::VmaProt::WRITE, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
         vmm::EXEC_STACK_VMA_FLAGS, vmm::VmaBacking::Anonymous, false).map_err(|_| nomem(b"[WINDOWS-PE-NOMEM] stack\n"))?;
     let stack_top = stack.as_u64().checked_add(stack_bytes as u64).ok_or_else(|| nomem(b"[WINDOWS-PE-NOMEM] stack-overflow\n"))?;
     Ok((as_, stack, stack_top))
@@ -173,7 +174,8 @@ fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap
     entry: NativeEntry, rnd: &aslr::ExecRnd, enoexec: i64) -> Result<(u64, u64), i64> {
     let NativeEntry { pe_entry, pe_stack, teb, peb, pe_argument, initial, record } = entry;
     const BOOTSTRAP_STACK_BYTES: usize = 2 * 1024 * 1024;
-    let stack = as_.mmap(None, BOOTSTRAP_STACK_BYTES, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
+    let stack = as_.mmap_with_may(None, BOOTSTRAP_STACK_BYTES,
+        vmm::VmaProt::READ | vmm::VmaProt::WRITE, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
         vmm::EXEC_STACK_VMA_FLAGS, vmm::VmaBacking::Anonymous, false).map_err(|_| enoexec)?;
     let stack_top = stack.as_u64().checked_add(BOOTSTRAP_STACK_BYTES as u64).ok_or(enoexec)?;
     let image = match elf_load::load_image(elf_load::Image::embedded(&bootstrap.image), None, as_, rnd) {
