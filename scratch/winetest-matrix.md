@@ -1,3 +1,19 @@
+## B4194 NT directory disposition admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 237/2 | 54/2 | 2,934 / 2,940 |
+
+Existing directories opened with `FILE_DIRECTORY_FILE` now reject
+`FILE_SUPERSEDE`, `FILE_OVERWRITE`, and `FILE_OVERWRITE_IF` with
+`STATUS_INVALID_PARAMETER`, matching Wine. The focused lane removed the three
+failures at `file.c:206`, `file.c:210`, and `file.c:214`; the excess over Wine
+dropped from `+240` to `+237`. The next remaining first gap is the path-syntax
+contract at `file.c:292`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4194-nt-directory-disposition` and
+`/home/nd/oxide/lane-scratch/B4194-nt-directory-disposition/report.md`.
+
 ## B4189 NT trailing-separator create admission — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
@@ -8,8 +24,8 @@ Missing-name creation now validates a trailing separator before creating the
 final node. A plain create of `name\\` returns `STATUS_OBJECT_NAME_INVALID`
 without leaving a regular file behind for the following directory create. The
 focused lane dropped the Oxide/Wine excess from `+241` to `+240`; the prior
-collision at `file.c:5021` is gone. The next remaining first gap is the access
-and status contract at `file.c:206`.
+collision at `file.c:5021` is gone. B4194 follows this row and closes the
+directory-disposition status gap at `file.c:206`, `file.c:210`, and `file.c:214`.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4189-nt-delete-close-trace/final` and
 `/home/nd/oxide/lane-scratch/B4189-nt-delete-close-trace/final-report.md`.
