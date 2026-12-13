@@ -51,10 +51,14 @@ fn a_stretched_copy_scales_the_source_across_the_destination() {
     gdi.stretch_blt(dst, BltCoords { x: 0, y: 0, width: 4, height: 1 }, src,
         BltCoords { x: 0, y: 0, width: 2, height: 1 }, SRCCOPY, colors(), 0x00ff_ffff, COLORONCOLOR).unwrap();
     assert_eq!(gdi.pixels(dst).unwrap(), &[0xff, 0xff, 0x00ff_0000, 0x00ff_0000]);
-    // Shrinking with the light-preserving mode unions the covered pixels.
+    // A positive two-pixel source shrunk to one device pixel loses its last column.
     let small = gdi.create_dc(1, 1).unwrap();
     gdi.stretch_blt(small, BltCoords { x: 0, y: 0, width: 1, height: 1 }, src,
         BltCoords { x: 0, y: 0, width: 2, height: 1 }, SRCCOPY, colors(), 0x00ff_ffff, WHITEONBLACK).unwrap();
+    assert_eq!(gdi.pixels(small).unwrap(), &[0xff]);
+    // Reversing the source keeps both columns in the union.
+    gdi.stretch_blt(small, BltCoords { x: 0, y: 0, width: 1, height: 1 }, src,
+        BltCoords { x: 1, y: 0, width: -2, height: 1 }, SRCCOPY, colors(), 0x00ff_ffff, WHITEONBLACK).unwrap();
     assert_eq!(gdi.pixels(small).unwrap(), &[0x00ff_00ff]);
 }
 
@@ -261,4 +265,18 @@ fn clipped_triangle_steps_equal_exact_area_weights_for_every_vertex_order() {
             }
         }
     }
+}
+
+#[test]
+fn clipped_mirrors_preserve_the_side_of_destination_coverage() {
+    let mut gdi = GdiManager::new();
+    let dst = gdi.create_dc(8,1).unwrap();
+    let src = seeded(&mut gdi,3,1,&[1,2,3]);
+    gdi.stretch_blt(dst, BltCoords { x:0, y:0, width:8, height:1 }, src,
+        BltCoords { x:2, y:0, width:-8, height:1 }, SRCCOPY, colors(), 0, COLORONCOLOR).unwrap();
+    assert_eq!(gdi.pixels(dst).unwrap(), &[0,0,0,0,0,3,2,1]);
+    let small = gdi.create_dc(2,2).unwrap();
+    gdi.blt_raster(small, BltCoords { x:1, y:1, width:-2, height:-2 },
+        BltCoords { x:1, y:-1, width:2, height:2 }, &[1,2,3,4], 2,2,SRCCOPY,colors(),COLORONCOLOR).unwrap();
+    assert_eq!(gdi.pixels(small).unwrap(), &[0,0,2,0]);
 }

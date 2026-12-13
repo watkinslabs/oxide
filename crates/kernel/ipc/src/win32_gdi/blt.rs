@@ -125,6 +125,11 @@ impl GdiManager {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
         }
+        // StretchBlt omits the last positive source column or row when
+        // the mapped destination is exactly one device pixel on that axis.
+        let mut src_rect = src_rect;
+        if dst_rect.width == 1 && src_rect.width > 1 { src_rect.width -= 1; }
+        if dst_rect.height == 1 && src_rect.height > 1 { src_rect.height -= 1; }
         if mode != HALFTONE || (dst_rect.width == src_rect.width && dst_rect.height == src_rect.height) {
             if let Some(copy) = self.mono_copy(src, dst, src_rect, colors, source_background)? {
                 return self.blt_values(dst, dst_rect, copy.rect, &copy.words, copy.width, copy.height,
@@ -172,10 +177,19 @@ impl GdiManager {
         let clip = target.bounds();
         let (left, right) = rop::signed_span(dst_rect.x, dst_rect.width, clip.left, clip.right);
         let (top, bottom) = rop::signed_span(dst_rect.y, dst_rect.height, clip.top, clip.bottom);
+        let sampling = BltCoords {
+            x: rop::mirrored_origin(dst_rect.x, dst_rect.width, src_rect.x, src_rect.width, source_width),
+            y: rop::mirrored_origin(dst_rect.y, dst_rect.height, src_rect.y, src_rect.height, source_height),
+            ..dst_rect
+        };
+        let (left,right) = if sampling.x == dst_rect.x { (left,right) }
+            else { rop::signed_span(sampling.x, sampling.width, left, right) };
+        let (top,bottom) = if sampling.y == dst_rect.y { (top,bottom) }
+            else { rop::signed_span(sampling.y, sampling.height, top, bottom) };
         let mut lookup = PaletteLookup::new(origin == SourcePixels::Direct && target.index_depth() == Some(8),
             left, top, right, bottom);
         for y in top..bottom { for x in left..right {
-            let Some(source_pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
+            let Some(source_pixel) = sample.at(sampling, src_rect, x, y) else { continue; };
             let Some(pattern) = fill.pixel(&target, x, y) else { continue; };
             let source_pixel = if origin == SourcePixels::Stored { source_pixel }
                 else { lookup.encode(&target, source_pixel) };
@@ -219,25 +233,39 @@ impl GdiManager {
 
     /// Per-pixel alpha over a stretched source. Negative extents, a source
     /// larger than its context and an overlapping self-blit are all refused
-    /// before any pixel moves. # C: O(DCs + destination pixels)
+    /// before any pixel moves. # C: O(DCs + requested source and destination pixels)
     pub fn alpha_blend(&mut self, dst: u32, dst_rect: BltCoords, src: u32, src_rect: BltCoords,
         blend: BlendFunction) -> Result<(), GdiError> {
         if src_rect.x < 0 || src_rect.y < 0 || src_rect.width < 0 || src_rect.height < 0
             || dst_rect.width < 0 || dst_rect.height < 0 { return Err(GdiError::InvalidDimensions); }
-        let (source_width, source_height, source) = self.dc_pixel_snapshot(src).ok_or(GdiError::NoSuchObject)?;
-        if src_rect.width > source_width - src_rect.x || src_rect.height > source_height - src_rect.y {
-            return Err(GdiError::InvalidDimensions);
-        }
-        if src == dst && src_rect.x + src_rect.width > dst_rect.x && src_rect.x < dst_rect.x + dst_rect.width
-            && src_rect.y + src_rect.height > dst_rect.y && src_rect.y < dst_rect.y + dst_rect.height {
-            return Err(GdiError::InvalidDimensions);
-        }
-        if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 { return Ok(()); }
-        // Per-pixel alpha needs an A8R8G8B8 source; any other source image is
-        // refused rather than converted.
-        let argb_source = self.dc_source_is_argb(src).ok_or(GdiError::NoSuchObject)?;
-        if blend.alpha_format & AC_SRC_ALPHA != 0 && !argb_source { return Err(GdiError::InvalidDimensions); }
-        let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR, written: None };
+        let validate = |width: i32, height: i32, argb: bool| {
+            if src_rect.width > width - src_rect.x || src_rect.height > height - src_rect.y {
+                return Err(GdiError::InvalidDimensions);
+            }
+            if src == dst && src_rect.x + src_rect.width > dst_rect.x
+                && src_rect.x < dst_rect.x.saturating_add(dst_rect.width)
+                && src_rect.y + src_rect.height > dst_rect.y
+                && src_rect.y < dst_rect.y.saturating_add(dst_rect.height) {
+                return Err(GdiError::InvalidDimensions);
+            }
+            if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
+                return Ok(false);
+            }
+            if blend.alpha_format & AC_SRC_ALPHA != 0 && !argb { return Err(GdiError::InvalidDimensions); }
+            Ok(true)
+        };
+        let (copy, argb_source) = if let Some(handle) = self.dc_bitmap(src) {
+            let bitmap = self.bitmap(handle)?;
+            let argb = bitmap.stores_alpha();
+            if !validate(bitmap.width, bitmap.height, argb)? { return Ok(()); }
+            (CopyWindow::capture(src_rect, bitmap.width, bitmap.height, |x,y| bitmap.pixel(x,y).unwrap_or(0))?, argb)
+        } else {
+            let (width, height, pixels) = self.dc_backing_surface(src).ok_or(GdiError::NoSuchObject)?;
+            if !validate(width, height, true)? { return Ok(()); }
+            (CopyWindow::capture(src_rect, width, height, |x,y| pixels[y as usize * width as usize + x as usize])?, true)
+        };
+        let src_rect = copy.rect;
+        let sample = rop::Sampler { pixels: &copy.words, width: copy.width, height: copy.height, mode: COLORONCOLOR, written: None };
         self.add_clipped_bounds(dst, span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
@@ -279,7 +307,7 @@ impl GdiManager {
     /// # C: O(DCs + bitmaps)
     pub fn dc_source_is_argb(&self, dc: u32) -> Option<bool> {
         match self.dc_bitmap(dc) {
-            Some(handle) => self.bitmap(handle).ok().map(super::Bitmap::is_argb_image),
+            Some(handle) => self.bitmap(handle).ok().map(super::Bitmap::stores_alpha),
             None => self.dcs.iter().any(|(id, _)| *id == dc).then_some(true),
         }
     }

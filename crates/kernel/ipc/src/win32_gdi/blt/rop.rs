@@ -51,6 +51,23 @@ pub fn signed_span(origin: i32, size: i32, low: i32, high: i32) -> (i32, i32) {
     (start.clamp(i64::from(low), i64::from(high)) as i32, end.clamp(i64::from(low), i64::from(high)) as i32)
 }
 
+/// A flipped source which is clipped to its device keeps the destination
+/// coverage on the original side. Reflect the mapped visible interval
+/// around the destination midpoint once, before sampling. # C: O(1)
+pub(super) fn mirrored_origin(dst: i32, extent: i32, src: i32, size: i32, bound: i32) -> i32 {
+    if size == 0 || extent == 0 || size.signum() == extent.signum() { return dst; }
+    let (low,high) = signed_span(src,size,0,bound);
+    if low >= high { return dst; }
+    let origin = i64::from(src) + i64::from(size < 0);
+    let end = origin + i64::from(size);
+    let clipped = if size < 0 { end < i64::from(low) || src > high }
+        else { src < low || end > i64::from(high) };
+    if !clipped { return dst; }
+    let map = |edge: i32| (i64::from(edge) - origin) * i64::from(extent) / i64::from(size);
+    let moved = i64::from(dst) + i64::from(extent) - map(low) - map(high);
+    moved.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 /// One immutable source raster and the rule for reducing several source pixels
 /// to one destination pixel. `written`, when present, marks the source pixels
 /// an image actually supplies; the others are clipped out of the copy.
