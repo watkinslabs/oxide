@@ -109,6 +109,7 @@ pub fn dispatch_native(call: NtCall) -> Option<u64> {
         NtService::FsControlFile => Some(native_fs_control(call)),
         NtService::CreateFile => Some(native_create(call)),
         NtService::OpenFile => Some(native_open(call)),
+        NtService::NtDeleteFile => Some(native_delete_file(call)),
         NtService::ReadFile => Some(native_io(call, false)),
         NtService::WriteFile => Some(native_io(call, true)),
         NtService::QueryInformationFile => Some(native_query_information(call)),
@@ -271,6 +272,25 @@ fn native_open(call: NtCall) -> u64 {
         if status != STATUS_SUCCESS { let _ = put_io_status_information(request.io_status, 0); }
     }
     status
+}
+
+fn native_delete_file(call: NtCall) -> u64 {
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    let Some(path) = object_path_with_root(call.args.a0, &cur.thread_group.nt_handles()) else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    let Ok(target) = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
+        crate::nt_path::windows_lookup_flags()) else {
+        return crate::nt_file_status::STATUS_OBJECT_PATH_NOT_FOUND;
+    };
+    let rv = if target.inode().file_type() == vfs::FileType::Directory {
+        let rv = crate::s084_rmdir::do_rmdir_at(crate::pathresolve::AT_FDCWD, &path);
+        if rv == -(Errno::Enotempty.as_i32() as i64) { 0 } else { rv }
+    } else {
+        crate::s087_unlink::unlink_at(crate::pathresolve::AT_FDCWD, &path)
+    };
+    if rv == 0 { STATUS_SUCCESS } else { crate::nt_file_policy::status_from_errno(rv) }
 }
 
 fn native_io(call: NtCall, write: bool) -> u64 {
