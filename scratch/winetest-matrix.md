@@ -1,5 +1,25 @@
 # Wine conformance matrix
 
+## B4155 Shared GDI objects, 2026-12-12
+
+Oxide x64 passed 22/28 selected units across 3,970,182 checks. Stock Wine
+11.16 passed all 28 across 3,970,201 checks. Neither crashed or timed out.
+Both passed all 419 checks in the new gdi_lifetime PE probe. All 26
+unchanged units matched B4154 on check, skip and failure counts.
+
+KI-2396 cleared 17 ordinary gdiobj failures. Two process ID checks now
+succeed inside todo_wine at gdiobj.c lines 434 and 446. The harness still
+counts these. Across the suite 13 of 79 reports are unexpected successes.
+Of the 66 ordinary failures, 62 are in metafile (KI-2058), two in user32
+dce (KI-2398) and two in dc pixel formats (KI-2395, depends on KI-1478).
+Start with EMF background and polygon fill state at metafile.c lines 754–755.
+
+The kernel checks live slots directly when filtering a handle snapshot.
+At 4,096 pens the median removed-set calculation fell from 360,665 ns to
+3,620 ns over 17 runs. This measures only that calculation. The existing
+seven-bit generation can repeat after 127 reuses of a slot for the same type.
+See `../lane-scratch/B4155/{vm2,result2.md,verify.py,compare.rs,compare.log,apps}`.
+
 ## B4154 Device contexts and class DC lifetime, 2026-12-12
 
 The final Oxide x64 GNOME KVM run completed 3,969,763 checks with 21/27
