@@ -38,11 +38,15 @@ pub fn colorref_xrgb(color: u32) -> u32 { ((color & 0xff) << 16) | (color & 0xff
 /// Monochrome foreground index: an exact entry keeps it, the background colour
 /// takes its nearest entry, every other colour the opposite one. # C: O(1)
 pub fn mono_foreground_index(table: &[Rgb; 2], color: u32, background: u32) -> u32 {
+    mono_index(table, color, background, color & RGB_MASK == background & RGB_MASK)
+}
+
+fn mono_index(table: &[Rgb; 2], color: u32, background: u32, same: bool) -> u32 {
     let color = color & RGB_MASK;
     if color == table[0].xrgb() { return 0; }
     if color == table[1].xrgb() { return 1; }
     let nearest = pixels::nearest_index(table, background & RGB_MASK);
-    if color == background & RGB_MASK { nearest } else { nearest ^ 1 }
+    if same { nearest } else { nearest ^ 1 }
 }
 
 /// Monochrome opaque-background index beside one foreground colour. # C: O(1)
@@ -110,6 +114,21 @@ impl GdiManager {
             (DcColor::Pixel(raw), None) => raw & RGB_MASK,
             (DcColor::Rgb(xrgb), None) => xrgb,
         }
+    }
+
+    /// One-bit DIBs compare table entries by RGB but compare the original
+    /// COLORREFs for the background exception. Palette tags matter there.
+    /// Table-less bitmaps still require brush dithering. # C: O(DCs + bitmaps + palettes)
+    pub(crate) fn foreground_colorref(&self, dc: u32, foreground: u32, background: u32) -> DcColor {
+        let color = self.dc_colorref(dc, foreground);
+        if let DcColor::Rgb(rgb) = color {
+            if let Some(table) = self.dc_mono_table(dc) {
+                if !self.dc_is_table_less_mono(dc) {
+                    return DcColor::Pixel(mono_index(&table, rgb, self.dc_rgb(dc, background), foreground == background));
+                }
+            }
+        }
+        color
     }
 
     /// Resolve a drawing foreground once, before the stroke takes the

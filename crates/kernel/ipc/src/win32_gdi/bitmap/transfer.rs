@@ -165,6 +165,36 @@ impl GdiManager {
         Ok(header)
     }
 
+    /// StretchDIBits has no source DC. A table-less monochrome destination
+    /// therefore keys on default white in the source format. SetDIBitsToDevice
+    /// uses the ordinary color conversion in draw_dib.
+    /// # C: O(source pixels + clipped destination pixels + palette)
+    pub fn stretch_dib_image(&mut self, dc: u32, dst: BltCoords, src: BltCoords, image: DibImage<'_>,
+        code: u32, colors: SharedDcColors, mode: StretchMode, written: Option<&[bool]>) -> Result<(), GdiError> {
+        use super::super::blt::{CopyWindow, SourcePixels};
+        let header = image.header;
+        if !self.dc_is_table_less_mono(dc) {
+            return self.draw_dib(dc, dst, src, header, image.table, image.masks, image.bits, 0,
+                header.height.unsigned_abs(), code, colors, mode, written).map(|_| ());
+        }
+        let depth = u32::from(header.bit_count);
+        let rows = header.rows().ok_or(GdiError::InvalidDimensions)?;
+        let key = encode(depth, 0x00ff_ffff, image.table, image.masks);
+        // A sparse RLE coverage map uses full-image coordinates.
+        let area = if written.is_some() { BltCoords { x: 0, y: 0, width: header.width, height: rows.height } } else { src };
+        // Halftone reduction averages channels. Other modes combine the
+        // destination bits directly, without a second palette lookup.
+        let average = mode == super::super::HALFTONE && (dst.width != src.width || dst.height != src.height);
+        let (set, format) = if average { (0x00ff_ffff, SourcePixels::Palette) } else { (1, SourcePixels::Stored) };
+        let copy = CopyWindow::capture(area, header.width, rows.height, |x,y| {
+            let raw = pixels::raw_pixel(image.bits, rows, depth, x, y);
+            if raw == Some(key) { set } else { 0 }
+        })?;
+        let source = if written.is_some() { src } else { copy.rect };
+        self.blt_values(dc, dst, source, &copy.words, copy.width, copy.height, code, colors, mode,
+            format, written)
+    }
+
     /// Draw caller image rows straight onto a device context, through the same
     /// raster operation and stretch sampling a context-to-context copy uses.
     /// `written`, for an expanded run-length image, clips the copy to the

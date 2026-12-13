@@ -205,3 +205,118 @@ fn a_band_read_back_writes_only_the_bands_bytes() {
     assert_eq!(dib_band_bytes(&header(16, 16, 32), 40), Some(1024));
     assert_eq!(dib_band_bytes(&header(11, 11, 1), 3), Some(12));
 }
+
+#[test]
+fn mono_ddb_draw_dib_keys_on_the_stored_white_word_before_stretching() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1, 1).unwrap();
+    let mask = gdi.create_bitmap(8, 1, 1, 1, None).unwrap();
+    gdi.select_bitmap(dc, mask).unwrap();
+    let dst = BltCoords { x: 0, y: 0, width: 8, height: 1 };
+    let src = BltCoords { x: 1, y: 1, width: 4, height: 1 };
+    let mut bits = [0u8; 40];
+    for (offset, word) in [0x00ffffffu32, 0xffffffff, 0x00fefefe, 0].iter().enumerate() {
+        bits[4 + offset*4..8 + offset*4].copy_from_slice(&word.to_le_bytes());
+    }
+    let state = SharedDcColors { background: 0, ..colors() };
+    let head = header(5, 2, 32);
+    let image = DibImage::new(&head, &[], [0; 3], &bits);
+    gdi.stretch_dib_image(dc, dst, src, image, SRCCOPY, state, COLORONCOLOR, None).unwrap();
+    assert_eq!(gdi.bitmap(mask).unwrap().bits()[0], 0xc0);
+}
+
+#[test]
+fn mono_ddb_copy_keeps_duplicate_dib_indices_in_both_directions() {
+    let mut gdi = GdiManager::new();
+    let (src, dst) = (gdi.create_dc(1,1).unwrap(), gdi.create_dc(1,1).unwrap());
+    let mask = gdi.create_bitmap(4, 1, 1, 1, Some(&[0x50,0])).unwrap();
+    let table = [Rgb::default(); 16];
+    let image = gdi.create_dib_section(header(4,-1,4), super::super::DIB_RGB_COLORS, &table, [0;3]).unwrap();
+    gdi.select_bitmap(src, mask).unwrap();
+    gdi.select_bitmap(dst, image).unwrap();
+    let state = SharedDcColors { text: 0x10ff0003, background: 0x10ff0007, ..colors() };
+    gdi.bit_blt(dst,0,0,4,1,src,0,0,SRCCOPY,state,0).unwrap();
+    assert_eq!(&gdi.bitmap(image).unwrap().bits()[..2], &[0x37,0x37]);
+    gdi.bit_blt(src,0,0,4,1,dst,0,0,SRCCOPY,state,state.text).unwrap();
+    assert_eq!(gdi.bitmap(mask).unwrap().bits()[0] & 0xf0, 0xa0);
+}
+
+#[test]
+fn mono_ddb_mirrored_subrect_keeps_phase_when_source_is_partially_outside() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1, 1).unwrap();
+    let mask = gdi.create_bitmap(8, 1, 1, 1, Some(&[0xc0,0])).unwrap();
+    gdi.select_bitmap(dc, mask).unwrap();
+    let dst = BltCoords { x: 0, y: 0, width: 8, height: 1 };
+    // Source columns 5 (outside), 4 (black), 3 (white), 2 (black), each doubled.
+    let src = BltCoords { x: 5, y: 0, width: -4, height: 1 };
+    let head = header(5, -1, 8);
+    let table = [Rgb::default(), Rgb::from_xrgb(0xffffff)];
+    let bits = [0, 0, 0, 1, 0, 0, 0, 0];
+    let image = DibImage::new(&head, &table, [0; 3], &bits);
+    gdi.stretch_dib_image(dc, dst, src, image, SRCCOPY, colors(), COLORONCOLOR, None).unwrap();
+    assert_eq!(gdi.bitmap(mask).unwrap().bits()[0], 0xcc);
+}
+
+#[test]
+fn mono_ddb_sparse_copy_uses_original_image_offsets_and_only_writes_supplied_pixels() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1, 1).unwrap();
+    let mask = gdi.create_bitmap(8, 1, 1, 1, Some(&[0xff,0])).unwrap();
+    gdi.select_bitmap(dc, mask).unwrap();
+    let dst = BltCoords { x: 0, y: 0, width: 4, height: 1 };
+    let src = BltCoords { x: 2, ..dst };
+    let head = header(8, -1, 8);
+    let table = [Rgb::default(), Rgb::from_xrgb(0xffffff)];
+    let image = DibImage::new(&head, &table, [0; 3], &[0;8]);
+    let written = [false, false, true, false, false, true, false, false];
+    gdi.stretch_dib_image(dc, dst, src, image, SRCCOPY, colors(), COLORONCOLOR, Some(&written)).unwrap();
+    assert_eq!(gdi.bitmap(mask).unwrap().bits()[0], 0x6f);
+}
+
+#[test]
+fn brush_conversion_preserves_the_unused_bit_of_matching_555_words() {
+    use crate::win32_gdi::{DIB_RGB_COLORS, PATCOPY};
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1,1).unwrap();
+    let head = header(2,-1,16);
+    let dst = gdi.create_dib_section(head, DIB_RGB_COLORS, &[], [0;3]).unwrap();
+    gdi.select_bitmap(dc, dst).unwrap();
+    let bits = [0xff,0xff,0x00,0x80];
+    let brush = gdi.create_dib_pattern_brush(&head, DIB_RGB_COLORS, &[], [0;3], &bits, 1).unwrap();
+    gdi.select_brush(dc, brush).unwrap();
+    gdi.pat_blt_shared_colors(dc,0,0,2,1,PATCOPY,colors()).unwrap();
+    assert_eq!(&gdi.bitmap(dst).unwrap().bits()[..4], &bits);
+}
+
+#[test]
+fn brush_conversion_maps_direct_color_cells_to_the_same_indices_as_bulk_copies() {
+    use crate::win32_gdi::{DIB_RGB_COLORS, PATCOPY};
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1,1).unwrap();
+    let table: alloc::vec::Vec<_> = (0..256).map(|i| Rgb::from_xrgb(i * 0x010101)).collect();
+    let dst = gdi.create_dib_section(header(4,-1,8), DIB_RGB_COLORS, &table, [0;3]).unwrap();
+    gdi.select_bitmap(dc, dst).unwrap();
+    let bits = [0,0,0,0,255,255,255,0];
+    let brush = gdi.create_dib_pattern_brush(&header(2,-1,32), DIB_RGB_COLORS, &[], [0;3], &bits, 1).unwrap();
+    gdi.select_brush(dc, brush).unwrap();
+    gdi.pat_blt_shared_colors(dc,0,0,4,1,PATCOPY,colors()).unwrap();
+    assert_eq!(&gdi.bitmap(dst).unwrap().bits()[..4], &[4,252,4,252]);
+}
+
+#[test]
+fn brush_conversion_compares_original_colorrefs_when_mapping_the_mono_background() {
+    use crate::win32_gdi::{DIB_RGB_COLORS, PATCOPY};
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1,1).unwrap();
+    let table = [Rgb::from_xrgb(0x0001ff), Rgb::from_xrgb(0xff0000)];
+    let dst = gdi.create_dib_section(header(4,-1,1), DIB_RGB_COLORS, &table, [0;3]).unwrap();
+    gdi.select_bitmap(dc, dst).unwrap();
+    let state = SharedDcColors { background: 0xff00, ..colors() };
+    for (x, color) in [0xff00,0x0200ff00,0x02ff0100,0x020000ff].into_iter().enumerate() {
+        let brush = gdi.create_solid_brush_colorref(color).unwrap();
+        gdi.select_brush(dc, brush).unwrap();
+        gdi.pat_blt_shared_colors(dc,x as i32,0,1,1,PATCOPY,state).unwrap();
+    }
+    assert_eq!(gdi.bitmap(dst).unwrap().bits()[0] & 0xf0, 0x50);
+}

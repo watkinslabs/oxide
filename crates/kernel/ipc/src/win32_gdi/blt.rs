@@ -18,11 +18,12 @@ mod gradient;
 #[path = "blt/indexed.rs"]
 mod indexed;
 pub(super) use indexed::SourcePixels;
-use indexed::PaletteLookup;
+pub(super) use indexed::PaletteLookup;
 #[path = "blt/mask.rs"]
 mod mask;
 #[path = "blt/mono.rs"]
 mod mono;
+pub(super) use mono::CopyWindow;
 pub use rop::{rop2, rop3, rop_uses_source, signed_span, StretchMode, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE};
 pub use blend::{BlendFunction, TriVertex, GradientMode, AC_SRC_OVER, AC_SRC_ALPHA,
     GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_FILL_TRIANGLE};
@@ -115,6 +116,12 @@ impl GdiManager {
         }
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
+        }
+        if mode != HALFTONE || (dst_rect.width == src_rect.width && dst_rect.height == src_rect.height) {
+            if let Some(copy) = self.mono_copy(src, dst, src_rect, colors, source_background)? {
+                return self.blt_values(dst, dst_rect, copy.rect, &copy.words, copy.width, copy.height,
+                    code, colors, mode, SourcePixels::Stored, None);
+            }
         }
         // A halftone stretch averages colour channels, which stored values do not carry.
         if let Some((width, height, source)) = (mode != HALFTONE).then(|| self.blt_stored_source(src, dst)).flatten() {

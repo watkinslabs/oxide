@@ -41,7 +41,7 @@ pub fn hatch_rows(style: u32) -> Option<[u8; 8]> {
 /// Realized brush pixels. A pattern is expanded once per operation because a
 /// monochrome device-dependent pattern resolves against the destination DC's
 /// text and background colors, which change between operations.
-pub enum Fill { Uniform(u32), Stored { raw: u32, color: u32 }, Tiled { width: i32, height: i32, cells: Vec<u32>, origin: (i32, i32) },
+pub enum Fill { Uniform(u32), Stored { raw: u32, color: u32 }, Tiled { stored: bool, width: i32, height: i32, cells: Vec<u32>, origin: (i32, i32) },
     /// Eight rows of eight one-bit cells: a set bit takes the brush colour, a
     /// clear one the background, or nothing at all when the destination's
     /// background mode is transparent.
@@ -69,6 +69,7 @@ impl Fill {
                 *color = encode(*color);
                 *background = background.map(encode);
             }
+            Self::Tiled { stored: true, .. } => {}
             Self::Tiled { cells, .. } => {
                 for value in cells { *value = encode(*value); }
             }
@@ -81,6 +82,7 @@ impl Fill {
     pub(crate) fn pixel(&self, target: &super::super::dc_lease::DcRaster<'_>, x: i32, y: i32) -> Option<u32> {
         match self {
             Self::Stored { raw, .. } => Some(*raw),
+            Self::Tiled { stored: true, .. } => self.color(x, y),
             _ => self.color(x, y).map(|color| target.pixel_value(color)),
         }
     }
@@ -94,7 +96,7 @@ impl Fill {
             (i64::from(y) - i64::from(origin.1)).rem_euclid(i64::from(height)) as usize);
         match self {
             Self::Uniform(color) | Self::Stored { color, .. } => Some(*color),
-            Self::Tiled { width, height, cells, origin } => {
+            Self::Tiled { width, height, cells, origin, .. } => {
                 let (column, row) = cell(*origin, *width, *height);
                 Some(cells.get(row * (*width as usize) + column).copied().unwrap_or(0))
             }
@@ -109,7 +111,15 @@ impl Fill {
 /// Realize before any destination pixel is touched: an unresolvable pattern
 /// depth fails the whole operation instead of painting part of it.
 /// # C: O(pattern pixels)
+#[cfg(test)]
 pub fn fill(style: BrushStyle, pattern: Option<&BitmapPattern>, colors: SharedDcColors) -> Result<Fill, GdiError> {
+    fill_for(style, pattern, colors, None)
+}
+
+/// Encode matching words and direct-to-indexed patterns once per cell.
+/// # C: O(pattern pixels × palette)
+pub(super) fn fill_for(style: BrushStyle, pattern: Option<&BitmapPattern>, colors: SharedDcColors,
+    destination: Option<&super::super::Bitmap>) -> Result<Fill, GdiError> {
     match style {
         BrushStyle::Solid(color) => Ok(Fill::Uniform(color)),
         BrushStyle::Hollow => Ok(Fill::Uniform(0)),
@@ -122,10 +132,18 @@ pub fn fill(style: BrushStyle, pattern: Option<&BitmapPattern>, colors: SharedDc
             if width <= 0 || height <= 0 || count > MAX_SURFACE_PIXELS { return Err(GdiError::InvalidDimensions); }
             let mut cells = Vec::new();
             cells.try_reserve(count).map_err(|_| GdiError::HandleLimit)?;
+            let matching = destination.is_some_and(|dst| pattern.matches_direct(dst));
+            let palette = destination.filter(|dst| dst.bpp == 8 && pattern.bpp > 8);
+            let mut lookup = super::super::blt::PaletteLookup::new(palette.is_some(), 0, 0, width, height);
             for y in 0..height { for x in 0..width {
-                cells.push(pattern.pixel(x, y, colors.text, colors.background).ok_or(GdiError::InvalidDimensions)?);
+                let value = if matching { pattern.stored_cell(x, y) }
+                    else { pattern.pixel(x, y, colors.text, colors.background) }.ok_or(GdiError::InvalidDimensions)?;
+                cells.push(match palette {
+                    Some(dst) => lookup.map(value, |rgb| super::super::bitmap::pixels::nearest_index(dst.color_table(), rgb)),
+                    None => value,
+                });
             } }
-            Ok(Fill::Tiled { width, height, cells, origin: colors.brush_origin })
+            Ok(Fill::Tiled { stored: matching || palette.is_some(), width, height, cells, origin: colors.brush_origin })
         }
     }
 }

@@ -185,12 +185,12 @@ impl GdiManager {
 
     /// A selected solid brush follows the palette on each draw.
     /// # C: O(brushes + DCs + palettes)
-    pub(super) fn solid_color(&self, dc: u32, handle: u32, dc_brush: u32) -> Result<super::DcColor, GdiError> {
+    pub(super) fn solid_color(&self, dc: u32, handle: u32, dc_brush: u32, background: u32) -> Result<super::DcColor, GdiError> {
         let colorref = match self.stock_description(handle) {
             Some(StockDescription::Brush(stock)) if stock.dc_color => dc_brush,
             _ => self.log_brush(handle)?.color,
         };
-        Ok(self.dc_colorref(dc, colorref))
+        Ok(self.foreground_colorref(dc, colorref, background))
     }
 
     /// Realize one brush for one destination. A monochrome destination maps
@@ -203,7 +203,7 @@ impl GdiManager {
     /// # C: O(DCs + bitmaps + pattern pixels)
     pub(super) fn realize_brush(&self, dc: u32, handle: u32, style: BrushStyle, colors: SharedDcColors) -> Result<pattern::Fill, GdiError> {
         let style = match style {
-            BrushStyle::Solid(_) => match self.solid_color(dc, handle, colors.brush)? {
+            BrushStyle::Solid(_) => match self.solid_color(dc, handle, colors.brush, colors.background)? {
                 super::DcColor::Rgb(rgb) => BrushStyle::Solid(rgb),
                 pixel @ super::DcColor::Pixel(raw) => return Ok(pattern::Fill::Stored {
                     raw, color: self.dc_resolved_xrgb(dc, pixel),
@@ -223,7 +223,7 @@ impl GdiManager {
         let mono = self.dc_mono_table(dc);
         if let (BrushStyle::Solid(color), true) = (style, self.dc_is_table_less_mono(dc)) {
             if dither::solid_needs_dither(color) {
-                return Ok(pattern::Fill::Tiled { width: dither::SOLID_EXTENT, height: dither::SOLID_EXTENT,
+                return Ok(pattern::Fill::Tiled { stored: false, width: dither::SOLID_EXTENT, height: dither::SOLID_EXTENT,
                     cells: dither::solid_cells(color)?, origin: colors.brush_origin });
             }
         }
@@ -240,7 +240,8 @@ impl GdiManager {
             if let Some(table) = self.dc_mono_table(dc) { (colors.text, colors.background) = (table[0].xrgb(), table[1].xrgb()); }
         }
         let realized = source.map(|p| self.palette_pattern(dc, p)).transpose()?;
-        let mut fill = pattern::fill(style, realized.as_deref(), colors)?;
+        let destination = realized.as_ref().and_then(|_| self.dc_bitmap(dc)).and_then(|id| self.bitmap(id).ok());
+        let mut fill = pattern::fill_for(style, realized.as_deref(), colors, destination)?;
         // A colour pattern reaches a one-bit destination dithered.
         if let (Some(table), Some(pattern), pattern::Fill::Tiled { width, cells, .. }) = (mono, realized.as_deref(), &mut fill) {
             if !pattern.takes_dc_colors() {
