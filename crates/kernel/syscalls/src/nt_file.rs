@@ -13,6 +13,7 @@ use crate::nt_file_info::{BASIC_SIZE, NETWORK_OPEN_SIZE, STANDARD_SIZE};
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
+const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
@@ -904,7 +905,10 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         }
         FILE_NETWORK_OPEN_INFORMATION => { out.resize(NETWORK_OPEN_SIZE, 0); info.put_network_open(&mut out); NETWORK_OPEN_SIZE }
         FILE_ATTRIBUTE_TAG_INFORMATION => { out.resize(8, 0); out[0..4].copy_from_slice(&info.attributes.to_ne_bytes()); 8 }
-        _ => return STATUS_INVALID_PARAMETER,
+        _ => {
+            write_io_status(io_status, STATUS_INVALID_INFO_CLASS, 0);
+            return STATUS_INVALID_INFO_CLASS;
+        }
     };
     let (needed, status) = match class {
         FILE_NAME_INFORMATION | FILE_ALL_INFORMATION => {
@@ -1017,7 +1021,10 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
             }
             file.inode().truncate(value).map_err(|_| ())
         }
-        _ => return STATUS_INVALID_PARAMETER,
+        _ => {
+            write_io_status(io_status, STATUS_INVALID_INFO_CLASS, 0);
+            return STATUS_INVALID_INFO_CLASS;
+        }
     };
     match result {
         Ok(()) => { write_io_status(io_status, STATUS_SUCCESS, 0); STATUS_SUCCESS }
