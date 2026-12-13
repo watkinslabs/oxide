@@ -150,7 +150,8 @@ pub fn render_windows_path(path: &str) -> Option<String> {
 /// Join a normalized relative NT name to a VFS directory path. Absolute names
 /// remain rooted and therefore do not inherit the supplied directory. # C: O(path)
 pub fn join_root_path(root: &str, relative: &str) -> Option<String> {
-    if root.is_empty() || relative.is_empty() || relative.starts_with('/') { return None; }
+    if root.is_empty() || relative.starts_with('/') { return None; }
+    if relative.is_empty() { return normalize_path(root); }
     let mut joined = String::from(root);
     if !joined.ends_with('/') { joined.push('/'); }
     joined.push_str(relative);
@@ -161,6 +162,7 @@ pub fn join_root_path(root: &str, relative: &str) -> Option<String> {
 /// retain NT's root precedence; relative names require a directory root and
 /// are joined through the canonical VFS path normalizer. # C: O(path)
 pub fn resolve_object_path(root: Option<&str>, raw: &str) -> Option<String> {
+    if raw.is_empty() { return normalize_path(root?); }
     let path = normalize_path(raw)?;
     if path.starts_with('/') { return Some(path); }
     join_root_path(root?, &path)
@@ -310,6 +312,8 @@ mod tests {
     fn object_name_root_handles_relative_and_absolute_names() {
         assert_eq!(resolve_object_path(Some("/windows/c/Windows"), "System32/notepad.exe"),
             Some(String::from("/windows/c/Windows/System32/notepad.exe")));
+        assert_eq!(resolve_object_path(Some("/windows/c/Windows"), ""),
+            Some(String::from("/windows/c/Windows")));
         assert_eq!(resolve_object_path(Some("/windows/c/Windows"), r"C:\\Temp\\note.txt"),
             Some(String::from("/windows/c/Temp/note.txt")));
         assert_eq!(resolve_object_path(None, "System32/notepad.exe"), None);
@@ -319,6 +323,8 @@ mod tests {
     fn joins_relative_names_to_the_canonical_root() {
         assert_eq!(join_root_path("/windows/c/Games", "data.pak"),
             Some(String::from("/windows/c/Games/data.pak")));
+        assert_eq!(join_root_path("/windows/c/Games", ""),
+            Some(String::from("/windows/c/Games")));
         assert_eq!(join_root_path("/windows/c/Games", "..\\data.pak"),
             Some(String::from("/windows/c/data.pak")));
         assert_eq!(join_root_path("/windows/c", "..\\data.pak"), None);
