@@ -1,5 +1,39 @@
 # Wine conformance matrix
 
+## B4149 Gradient spans and indexed bitmap conversion, 2026-12-12
+
+Repeat B4148 with `WINETEST_PROBES=gradient_draw,text_coverage,palette_draw,draw_map,clip_map,blit_map`.
+One x64 GNOME VM and stock Wine 11.16 each ran 2,383,878 parent checks
+across nine unchanged Wine units and six probes. Logs and report live in
+`../lane-scratch/B4149/{vm,result.md}`. Oxide passed 13/15 units and
+stock passed 15/15. Both passed the 32 new raw pixel checks and the
+93 text checks. The two unexpected clipping successes remain at 229 and
+271. No crashes or timeouts.
+
+| DIB failures by operation | B4148 | B4149 |
+|---|---:|---:|
+| GradientFill, eight direct-color formats | 16 | 0 |
+| AlphaBlend to 4/8-bit palettes | 19 | 0 |
+| BitBlt from direct color to 8-bit palettes | 16 | 0 |
+| Wide brushed pens, solid and dashed | 26 | 26 |
+| BitBlt to a monochrome DDB | 12 | 12 |
+| BitBlt from a monochrome DDB | 3 | 3 |
+| DIB pattern brushes | 5 | 5 |
+| StretchDIBits to a monochrome DDB | 2 | 2 |
+| 1-bit Colors | 1 | 1 |
+| Total failures in 2,369,703 checks | 100 | 49 |
+
+Compared by operation and destination format against B4148 vm3, no
+new failures. KI-2390 covers full-width interpolation, clipped half-open
+spans, dithering and alpha storage. KI-2391 covers RGB555 cell lookup for
+bulk conversions and cache lifetime. The two existing hosted triangle
+assertions on excluded right and bottom endpoints now check exclusion
+and neighboring interior values. Six vertex permutations agree with the
+independent area calculation. Next address KI-2140 and KI-2167.
+
+Hosted tests passed 1,993 IPC, 1,879 NT syscall, 9 pen and 93 Windows
+call surface checks. No timing benchmark, ARM boot, Office or game run.
+
 ## B4148 Native glyph coverage and font argument widths, 2026-12-12
 
 Repeat B4147 with `WINETEST_PROBES=text_coverage,palette_draw,draw_map,clip_map,blit_map`.
