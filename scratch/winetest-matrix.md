@@ -1,3 +1,18 @@
+## B4202 NT volume file-ID open — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 230/2 | 54/2 | 2,942 / 2,940 |
+
+`FILE_OPEN_BY_FILE_ID` now decodes the binary file ID, resolves it through
+the owning volume's inode cache and live dentry alias, and reuses the normal
+open policy. The focused lane removed the file-ID cluster at `file.c:467`
+and reduced the excess over Wine from `+233` to `+230`. The next hard
+difference is `file.c:523`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4202-nt-open-by-file-id` and
+`/home/nd/oxide/lane-scratch/B4202-nt-open-by-file-id/report.md`.
+
 ## B4200 NT rooted empty-name admission — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
