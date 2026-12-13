@@ -1,5 +1,26 @@
 # Wine conformance matrix
 
+## F1691 Memory-backed device contexts, 2026-12-12
+
+Stock Wine 11.16 passed 24/24 units across 3,935,681 checks. Oxide x64
+GNOME KVM passed 20/24 across 3,935,677. Both finished without crashes
+or timeouts. The new memory_dc PE probe passed 26/26 on both, including
+cross-page rows, padding, direct access, indexed color and lifetime.
+See `../lane-scratch/F1691/{vm,result.md,verify.py,groups.py}`.
+
+KI-2397 cleared all 108 ordinary bitmap failures. Oxide reached 1,549,035
+bitmap checks. Wine still reports seven failures at bitmap.c:6008 because
+the Windows assertion that a replacement bitmap must be rejected succeeds
+inside todo_wine. The original 22 other units matched B4153 on totals,
+skips and failure locations. The remaining 34 reports are 14 DC failures
+(KI-2395), 18 object failures (KI-2396) and two unexpected successes
+in clipping (KI-2383). Check clipping last-error behavior independently.
+
+The current path pins writable base pages. Fragmented buffers use the
+kernel page-list allocator, which unmaps pages without recycling the VA
+range. Repeated large mappings, huge pages and concurrent access need
+further validation before making performance or scaling claims.
+
 ## B4153 Readback, alpha, stretches and gradients, 2026-12-12
 
 Repeated B4152 with all 13 Wine units and 10 PE probes unchanged. Stock
