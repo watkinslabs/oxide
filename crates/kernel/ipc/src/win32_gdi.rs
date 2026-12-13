@@ -112,7 +112,7 @@ pub use brush::{Brush, BrushStyle, SharedDcColors, TYPE_BRUSH, hatch_rows, HS_DI
 #[path = "win32_gdi/pen.rs"]
 mod pen;
 pub use pen::{Pen, PenRasterState, DashPattern, TYPE_PEN, DEFAULT_DC_PEN_HANDLE, admit_ext_pen, ExtPenRequest,
-    PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, MAX_STYLE_ENTRIES,
+    PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, BS_DIBPATTERNPT, MAX_STYLE_ENTRIES,
     PenLog, TYPE_EXTPEN, LOGPEN_BYTES, EXTLOGPEN_BYTES};
 pub use handles::{FIRST_DYNAMIC_SLOT, HANDLE_TYPE_MASK, SLOT_LIMIT, SLOT_MASK, TYPE_DC, TYPE_ENHMETADC, TYPE_FONT, TYPE_MEMDC};
 pub use text_state::{TextAttribute, TextAttributes, TextState};
@@ -159,7 +159,7 @@ impl Default for PathState {
 struct DeviceContext { width: i32, height: i32, attr: DcAttr, font: Option<u32>, brush: Option<u32>, dc_brush_color: u32, pen: u32, dc_pen_color: u32, text: TextAttributes, clip: Option<crate::win32_window::PaintRegion>, meta_clip: Option<crate::win32_window::PaintRegion>, paths: PathState, paint_clip: Option<crate::win32_window::PaintRegion>, pixels: Vec<u32>, lease: Option<DcLease>, pending_output: PendingOutput, saved: Vec<SavedDc>, palette: Option<u32>, bitmap: Option<u32>, justification: (i32, i32) }
 
 
-pub struct GdiManager { slots: handles::HandleSlots, dcs: Vec<(u32, DeviceContext)>, fonts: Vec<(u32, FontRecord)>, brushes: Vec<(u32, Brush)>, bitmaps: Vec<(u32, Bitmap)>, pens: Vec<(u32, Pen)>, system_brushes: SystemBrushes, system_pens: SystemPens, window_dcs: Vec<(u32, u32)>, regions: Vec<(u32, crate::win32_window::PaintRegion)>, client_objs: Vec<u32>, palettes: Vec<(u32, Palette)>, system_palette_use: u32, primary_palette: Option<u32>, last_realized_palette: Option<u32>, menu_face: Option<(u32, Font)>,
+pub struct GdiManager { slots: handles::HandleSlots, dcs: Vec<(u32, DeviceContext)>, fonts: Vec<(u32, FontRecord)>, brushes: Vec<(u32, Brush)>, bitmaps: Vec<(u32, Bitmap)>, pens: Vec<(u32, pen::PenRecord)>, system_brushes: SystemBrushes, system_pens: SystemPens, window_dcs: Vec<(u32, u32)>, regions: Vec<(u32, crate::win32_window::PaintRegion)>, client_objs: Vec<u32>, palettes: Vec<(u32, Palette)>, system_palette_use: u32, primary_palette: Option<u32>, last_realized_palette: Option<u32>, menu_face: Option<(u32, Font)>,
     /// User mappings of freed DIB sections awaiting unmap by the process.
     retired_views: Vec<bitmap::SectionView> }
 

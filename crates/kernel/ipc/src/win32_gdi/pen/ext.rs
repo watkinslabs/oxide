@@ -33,7 +33,7 @@ pub const BS_NULL: u32 = 1;
 /// Bitmap pattern brush.
 const BS_PATTERN: u32 = 3;
 /// Packed-DIB pattern brush named by pointer.
-const BS_DIBPATTERNPT: u32 = 6;
+pub const BS_DIBPATTERNPT: u32 = 6;
 
 /// The longest dash pattern a user-styled pen may carry.
 pub const MAX_STYLE_ENTRIES: usize = 16;
@@ -98,17 +98,21 @@ impl GdiManager {
     /// hatch, kept for the pen's logical record. # C: O(N_style_entries + pens)
     pub fn create_ext_pen_logged(&mut self, style: u32, width: u32, brush_style: u32, color: u32,
         style_entries: &[u32], colorref: u32, hatch: u64) -> Result<u32, GdiError> {
-        self.create_ext_pen_inner(style, width, brush_style, color, style_entries, Some((colorref, hatch)))
+        self.create_ext_pen_with_brush(style, width, brush_style, color, style_entries, colorref, hatch, hatch, None)
     }
 
     /// Extended pen whose logical colour derives from the XRGB one. # C: O(N_style_entries + pens)
     pub fn create_ext_pen(&mut self, style: u32, width: u32, brush_style: u32, color: u32,
         style_entries: &[u32]) -> Result<u32, GdiError> {
-        self.create_ext_pen_inner(style, width, brush_style, color, style_entries, None)
+        self.create_ext_pen_logged(style, width, brush_style, color, style_entries, super::super::brush::xrgb_colorref(color), 0)
     }
 
-    fn create_ext_pen_inner(&mut self, style: u32, width: u32, brush_style: u32, color: u32,
-        style_entries: &[u32], logical: Option<(u32, u64)>) -> Result<u32, GdiError> {
+    /// The logical hatch survives GetObject. The drawing hatch names the
+    /// bitmap or hatch index, or a packed DIB already copied by the caller.
+    /// # C: O(pens + bitmaps + pattern bytes + style entries)
+    pub fn create_ext_pen_with_brush(&mut self, style: u32, width: u32, mut brush_style: u32, color: u32,
+        style_entries: &[u32], colorref: u32, hatch: u64, drawing_hatch: u64,
+        dib: Option<super::super::BitmapPattern>) -> Result<u32, GdiError> {
         let full_style = style;
         let geometric = style & PS_TYPE_MASK == PS_GEOMETRIC;
         match admit_ext_pen(style, width, brush_style, color, style_entries)? {
@@ -118,17 +122,37 @@ impl GdiManager {
                 // an alternating pen is the geometric dot pattern, and a
                 // user-styled cosmetic pen scales its entries threefold.
                 let pattern = match style {
+                    // At device width one the thin rasterizer consumes the base
+                    // pattern. Wider strokes scale it when the transform is known.
+                    1..=4 if geometric => DashPattern::new(super::wide::GEOMETRIC_DASHES[style as usize - 1], 1),
                     PS_ALTERNATE => DashPattern::new(&ALTERNATE_PATTERN, 1),
                     PS_USERSTYLE => DashPattern::new(style_entries, if geometric { 1 } else { COSMETIC_STYLE_SCALE }),
                     _ => DashPattern::default(),
                 };
-                let (colorref, hatch) = logical.unwrap_or((super::super::brush::xrgb_colorref(color), 0));
+                use super::PenBrush;
+                let ink = match brush_style {
+                    BS_PATTERN => {
+                        let handle = u32::try_from(drawing_hatch).map_err(|_| GdiError::InvalidDimensions)?;
+                        PenBrush::Pattern(self.bitmap_pattern(handle).map_err(|err| match err {
+                            GdiError::NoSuchObject => GdiError::InvalidDimensions, other => other,
+                        })?)
+                    }
+                    BS_DIBPATTERNPT => PenBrush::Pattern(dib.ok_or(GdiError::InvalidDimensions)?),
+                    super::super::brush::BS_HATCHED => {
+                        if drawing_hatch >= u64::from(super::super::HS_API_MAX) { return Err(GdiError::InvalidDimensions); }
+                        if drawing_hatch > u64::from(super::super::HS_DIAGCROSS) {
+                            brush_style = BS_SOLID;
+                            PenBrush::Solid
+                        } else { PenBrush::Hatch(drawing_hatch as u32) }
+                    }
+                    _ => PenBrush::Solid,
+                };
                 // A pattern brush keeps no colour in the record.
                 let colorref = if matches!(brush_style, BS_PATTERN | BS_DIBPATTERNPT) { 0 } else { colorref };
                 let mut log = PenLog { style: full_style, width, brush_style, color: colorref, hatch,
                     entries: [0; MAX_STYLE_ENTRIES], count: style_entries.len().min(MAX_STYLE_ENTRIES) as u8, ext: true };
                 for (slot, entry) in log.entries.iter_mut().zip(style_entries) { *slot = *entry; }
-                self.create_pen_pattern(style, width as i32, color, pattern, log, TYPE_EXTPEN)
+                self.create_pen_pattern(style, width as i32, color, pattern, log, TYPE_EXTPEN, ink)
             }
         }
     }
@@ -137,3 +161,7 @@ impl GdiManager {
 #[cfg(test)]
 #[path = "tests/ext.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/brush.rs"]
+mod brush_tests;

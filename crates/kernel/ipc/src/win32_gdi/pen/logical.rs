@@ -62,7 +62,7 @@ impl GdiManager {
             let style = if stock.style == StockStyle::Null { PS_NULL } else { PS_SOLID };
             return Ok(PenLog::plain(style, stock.width as u32, stock.color));
         }
-        self.pens.iter().find(|(id, _)| *id == handle).map(|(_, pen)| pen.log).ok_or(GdiError::NoSuchObject)
+        self.pens.iter().find(|(id, _)| *id == handle).map(|(_, record)| record.pen.log).ok_or(GdiError::NoSuchObject)
     }
 
     /// A plain pen answers LOGPEN only into a buffer that holds one, except a

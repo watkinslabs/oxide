@@ -49,6 +49,7 @@ pub(crate) mod query_window;
 pub(crate) mod device_caps;
 
 mod gdi_bitmap_raw;
+pub(crate) use gdi_bitmap_raw::kernel::read_dib_pattern;
 mod brush_raw;
 mod clip_raw;
 #[cfg(target_os = "oxide-kernel")]

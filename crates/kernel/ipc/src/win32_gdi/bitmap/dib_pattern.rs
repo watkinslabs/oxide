@@ -45,6 +45,11 @@ impl GdiManager {
     pub fn create_dib_pattern_brush(&mut self, header: &DibHeader, usage: u32, table: &[Rgb], masks: [u32; 3],
         bits: &[u8], packed_dib: u64) -> Result<u32, GdiError> {
         let pattern = BitmapPattern::from_dib(header, usage, table, masks, bits).ok_or(GdiError::InvalidDimensions)?;
+        self.create_owned_dib_brush(pattern, packed_dib)
+    }
+
+    /// Publish the snapshot after all user reads have completed. # C: O(brushes)
+    pub fn create_owned_dib_brush(&mut self, pattern: BitmapPattern, packed_dib: u64) -> Result<u32, GdiError> {
         self.push_pattern_brush(pattern, LogBrush { style: BS_DIBPATTERN, color: 0, hatch: packed_dib })
     }
 }

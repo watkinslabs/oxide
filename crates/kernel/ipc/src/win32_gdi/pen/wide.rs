@@ -27,7 +27,7 @@ pub struct WideStroke { pub width: i32, pub join: u32, pub endcap: u32, pub mite
 pub struct WideDashes { dashes: [u32; MAX_STYLE_ENTRIES], count: usize, total: u32 }
 
 /// Geometric dash tables in pen widths, per line style dash..dash-dot-dot.
-const GEOMETRIC_DASHES: [&[u32]; 4] = [&[3, 1], &[1, 1], &[3, 1, 1, 1], &[3, 1, 1, 1, 1, 1]];
+pub(super) const GEOMETRIC_DASHES: [&[u32]; 4] = [&[3, 1], &[1, 1], &[3, 1, 1, 1], &[3, 1, 1, 1, 1, 1]];
 
 impl WideDashes {
     /// Pattern from explicit entries; the cycle doubles for an odd count. # C: O(N_entries)

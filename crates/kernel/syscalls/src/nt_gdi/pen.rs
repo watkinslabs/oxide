@@ -5,7 +5,7 @@ const PS_NULL:i32=5;
 mod shared;
 #[path="pen/raster.rs"]
 mod raster;
-pub(crate) use raster::{pen_line_for_current,pen_rectangle_for_current};
+pub(crate) use raster::{pen_line_for_current,pen_rectangle_for_current,pen_runs_for_current};
 
 /// Source API's brush argument is ignored; NULL_PEN is already projected stock state. # C: O(processes + pens)
 pub(crate) fn create_pen_for_current(style:i32,width:i32,colorref:u32)->u64 {

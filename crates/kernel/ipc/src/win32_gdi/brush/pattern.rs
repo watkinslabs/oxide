@@ -47,7 +47,35 @@ pub enum Fill { Uniform(u32), Stored { raw: u32, color: u32 }, Tiled { width: i3
     /// background mode is transparent.
     Hatch { rows: [u8; 8], color: u32, background: Option<u32>, origin: (i32, i32) } }
 
+/// Pixels encoded for one destination. Reuse the tile allocation and pay
+/// for palette lookup once per cell, independent of the area of the stroke.
+pub(crate) struct StoredFill(Fill);
+
+impl StoredFill {
+    /// A pixel already in the destination format. # C: O(1)
+    pub(crate) fn solid(raw: u32) -> Self { Self(Fill::Uniform(raw)) }
+    /// Sample without another colour conversion. # C: O(1)
+    pub(crate) fn at(&self, x: i32, y: i32) -> Option<u32> { self.0.color(x, y) }
+}
+
 impl Fill {
+    /// Convert colours in place before rasterizing. # C: O(cells × palette)
+    pub(crate) fn into_stored(mut self, target: &super::super::dc_lease::DcRaster<'_>) -> StoredFill {
+        let encode = |value| target.pixel_value(value);
+        match &mut self {
+            Self::Stored { raw, .. } => return StoredFill::solid(*raw),
+            Self::Uniform(value) => *value = encode(*value),
+            Self::Hatch { color, background, .. } => {
+                *color = encode(*color);
+                *background = background.map(encode);
+            }
+            Self::Tiled { cells, .. } => {
+                for value in cells { *value = encode(*value); }
+            }
+        }
+        StoredFill(self)
+    }
+
     /// A DIB index must survive duplicate RGB entries in the table.
     /// # C: O(colour table)
     pub(crate) fn pixel(&self, target: &super::super::dc_lease::DcRaster<'_>, x: i32, y: i32) -> Option<u32> {

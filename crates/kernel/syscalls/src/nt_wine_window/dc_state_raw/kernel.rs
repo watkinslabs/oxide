@@ -57,7 +57,7 @@ fn execute(call: Call) -> u64 {
         // recording state through that block, so a bare handle entry would
         // make every metafile DC unusable.
         Call::CreateMetafileDc => crate::nt_gdi::create_display_dc_for_current(0, 0, super::OPEN_METAFILE_DC).map(u64::from).unwrap_or(0),
-        Call::ExtCreatePen { style, width, brush_style, color: colorref, client_hatch, style_count, style_bits } => {
+        Call::ExtCreatePen { style, width, brush_style, color: colorref, client_hatch, hatch, style_count, style_bits } => {
             use ipc::win32_gdi::{PS_STYLE_MASK, PS_USERSTYLE, MAX_STYLE_ENTRIES};
             if style & PS_STYLE_MASK == PS_USERSTYLE {
                 // A nonpositive signed count preserves the caller's last error.
@@ -68,7 +68,14 @@ fn execute(call: Call) -> u64 {
             }
             let Some(entries) = read_style_entries(style_bits, style_count) else { return 0; };
             let color = ipc::win32_gdi::colorref_xrgb(colorref);
-            match create_object_for_current(|state| state.create_ext_pen_logged(style, width, brush_style, color, &entries, colorref, client_hatch),
+            // Packed DIBs may point to temporarily locked caller memory. Snapshot
+            // them before acquiring the object owner or returning to user mode.
+            let dib = if brush_style == ipc::win32_gdi::BS_DIBPATTERNPT {
+                let Some(pattern) = crate::nt_wine_window::read_dib_pattern(hatch, colorref) else { return invalid_pen(); };
+                Some(pattern)
+            } else { None };
+            match create_object_for_current(|state| state.create_ext_pen_with_brush(style, width, brush_style, color,
+                &entries, colorref, client_hatch, hatch, dib),
                 |state, handle| state.delete_pen(handle)) {
                 Ok(handle) => u64::from(handle),
                 Err(LifecycleError::Canonical(ipc::win32_gdi::GdiError::InvalidDimensions)) => invalid_pen(),

@@ -28,19 +28,9 @@ pub(crate) fn create_pattern_brush_for_current(bitmap: u32) -> Result<u32, u64> 
 
 /// A DIB pattern brush holding its own copy of the caller's packed DIB; its
 /// logical record names that packed DIB. # C: O(processes + pattern bytes)
-pub(crate) fn create_dib_pattern_brush_for_current(header: &ipc::win32_gdi::DibHeader, usage: u32, table: &[ipc::win32_gdi::Rgb],
-    masks: [u32; 3], bits: &[u8], packed_dib: u64) -> Result<u32, u64> {
+pub(crate) fn create_dib_pattern_brush_for_current(pattern: ipc::win32_gdi::BitmapPattern, packed_dib: u64) -> Result<u32, u64> {
     lifecycle::create_object_for_current(
-        |state| state.create_dib_pattern_brush(header, usage, table, masks, bits, packed_dib),
-        |state, handle| state.delete_brush(handle)).map_err(status)
-}
-
-/// A `DIB_PAL_COLORS` pattern brush from its header, palette indices and bits.
-/// # C: O(processes + bits)
-pub(crate) fn create_pal_dib_pattern_brush_for_current(header: ipc::win32_gdi::DibHeader, indices: &[u16], bits: &[u8],
-    packed_dib: u64) -> Result<u32, u64> {
-    lifecycle::create_object_for_current(
-        |state| state.create_pal_dib_pattern_brush(&header, indices, bits, packed_dib),
+        |state| state.create_owned_dib_brush(pattern, packed_dib),
         |state, handle| state.delete_brush(handle)).map_err(status)
 }
 

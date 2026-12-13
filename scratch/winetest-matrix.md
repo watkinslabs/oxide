@@ -1,5 +1,34 @@
 # Wine conformance matrix
 
+## B4150 Geometric pen brushes, 2026-12-12
+
+Repeat B4149 with `pen_brush` added to the probes. One x64 GNOME VM and
+stock Wine 11.16 each ran 2,383,994 parent checks across nine unchanged
+Wine units and seven probes. Oxide passed 14/16 units and stock passed
+16/16. Neither crashed or timed out. See `../lane-scratch/B4150/{vm3,result3.md}`.
+
+| DIB failures by operation | B4149 | B4150 |
+|---|---:|---:|
+| Wide brushed pens | 13 | 0 |
+| Dashed wide brushed pens | 13 | 0 |
+| BitBlt to a monochrome DDB | 12 | 12 |
+| BitBlt from a monochrome DDB | 3 | 3 |
+| DIB pattern brushes | 5 | 5 |
+| StretchDIBits to a monochrome DDB | 2 | 2 |
+| 1-bit Colors | 1 | 1 |
+| Total failures in 2,369,703 checks | 49 | 23 |
+
+No new failures by unit, operation and format. Clipping still reports two
+unexpected successes. KI-2140 progressed from 49 DIB failures with brush
+ownership alone to 36 with one-pixel dash spacing and transparent dash
+gaps. Reading the same client DC snapshot for Polyline and LineTo cleared
+the other 13. The 116-check probe compares strokes against PatBlt after
+bitmap deletion, color and origin changes, and a background mode change.
+Both runs pass. After changing a selected diagonal hatch to transparent,
+Oxide painted 43 of 168 pixels and preserved the gaps. Wine painted all
+168 in both the pen and fill. Check that difference on Windows before
+claiming exact parity. Performance has no measured baseline here.
+
 ## B4149 Gradient spans and indexed bitmap conversion, 2026-12-12
 
 Repeat B4148 with `WINETEST_PROBES=gradient_draw,text_coverage,palette_draw,draw_map,clip_map,blit_map`.
