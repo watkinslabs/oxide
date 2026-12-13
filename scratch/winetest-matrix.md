@@ -1,3 +1,97 @@
+## B4167 GDI rectangle constructor experiment — 2026-12-13
+
+Focused Wine 11.16 result (Oxide vs baseline):
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 296/12 | 0/1 | 1609 |
+
+Allowing degenerate rectangles to record four points regressed the focused result from B4166's 228 failures to 296, so that experiment is reverted. Raw evidence: /home/nd/oxide/lane-scratch/B4167-gdi-path-rectangle-constructors/{baseline,oxide}/results.tsv.
+
+## B4166 GDI path page-state sync — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 228/12 | 0/1 | 1577 |
+
+The page-state synchronization reduced the prior B4164 result from 298 failures to 228 by keeping the path arc direction aligned with the active DC attributes. Raw evidence: /home/nd/oxide/lane-scratch/B4166-gdi-path-page-sync/{baseline,oxide}/results.tsv.
+
+## B4165 GDI PolyDraw recording branch — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 319/4 | 0/1 |
+
+The typed PolyDraw recording attempt regressed the focused path result and was reverted.
+
+## B4164 GDI curve direction sync — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 298/13 | 0/1 |
+
+Arc-direction synchronization reduced the B4163 result; raw evidence: /home/nd/oxide/lane-scratch/B4164-gdi-path-arc-direction/{baseline,oxide}/results.tsv.
+
+## B4163 GDI curve constructors — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 423/4 | 0/1 |
+
+Device-space curve constructor work reduced the earlier B4161 result; raw evidence: /home/nd/oxide/lane-scratch/B4163-gdi-path-curves/{baseline,oxide}/results.tsv.
+
+## B4162 GDI path recording branch — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo |
+|---|---:|---:|
+| gdi32:path | 984/12 | 0/1 |
+
+The explicit device-space recording attempt regressed the path suite and was reverted; raw evidence: /home/nd/oxide/lane-scratch/B4162-gdi-path-device-recording/{baseline,oxide}/results.tsv.
+
+## Current full matrix snapshot
+
+# Wine conformance matrix
+
+Status: MEASURED 2026-12-13. Suite: Wine conformance tests (Wine version 11.16), x86_64 PE, per-unit timeout 180s, 1 modules in parallel. oxide = one headless gnome boot, native PE start; baseline = same build on host Linux (Xvfb). Raw logs: /home/nd/oxide/lane-scratch/B4166-gdi-path-page-sync.
+
+## 1
+
+Per module. Outcome per unit: pass = exit 0 + summary; fail = failed checks; crash = no parent summary or abnormal exit; timeout = per-unit deadline; not-run = never reached.
+
+| Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| gdi32 | 1 | 0 | 1 | 0 | 0 | 0 | 228 | 1 | 0 | 0 | 0 | 0 | 0% | 100% |
+| **total** | 1 | 0 | 1 | 0 | 0 | 0 | 228 | 1 | 0 | 0 | 0 | 0 | 0% | 100% |
+
+Checks executed: oxide 1577 / baseline 2152.
+
+Oxide reported 0 skips and 0 successful exits with zero checks.
+
+Baseline reported 0 skips and 0 successful exits with zero checks.
+
+## 2
+
+Oxide-only failures, ranked (1 units; lost units first, then by excess failed checks; top 60).
+
+| # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |
+|---|---|---|---|---|---|---|
+| 1 | gdi32:path | fail | pass | 228 | path.c:228 | path.c:74: Test failed: WidenPath failed error 203 |
+
+## 3
+
+Oxide-only units per module.
+
+| Module | lost (crash/timeout/not-run) | failing | units |
+|---|---|---|---|
+| gdi32 | 0 | 1 | path(fail) |
+
+## Acceptance failures
+
+Includes failures shared with stock Wine and empty runtime tests. Generated packing tests use compile-time assertions and must return clean summaries on both systems.
+
+| Unit | Oxide | Stock Wine | Oxide checks | Skipped |
+|---|---|---|---|---|
+| gdi32:path | fail | pass | 1577 | 0 |
 ## B4161 GDI path device-space investigation — 2026-12-13
 
 Focused Wine 11.16 result (Oxide vs baseline):

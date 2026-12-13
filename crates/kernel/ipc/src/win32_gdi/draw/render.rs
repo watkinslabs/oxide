@@ -64,6 +64,10 @@ impl GdiManager {
     /// Draw the ellipse inscribed in a logical rectangle. It is the rounded
     /// rectangle whose corner ellipse spans the whole rectangle. # C: O(area)
     pub fn ellipse(&mut self, dc: u32, rect: Rect) -> Result<(), GdiError> {
+        if self.path_recording(dc)? {
+            self.path_ellipse(dc, (rect.left, rect.top, rect.right, rect.bottom))?;
+            return Ok(());
+        }
         self.round_rect(dc, rect, rect.right - rect.left, rect.bottom - rect.top)
     }
 
@@ -71,6 +75,10 @@ impl GdiManager {
     /// either direction degenerates to a plain rectangle. # C: O(area)
     pub fn round_rect(&mut self, dc: u32, rect: Rect, ellipse_width: i32, ellipse_height: i32)
         -> Result<(), GdiError> {
+        if self.path_recording(dc)? {
+            self.path_round_rect(dc, (rect.left, rect.top, rect.right, rect.bottom), ellipse_width, ellipse_height)?;
+            return Ok(());
+        }
         let attr = self.dc_attr(dc)?;
         let Some(device) = Self::device_rect(&attr, rect) else { return Ok(()); };
         let origin = attr.lp_to_dp(Point { x: 0, y: 0 });
@@ -172,6 +180,7 @@ impl GdiManager {
         let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
         let previous = self.dcs[index].1.attr.page.arc_direction;
         self.dcs[index].1.attr.page.arc_direction = direction;
+        self.dcs[index].1.paths.arc_clockwise = direction == crate::win32_gdi::AD_CLOCKWISE;
         Ok(previous)
     }
 

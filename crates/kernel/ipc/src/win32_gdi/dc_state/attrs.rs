@@ -26,10 +26,13 @@ impl GdiManager {
     /// Take the client-visible fields from the context's client record before
     /// an operation that reads them: the record is their store. # C: O(DCs)
     pub fn load_page(&mut self, dc: u32, page: PageAttr) -> Result<(), GdiError> {
-        let attr = self.dc_attr_mut(dc)?;
+        let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
+        self.dcs[index].1.ensure_active()?;
+        let attr = &mut self.dcs[index].1.attr;
         if attr.page != page {
             attr.page = page;
             attr.update_xforms();
+            self.dcs[index].1.paths.arc_clockwise = page.arc_direction == crate::win32_gdi::AD_CLOCKWISE;
         }
         Ok(())
     }

@@ -6,6 +6,26 @@ use crate::win32_window::PaintRegion;
 pub const ALTERNATE: i32 = 1;
 pub const WINDING: i32 = 2;
 
+fn device_point(attr: &crate::win32_gdi::DcAttr, point: Point) -> Point {
+    let point = attr.lp_to_dp(crate::win32_gdi::xform::Point { x: point.x, y: point.y });
+    Point { x: point.x, y: point.y }
+}
+
+fn path_corners(attr: &crate::win32_gdi::DcAttr, rect: (i32, i32, i32, i32)) -> Option<[Point; 2]> {
+    let first = device_point(attr, Point { x: rect.0, y: rect.1 });
+    let second = device_point(attr, Point { x: rect.2, y: rect.3 });
+    let mut corners = [
+        Point { x: first.x.min(second.x), y: first.y.min(second.y) },
+        Point { x: first.x.max(second.x), y: first.y.max(second.y) },
+    ];
+    if corners[0].x == corners[1].x || corners[0].y == corners[1].y { return None; }
+    if attr.page.graphics_mode == crate::win32_gdi::GM_COMPATIBLE {
+        corners[1].x -= 1;
+        corners[1].y -= 1;
+    }
+    Some(corners)
+}
+
 impl GdiManager {
     /// Opening discards any closed path and starts recording at the current position. # C: O(DCs)
     pub fn begin_path(&mut self, dc: u32) -> Result<(), GdiError> {
@@ -87,10 +107,93 @@ impl GdiManager {
 
     /// Record a closed rectangle figure while a path is open. # C: O(DCs)
     pub fn path_rectangle(&mut self, dc: u32, left: i32, top: i32, right: i32, bottom: i32) -> Result<bool, GdiError> {
+        let attr = self.dc_attr(dc)?;
         let clockwise = self.path_dc_ref(dc)?.paths.arc_clockwise;
         let state = self.path_dc_mut(dc)?;
         let Some(path) = state.paths.open.as_mut() else { return Ok(false); };
-        path.rectangle(left, top, right, bottom, clockwise)?; Ok(true)
+        let Some(corners) = path_corners(&attr, (left, top, right, bottom)) else { return Ok(true); };
+        let mut points = [
+            Point { x: corners[1].x, y: corners[0].y }, corners[0],
+            Point { x: corners[0].x, y: corners[1].y }, corners[1],
+        ];
+        if clockwise { points.reverse(); }
+        for (index, point) in points.into_iter().enumerate() {
+            path.push_raw(point, if index == 0 { record::PT_MOVETO } else { record::PT_LINETO })?;
+        }
+        path.close_figure(); Ok(true)
+    }
+
+    /// Record the cubic control points used by the native rounded-rectangle path.
+    pub fn path_round_rect(&mut self, dc: u32, rect: (i32, i32, i32, i32), ellipse_width: i32, ellipse_height: i32) -> Result<bool, GdiError> {
+        let attr = self.dc_attr(dc)?;
+        let clockwise = self.path_dc_ref(dc)?.paths.arc_clockwise;
+        let Some(corners) = path_corners(&attr, rect) else { return Ok(true); };
+        if ellipse_width == 0 || ellipse_height == 0 { return self.path_rectangle(dc, rect.0, rect.1, rect.2, rect.3); }
+        let origin = device_point(&attr, Point { x: 0, y: 0 });
+        let extent = device_point(&attr, Point { x: ellipse_width, y: ellipse_height });
+        let width = (extent.x - origin.x).abs().min(corners[1].x - corners[0].x);
+        let height = (extent.y - origin.y).abs().min(corners[1].y - corners[0].y);
+        const FACTOR: f64 = 0.55428475;
+        let (width, height) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+        let round = |value: f64| crate::win32_gdi::gdi_round(value);
+        let mut points = [
+            Point { x: corners[1].x, y: corners[0].y + round(height) },
+            Point { x: corners[1].x, y: corners[0].y + round(height * (1.0 - FACTOR)) },
+            Point { x: corners[1].x - round(width * (1.0 - FACTOR)), y: corners[0].y },
+            Point { x: corners[1].x - round(width), y: corners[0].y },
+            Point { x: corners[0].x + round(width), y: corners[0].y },
+            Point { x: corners[0].x + round(width * (1.0 - FACTOR)), y: corners[0].y },
+            Point { x: corners[0].x, y: corners[0].y + round(height * (1.0 - FACTOR)) },
+            Point { x: corners[0].x, y: corners[0].y + round(height) },
+            Point { x: corners[0].x, y: corners[1].y - round(height) },
+            Point { x: corners[0].x, y: corners[1].y - round(height * (1.0 - FACTOR)) },
+            Point { x: corners[0].x + round(width * (1.0 - FACTOR)), y: corners[1].y },
+            Point { x: corners[0].x + round(width), y: corners[1].y },
+            Point { x: corners[1].x - round(width), y: corners[1].y },
+            Point { x: corners[1].x - round(width * (1.0 - FACTOR)), y: corners[1].y },
+            Point { x: corners[1].x, y: corners[1].y - round(height * (1.0 - FACTOR)) },
+            Point { x: corners[1].x, y: corners[1].y - round(height) },
+        ];
+        if clockwise { points.reverse(); }
+        let state = self.path_dc_mut(dc)?;
+        let path = state.paths.open.as_mut().ok_or(GdiError::InvalidDimensions)?;
+        for (index, point) in points.into_iter().enumerate() {
+            let flag = match index { 0 => record::PT_MOVETO, 4 | 8 | 12 => record::PT_LINETO, _ => record::PT_BEZIERTO };
+            path.push_raw(point, flag)?;
+        }
+        path.close_figure(); Ok(true)
+    }
+
+    /// Record the cubic control points used by the native ellipse path.
+    pub fn path_ellipse(&mut self, dc: u32, rect: (i32, i32, i32, i32)) -> Result<bool, GdiError> {
+        let attr = self.dc_attr(dc)?;
+        let clockwise = self.path_dc_ref(dc)?.paths.arc_clockwise;
+        let Some(corners) = path_corners(&attr, rect) else { return Ok(true); };
+        const FACTOR: f64 = 0.55428475;
+        let (width, height) = (f64::from(corners[1].x - corners[0].x) / 2.0, f64::from(corners[1].y - corners[0].y) / 2.0);
+        let round = |value: f64| crate::win32_gdi::gdi_round(value);
+        let mut points = [
+            Point { x: corners[1].x, y: corners[0].y + round(height) },
+            Point { x: corners[1].x, y: corners[0].y + round(height * (1.0 - FACTOR)) },
+            Point { x: corners[1].x - round(width * (1.0 - FACTOR)), y: corners[0].y },
+            Point { x: corners[0].x + round(width), y: corners[0].y },
+            Point { x: corners[0].x + round(width * (1.0 - FACTOR)), y: corners[0].y },
+            Point { x: corners[0].x, y: corners[0].y + round(height * (1.0 - FACTOR)) },
+            Point { x: corners[0].x, y: corners[0].y + round(height) },
+            Point { x: corners[0].x, y: corners[1].y - round(height * (1.0 - FACTOR)) },
+            Point { x: corners[0].x + round(width * (1.0 - FACTOR)), y: corners[1].y },
+            Point { x: corners[0].x + round(width), y: corners[1].y },
+            Point { x: corners[1].x - round(width * (1.0 - FACTOR)), y: corners[1].y },
+            Point { x: corners[1].x, y: corners[1].y - round(height * (1.0 - FACTOR)) },
+            Point { x: corners[1].x, y: corners[1].y - round(height) },
+        ];
+        if clockwise { points.reverse(); }
+        let state = self.path_dc_mut(dc)?;
+        let path = state.paths.open.as_mut().ok_or(GdiError::InvalidDimensions)?;
+        for (index, point) in points.into_iter().enumerate() {
+            path.push_raw(point, if index == 0 { record::PT_MOVETO } else { record::PT_BEZIERTO })?;
+        }
+        path.close_figure(); Ok(true)
     }
 
     fn path_dc_mut(&mut self, dc: u32) -> Result<&mut DeviceContext, GdiError> {
