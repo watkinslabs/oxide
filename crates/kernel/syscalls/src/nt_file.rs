@@ -1047,12 +1047,20 @@ pub(crate) fn object_name(attrs: u64) -> Option<(u64, String)> {
     // The count is 16 bits wide and the buffer capacity sits beside it, so a
     // wider read reports a length no name can have and refuses every name a
     // native caller produces.
-    let len = record::name_bytes(read_u16_at(name, record::NAME_LENGTH).ok()?)?;
+    let root = read_u64_at(attrs, record::ATTRIBUTES_ROOT_DIRECTORY).ok()?;
+    let raw_len = read_u16_at(name, record::NAME_LENGTH).ok()?;
+    // A zero-length name is valid when RootDirectory identifies the object
+    // itself; an unrooted empty name still does not identify an NT object.
+    let len = if raw_len == 0 {
+        (root != 0).then_some(0)?
+    } else {
+        record::name_bytes(raw_len)?
+    };
     let buffer = read_u64_at(name, record::NAME_BUFFER).ok()?;
     let mut bytes = vec![0u8; len];
     uaccess::copy_from_user(&mut bytes, buffer).ok()?;
     let path = utf16_string(&bytes)?;
-    Some((read_u64_at(attrs, record::ATTRIBUTES_ROOT_DIRECTORY).ok()?, path))
+    Some((root, path))
 }
 
 fn utf16_string(bytes: &[u8]) -> Option<String> {

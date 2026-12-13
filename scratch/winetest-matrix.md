@@ -1,3 +1,18 @@
+## B4200 NT rooted empty-name admission — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 233/2 | 54/2 | 2,935 / 2,940 |
+
+Root-relative empty `UNICODE_STRING` names now resolve to the supplied
+`RootDirectory`, matching native `NtOpenFile`. The focused lane removed the
+empty-name failure at `file.c:391` and reduced the excess over Wine from
+`+235` to `+233`. The next hard difference is the `.` / `..` root-relative
+open cluster at `file.c:467`.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4200-nt-root-relative-empty` and
+`/home/nd/oxide/lane-scratch/B4200-nt-root-relative-empty/report.md`.
+
 ## B4196 NT extended-prefix syntax admission — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
