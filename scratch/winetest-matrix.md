@@ -1,3 +1,17 @@
+## B4175 NT debug-object null-output contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 18/6 | 0/2 | 2584 / 3695 |
+
+The central information contract now distinguishes a null-output fault that
+must leave `ReturnLength` untouched. `ProcessDebugObjectHandle` still reports
+the eight-byte length for valid transfers. The two target failures at
+`info.c:2508` and `2524` are gone. The first verification sample hit the
+known runqueue race `KI-0736`; the second stopped at the pre-existing TEB
+failure at `info.c:686`; the third completed and is the measured result.
+Raw evidence: `/home/nd/oxide/lane-scratch/B4175-nt-debug-object-null-contract/run3/`.
+
 ## B4174 NT process-owned affinity — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
