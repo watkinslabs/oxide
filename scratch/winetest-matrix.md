@@ -1,3 +1,49 @@
+## B4201 GDI metafile priority rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 10/5 | 0/5 | 33862 |
+
+Ten real failures remain: six `ExtTextOutW` recording calls, one EMF path
+size/readback case, one `StrokeAndFillPath`, one `PlgBlt`, and one related
+conversion check. The repeated first failure is `metafile.c:420`; this is now
+the next actionable GDI drawing cluster. Raw evidence:
+/home/nd/oxide/lane-scratch/B4201-gdi-metafile-rerun/{baseline,oxide}/results.tsv.
+
+## B4200 GDI object validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:gdiobj | 2/0 | 0/2 | 170 |
+
+Both Oxide failures are Wine `todo_wine` cases whose values now succeed:
+the process id is reported correctly. No non-todo object failure remains.
+Raw evidence: /home/nd/oxide/lane-scratch/B4200-gdi-gdiobj-rerun/{baseline,oxide}/results.tsv.
+
+## B4198 GDI device-context priority rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:dc | 4/4 | 0/6 | 1658/1657 |
+
+The four real failures are `DescribePixelFormat` on a memory DC. The kernel
+`NtGdiDescribePixelFormat` ordinal is intentionally a zero-return stub in the
+reference; the passing host result comes from Wine's OpenGL pixel-format
+provider, which is absent in the Oxide image. The remaining differences are
+TODO-only behavior. Raw evidence: /home/nd/oxide/lane-scratch/B4198-gdi-dc-rerun/{baseline,oxide}/results.tsv.
+
+## B4197 GDI clipping validation rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:clipping | 3/0 | 0/3 | 129 |
+
+All three Oxide failures are Wine `todo_wine` cases that now succeed: the
+short RGNDATA buffer is rejected with `ERROR_INVALID_PARAMETER`, and the
+truncated two-rectangle buffer is rejected while preserving `LastError`.
+There are no non-todo clipping failures. Raw evidence:
+/home/nd/oxide/lane-scratch/B4197-gdi-clipping-rerun/{baseline,oxide}/results.tsv.
+
 ## B4196 GDI path full-function cursor ownership rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
