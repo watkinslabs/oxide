@@ -1,3 +1,15 @@
+## B4239 NT reparse payload round-trip — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 108/2 | 54/2 | 2,942 / 2,940 |
+
+`FSCTL_SET_REPARSE_POINT` now retains the raw control buffer on the inode and
+`FSCTL_GET_REPARSE_POINT` implements the native minimum-header, partial-copy,
+and I/O-information contract. The focused lane reduced failures 172→108.
+Raw evidence: `/home/nd/oxide/lane-scratch/B4239-nt-reparse-payload` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4238 NT reparse GET admission — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

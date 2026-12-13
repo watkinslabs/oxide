@@ -256,6 +256,7 @@ fn native_fs_control(call: NtCall) -> u64 {
         let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
         if code == FSCTL_DELETE_REPARSE_POINT {
             file.inode().set_reparse_tag(0);
+            file.inode().set_reparse_data(alloc::vec::Vec::new());
             return STATUS_SUCCESS;
         }
         let Ok(input_len) = usize::try_from(input_length) else { return STATUS_INVALID_PARAMETER; };
@@ -263,18 +264,30 @@ fn native_fs_control(call: NtCall) -> u64 {
         if data.try_reserve_exact(input_len).is_err() { return STATUS_INVALID_PARAMETER; }
         data.resize(input_len, 0);
         if input_len != 0 && uaccess::copy_from_user(&mut data, input).is_err() { return STATUS_INVALID_PARAMETER; }
-        if data.len() < 24 { return STATUS_INVALID_PARAMETER; }
+        if data.len() < 8 { return STATUS_INVALID_PARAMETER; }
         let tag = u32::from_le_bytes(data[0..4].try_into().unwrap_or([0; 4]));
         let length = u16::from_le_bytes(data[4..6].try_into().unwrap_or([0; 2])) as usize;
-        if 24usize.checked_add(length) != Some(data.len()) { return STATUS_INVALID_PARAMETER; }
+        let header: usize = if tag & 0x8000_0000 != 0 { 8 } else { 24 };
+        if header.checked_add(length) != Some(data.len()) { return STATUS_INVALID_PARAMETER; }
         file.inode().set_reparse_tag(tag);
+        file.inode().set_reparse_data(data);
         return STATUS_SUCCESS;
     }
     if code == FSCTL_GET_REPARSE_POINT {
         let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
         if output == 0 || output_length == 0 { return STATUS_INVALID_USER_BUFFER; }
         if file.inode().reparse_tag() == 0 { return STATUS_NOT_A_REPARSE_POINT; }
-        return STATUS_NOT_A_REPARSE_POINT;
+        let data = file.inode().reparse_data();
+        if data.len() < 24 { return STATUS_NOT_A_REPARSE_POINT; }
+        if output_length < 24 { return STATUS_BUFFER_TOO_SMALL; }
+        let copied = core::cmp::min(output_length as usize, data.len());
+        if uaccess::copy_to_user(output, &data[..copied]).is_err() { return STATUS_ACCESS_VIOLATION; }
+        let status = if copied < data.len() { STATUS_BUFFER_OVERFLOW } else { STATUS_SUCCESS };
+        if uaccess::put_user_u64(request.io_status, status).is_err()
+            || put_io_status_information(request.io_status, copied as u64).is_err() {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        return status;
     }
     // A driver-owned device answers every file-system control itself.
     if object.device_file().is_some() {

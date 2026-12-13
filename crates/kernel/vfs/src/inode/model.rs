@@ -164,6 +164,8 @@ pub struct Inode {
     pub(super) i_windows_attributes: AtomicU32,
     /// Windows reparse tag, owned by the inode so close/reopen observes it.
     pub(super) i_reparse_tag: AtomicU32,
+    /// Raw NT reparse data, paired with `i_reparse_tag` for FSCTL reads.
+    pub(super) i_reparse_data: Spinlock<alloc::vec::Vec<u8>, InodeClass>,
     /// `inode->i_security`: the mandatory-access-control label this object
     /// carries, cached here because the inode is the object the label belongs
     /// to — a table elsewhere keyed by inode identity would outlive the inodes
@@ -241,6 +243,7 @@ impl Inode {
             i_windows_close: super::windows_close::WindowsCloseContext::new(),
             i_windows_attributes: AtomicU32::new(self.i_windows_attributes.load(Ordering::Relaxed)),
             i_reparse_tag: AtomicU32::new(self.i_reparse_tag.load(Ordering::Relaxed)),
+            i_reparse_data: Spinlock::new(self.i_reparse_data.lock().clone()),
             i_security: AtomicU32::new(self.i_security.load(Ordering::Relaxed)),
             i_security_class: AtomicU16::new(self.i_security_class.load(Ordering::Relaxed)),
             i_security_seq: AtomicU32::new(0),
