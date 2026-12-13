@@ -37,6 +37,7 @@ const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
 const FILE_INTERNAL_INFORMATION: u32 = 6;
 const FILE_ID_INFORMATION: u32 = 59;
+const FILE_STAT_INFORMATION: u32 = 68;
 const FILE_EA_INFORMATION: u32 = 7;
 const FILE_ACCESS_INFORMATION: u32 = 8;
 const FILE_MODE_INFORMATION: u32 = 16;
@@ -848,6 +849,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     }
     // An object with no file behind it answers no file class.
     let Some(file) = object.file() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };
+    let info = nt_stat(file.inode());
     if matches!(class, crate::nt_file_default_info::FILE_ACCESS_INFORMATION
         | crate::nt_file_default_info::FILE_IO_COMPLETION_NOTIFICATION_INFORMATION) {
         let access = table.access(native).unwrap_or(0);
@@ -867,6 +869,40 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         write_io_status(io_status, STATUS_SUCCESS, record.len() as u64);
         return STATUS_SUCCESS;
     }
+    if class == FILE_ID_INFORMATION || class == FILE_STAT_INFORMATION {
+        let (required, mut record) = if class == FILE_ID_INFORMATION {
+            (24usize, alloc::vec![0u8; 24])
+        } else {
+            (72usize, alloc::vec![0u8; 72])
+        };
+        if (length as usize) < required {
+            write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
+            return STATUS_INFO_LENGTH_MISMATCH;
+        }
+        if class == FILE_ID_INFORMATION {
+            let serial = crate::nt_file_name_vfs::file_drive_info(&file, u64::from(vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).dev.raw()),
+                |root, name, cap| crate::nt_device_io::read_root_file(cur, root, name, cap))
+                .map_or(0, |drive| u64::from(drive.serial));
+            record[0..8].copy_from_slice(&serial.to_ne_bytes());
+            record[8..16].copy_from_slice(&info.index.to_ne_bytes());
+        } else {
+            let mut basic = [0u8; BASIC_SIZE];
+            info.put_basic(&mut basic);
+            record[0..8].copy_from_slice(&info.index.to_ne_bytes());
+            record[8..40].copy_from_slice(&basic[0..32]);
+            record[40..48].copy_from_slice(&info.allocation.to_ne_bytes());
+            record[48..56].copy_from_slice(&info.end_of_file.to_ne_bytes());
+            record[56..60].copy_from_slice(&basic[32..36]);
+            record[64..68].copy_from_slice(&info.links.to_ne_bytes());
+            record[68..72].copy_from_slice(&0x001f_01ffu32.to_ne_bytes());
+        }
+        if uaccess::copy_to_user(information, &record).is_err() {
+            write_io_status(io_status, STATUS_ACCESS_VIOLATION, 0);
+            return STATUS_ACCESS_VIOLATION;
+        }
+        write_io_status(io_status, STATUS_SUCCESS, required as u64);
+        return STATUS_SUCCESS;
+    }
     if class == FILE_MODE_INFORMATION {
         if length < core::mem::size_of::<u32>() as u32 {
             write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
@@ -880,7 +916,6 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         write_io_status(io_status, STATUS_SUCCESS, core::mem::size_of::<u32>() as u64);
         return STATUS_SUCCESS;
     }
-    let info = nt_stat(file.inode());
     // Only the name classes pay for the drive scan behind the object name.
     let object_name = matches!(class, FILE_NAME_INFORMATION | FILE_ALL_INFORMATION).then(|| crate::nt_file_name_vfs::object_name(&file)).flatten();
     let name: alloc::vec::Vec<u16> = object_name.as_deref().map_or("", crate::nt_file_name::volume_relative).encode_utf16().collect();
@@ -893,6 +928,10 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         FILE_INTERNAL_INFORMATION => { out.resize(8, 0); put_i64(&mut out, 0, info.index as i64); 8 }
         FILE_ID_INFORMATION => {
             out.resize(24, 0);
+            let serial = crate::nt_file_name_vfs::file_drive_info(&file, u64::from(vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).dev.raw()),
+                |root, name, cap| crate::nt_device_io::read_root_file(cur, root, name, cap))
+                .map_or(0, |drive| u64::from(drive.serial));
+            out[0..8].copy_from_slice(&serial.to_ne_bytes());
             out[8..16].copy_from_slice(&info.index.to_ne_bytes());
             24
         }
