@@ -1,5 +1,19 @@
 # Wine conformance matrix
 
+## B4158 NT module information, 2026-12-12
+
+The focused module_info PE probe ran through the existing stock-Wine/Oxide
+comparison harness with one serial x86_64 guest. Both sides passed all
+portable checks: Oxide 22/22 and stock Wine 32/32 for
+SystemModuleInformation (11) and SystemModuleInformationEx (77). The probe
+checked size queries, short-buffer STATUS_INFO_LENGTH_MISMATCH, exact
+buffers, fixed-record bounds, extended links and the zero-offset terminator.
+The broader ntdll:info unit still crashed before reaching this class at
+info.c:686 (TebBaseAddress for winedevice.exe), so KI-1170 is validated by
+the focused probe rather than that unit.
+
+Raw logs: ../lane-scratch/B4158/{module-info2,ntdll-info}.
+
 ## B4157 Metafile clipping and pattern brushes, 2026-12-12
 
 Oxide x64 GNOME KVM at 9cbb5f987 passed 24/30 selected units across

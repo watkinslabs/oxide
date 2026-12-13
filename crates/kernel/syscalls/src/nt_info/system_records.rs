@@ -20,6 +20,8 @@ pub const NUMA_HEADER_BYTES: u32 = 8;
 pub const GROUP_AFFINITY_BYTES: u32 = 16;
 pub const LOGICAL_PROCESSOR_BYTES: u32 = 32;
 pub const CPU_SET_BYTES: u32 = 32;
+pub const MODULE_RECORD_BYTES: usize = 296;
+pub const MODULE_EX_RECORD_BYTES: usize = 320;
 /// Logical-processor relationship values.
 pub const RELATION_CORE: u32 = 0;
 pub const RELATION_NUMA_NODE: u32 = 1;
@@ -37,6 +39,9 @@ fn put(out: &mut [u8], at: usize, bytes: &[u8]) { out[at..at + bytes.len()].copy
 /// Facts `SYSTEM_BASIC_INFORMATION` reports.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct Basic { pub increment: u32, pub page: u32, pub physical_pages: u32, pub highest_user: u64, pub affinity: u64, pub processors: u8 }
+
+/// One live image in the NT module-information projection.
+pub struct ModuleImage { pub base: u64, pub size: u64, pub name: Vec<u8> }
 
 /// `SYSTEM_BASIC_INFORMATION`; physical pages are numbered from 1. # C: O(1)
 pub fn basic(facts: Basic) -> [u8; 64] {
@@ -279,6 +284,44 @@ pub fn processor_features(bits: u64) -> [u8; 32] {
     let mut out = [0u8; 32];
     put(&mut out, 0, &bits.to_le_bytes());
     out
+}
+
+/// `RTL_PROCESS_MODULES`, including its leading count and fixed 256-byte
+/// path field. The caller supplies the canonical image owners.
+/// # C: O(N images)
+pub fn module_list(images: &[ModuleImage]) -> Vec<u8> {
+    let mut out = alloc::vec![0u8; 4 + images.len() * MODULE_RECORD_BYTES];
+    put(&mut out, 0, &(images.len() as u32).to_le_bytes());
+    for (index, image) in images.iter().enumerate() {
+        let at = 4 + index * MODULE_RECORD_BYTES;
+        module_base(&mut out, at, image, index);
+    }
+    out
+}
+
+/// `RTL_PROCESS_MODULE_INFORMATION_EX` records use a two-byte next offset.
+/// # C: O(N images)
+pub fn module_list_ex(images: &[ModuleImage]) -> Vec<u8> {
+    let mut out = alloc::vec![0u8; images.len() * MODULE_EX_RECORD_BYTES + 2];
+    for (index, image) in images.iter().enumerate() {
+        let at = index * MODULE_EX_RECORD_BYTES;
+        put(&mut out, at, &(MODULE_EX_RECORD_BYTES as u16).to_le_bytes());
+        module_base(&mut out, at + 8, image, index);
+    }
+    out
+}
+
+fn module_base(out: &mut [u8], at: usize, image: &ModuleImage, index: usize) {
+    put(out, at + 16, &image.base.to_le_bytes());
+    put(out, at + 24, &(image.size.min(u32::MAX as u64) as u32).to_le_bytes());
+    put(out, at + 32, &(index as u16).to_le_bytes());
+    put(out, at + 34, &(index as u16).to_le_bytes());
+    put(out, at + 36, &1u16.to_le_bytes());
+    let name_at = image.name.iter().rposition(|byte| *byte == b'\\').map_or(0, |at| at + 1);
+    put(out, at + 38, &(name_at.min(u16::MAX as usize) as u16).to_le_bytes());
+    let name = &mut out[at + 40 .. at + MODULE_RECORD_BYTES];
+    let count = image.name.len().min(name.len().saturating_sub(1));
+    name[..count].copy_from_slice(&image.name[..count]);
 }
 
 /// `SYSTEM_CODEINTEGRITY_INFORMATION`: this kernel enforces no code-integrity

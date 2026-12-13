@@ -181,6 +181,7 @@ mod tests {
     fn snap() -> ModuleSnapshot {
         ModuleSnapshot {
             name: String::from("empty"),
+            base: 0,
             license: None,
             vermagic: None,
             params: Vec::new(),
