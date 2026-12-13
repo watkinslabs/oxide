@@ -46,6 +46,7 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
         Record::BasePriority => sched::NtProcessSchedRequest::BasePriority { priority: word(0).min(u8::MAX as u32) as u8, may_increase: permit },
         Record::PriorityBoost => sched::NtProcessSchedRequest::PriorityBoost { disabled: word(0) != 0 },
         Record::StackAllocation => return INVALID_PARAMETER,
+        Record::InstrumentationCallback => return SUCCESS,
         Record::MakeSystem => return make_system(cur, &target, info),
         Record::AccessToken => return set_access_token(cur, &target, quad(0)),
         Record::GrantAdminToken => { grant_admin_token(&target); return SUCCESS; }

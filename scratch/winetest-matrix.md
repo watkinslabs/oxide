@@ -1,3 +1,17 @@
+## B4180 NT instrumentation-callback status contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 6/6 | 0/1 | 2581 / 3684 |
+
+`ProcessInstrumentationCallback` now admits the native minimum record size,
+returns the reference length mismatch for the zero-length probe, and accepts
+the longer native forms. The callback is not installed yet; this change only
+owns the validated status contract. The two instrumentation failures at
+`info.c:4191` and `4195` are gone. The remaining failure is the known TEB
+lookup at `info.c:686`. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4180-nt-instrumentation-callback-support/run`.
+
 ## B4179 NT process-parameter image-key flag — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
