@@ -17,11 +17,14 @@ fn main(){
     fs::write(out.join("paint.rs"),code).unwrap();
     let original=fs::read_to_string(&fixture).unwrap();let mut generated=String::new();
     for line in original.lines(){
-        if let Some(path)=line.strip_prefix("#[path = \"").and_then(|s|s.strip_suffix("\"]")){
+        if line.starts_with("#![allow(") { continue; }
+        if line.starts_with("#[path") {
+            let (_,tail)=line.split_once('"').unwrap();
+            let (path,suffix)=tail.split_once('"').unwrap();
             let resolved=fixture.parent().unwrap().join(path).canonicalize().unwrap();
             let target=if resolved==paint{out.join("paint.rs")}else{resolved};
             println!("cargo:rerun-if-changed={}",target.display());
-            generated.push_str(&format!("#[path = {:?}]\n",target));
+            generated.push_str(&format!("#[path = {:?}{}\n",target,suffix));
         }else{generated.push_str(&line.replacen("//!","//",1));generated.push('\n');}
     }
     fs::write(out.join("paint_boundary.rs"),generated).unwrap();

@@ -10,3 +10,4 @@ path = "fixture.rs"
 [dependencies]
 ipc = { path = "../../../ipc" }
 syscall = { path = "../../../syscall" }
+klog={path="../../../../shared/klog"}
