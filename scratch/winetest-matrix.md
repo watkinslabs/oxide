@@ -1,3 +1,17 @@
+## B4178 NT idle-cycle null-output contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 16/6 | 0/2 | 2588 / 3695 |
+
+`SystemProcessorIdleCycleTimeInformation` now uses the no-report null
+contract: the zero-length sizing probe still reports its required size, while
+a nonzero null output leaves `ReturnLength` untouched. The `info.c:4542`
+failure is gone. The first sample timed out after 12 checks and was discarded;
+the second completed and is authoritative. Remaining failures are TEB,
+instrumentation callback, and process-parameter flags. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4178-nt-idle-cycle-null-contract/run2`.
+
 ## B4177 NT process-ID nested writeback order — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
