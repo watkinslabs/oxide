@@ -1,3 +1,15 @@
+## B4160 NT mapped-filename contract — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| ntdll:info | 87/1 | 0/1 | 2581 |
+
+The mapped-image filename query now matches Wine for invalid/non-image
+addresses and reports the required length before the undersized-header status.
+The focused run dropped one failure from the prior 88-failure result; the
+remaining failures are in unrelated NT information classes. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4160-mapped-filename-contract/`.
+
 ## B4208 GDI metafile path-routing trace — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |

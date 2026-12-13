@@ -967,10 +967,9 @@ fn dispatch_service(call: NtCall) -> u64 {
 #[cfg(target_os = "oxide-kernel")]
 fn query_mapped_filename(mm: &alloc::sync::Arc<vmm::AddressSpace>, address: u64, info: u64,
     info_size: u64, return_length: Option<u64>) -> u64 {
-    if info_size < UNICODE_STRING_BYTES { return STATUS_INFO_LENGTH_MISMATCH; }
     let Some(address) = hal::UserVirtAddr::new(address) else { return STATUS_INVALID_PARAMETER; };
-    let Some(vma) = mm.find_vma(address) else { return STATUS_INVALID_PARAMETER; };
-    if !vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW) { return STATUS_INVALID_PARAMETER; }
+    let Some(vma) = mm.find_vma(address) else { return crate::nt_mapped_files::STATUS_INVALID_ADDRESS; };
+    if !vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW) { return crate::nt_mapped_files::STATUS_INVALID_ADDRESS; }
     let Some(path) = mm.exe_path() else { return STATUS_INVALID_PARAMETER; };
     let text = mapped_filename_text(&path);
     let length = text.len().saturating_sub(2);
@@ -978,6 +977,7 @@ fn query_mapped_filename(mm: &alloc::sync::Arc<vmm::AddressSpace>, address: u64,
     if let Some(return_length) = return_length {
         if uaccess::put_user_u64(return_length, required).is_err() { return STATUS_INVALID_PARAMETER; }
     }
+    if info_size < UNICODE_STRING_BYTES { return STATUS_INFO_LENGTH_MISMATCH; }
     if info == 0 { return STATUS_ACCESS_VIOLATION; }
     if info_size < required { return STATUS_BUFFER_OVERFLOW; }
     if length > u16::MAX as usize { return STATUS_BUFFER_OVERFLOW; }
