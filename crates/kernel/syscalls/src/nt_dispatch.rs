@@ -5,6 +5,10 @@ use syscall::{nt, SyscallArgs}; use syscall::nt::NtCall;
 #[cfg(target_os = "oxide-kernel")]
 use syscall::nt::NtMemoryCall;
 
+const MEMORY_MAPPED_FILENAME_INFORMATION: u32 = 2;
+const UNICODE_STRING_BYTES: u64 = 16;
+const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
+
 /// Accept the zero-entry extended-parameter form used by the current-process
 /// mapping path. Nonzero entries need an extended-parameter owner and remain
 /// outside this bounded contract. The count is a `ULONG` in a frame word, so
@@ -916,6 +920,10 @@ fn dispatch_service(call: NtCall) -> u64 {
                 process, address, info_class, info.as_u64(), info_size,
                 return_length.map(|pointer| pointer.as_u64()),
             ) { return status; }
+            if info_class == MEMORY_MAPPED_FILENAME_INFORMATION {
+                return query_mapped_filename(&mm, address, info.as_u64(), info_size,
+                    return_length.map(|pointer| pointer.as_u64()));
+            }
             if info_class != MEMORY_BASIC_INFORMATION_CLASS { return STATUS_INVALID_PARAMETER; }
             if info_size < elf_load::nt_memory::BASIC_MEMORY_INFORMATION_BYTES as u64 { return STATUS_INFO_LENGTH_MISMATCH; }
             let address = match hal::UserVirtAddr::new(address) { Some(address) => address, None => return STATUS_INVALID_PARAMETER };
@@ -950,6 +958,45 @@ fn dispatch_service(call: NtCall) -> u64 {
         NtMemoryCall::Lock { address, size, unknown: _, .. } => crate::nt_memory_lock::dispatch(&mm, address, size),
         NtMemoryCall::Unlock { address, size, unknown: _, .. } => crate::nt_memory_lock::unlock(&mm, address, size),
     }
+}
+
+/// Write the native `MEMORY_MAPPED_FILENAME_INFORMATION` record for an image
+/// VMA. The current address space keeps the executable's dentry-of-record as
+/// its image name; it is the stable name available even when the image view
+/// itself is backed by kernel-owned PE bytes. # C: O(path)
+#[cfg(target_os = "oxide-kernel")]
+fn query_mapped_filename(mm: &alloc::sync::Arc<vmm::AddressSpace>, address: u64, info: u64,
+    info_size: u64, return_length: Option<u64>) -> u64 {
+    if info_size < UNICODE_STRING_BYTES { return STATUS_INFO_LENGTH_MISMATCH; }
+    let Some(address) = hal::UserVirtAddr::new(address) else { return STATUS_INVALID_PARAMETER; };
+    let Some(vma) = mm.find_vma(address) else { return STATUS_INVALID_PARAMETER; };
+    if !vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW) { return STATUS_INVALID_PARAMETER; }
+    let Some(path) = mm.exe_path() else { return STATUS_INVALID_PARAMETER; };
+    let text = mapped_filename_text(&path);
+    let length = text.len().saturating_sub(2);
+    let required = UNICODE_STRING_BYTES.saturating_add(text.len() as u64);
+    if let Some(return_length) = return_length {
+        if uaccess::put_user_u64(return_length, required).is_err() { return STATUS_INVALID_PARAMETER; }
+    }
+    if info == 0 { return STATUS_ACCESS_VIOLATION; }
+    if info_size < required { return STATUS_BUFFER_OVERFLOW; }
+    if length > u16::MAX as usize { return STATUS_BUFFER_OVERFLOW; }
+    let mut header = [0u8; UNICODE_STRING_BYTES as usize];
+    header[..2].copy_from_slice(&(length as u16).to_le_bytes());
+    header[2..4].copy_from_slice(&((length + 2) as u16).to_le_bytes());
+    header[8..16].copy_from_slice(&(info + UNICODE_STRING_BYTES).to_le_bytes());
+    if uaccess::copy_to_user(info, &header).is_err()
+        || uaccess::copy_to_user(info + UNICODE_STRING_BYTES, &text).is_err() {
+        return STATUS_ACCESS_VIOLATION;
+    }
+    STATUS_SUCCESS
+}
+
+fn mapped_filename_text(path: &str) -> alloc::vec::Vec<u8> {
+    let mut text = alloc::vec::Vec::with_capacity(path.len() * 2 + 2);
+    for unit in path.encode_utf16() { text.extend_from_slice(&unit.to_le_bytes()); }
+    text.extend_from_slice(&0u16.to_le_bytes());
+    text
 }
 #[cfg(test)]
 #[path = "nt_dispatch/tests.rs"]

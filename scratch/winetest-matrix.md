@@ -1960,3 +1960,13 @@ Keeping the pending EMF record after the owner path is converted to a region
 matches the Wine EMF driver sequence: the subsequent `StrokeAndFillPath`
 consumes that record. Raw evidence:
 /home/nd/oxide/lane-scratch/B4247-gdi-emf-path-region-lifecycle/{baseline,oxide}/results.tsv.
+## B4249 NT mapped-filename query — 2026-12-13
+
+Implemented `NtQueryVirtualMemory(MemoryMappedFilenameInformation)` for
+image views. The focused `ntdll:info` guest run no longer crashes at the old
+`info.c:3178` uninitialized `UNICODE_STRING` path, but it proceeds into
+previously masked information-class failures and reaches the 180-second
+deadline: Oxide 124 failures / 62 todos, stock Wine 0 failures / 2 todos.
+This is a partial foundation improvement, not a green `ntdll:info` result.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4249-nt-query-mapped-filename/{baseline,oxide}`.

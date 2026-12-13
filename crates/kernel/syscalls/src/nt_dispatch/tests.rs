@@ -46,3 +46,11 @@ fn create_section_ex_ignores_parameter_pointer_and_count() {
     assert!(create_section_ex_parameters_admitted(0, 1));
     assert!(create_section_ex_parameters_admitted(0x1000, 1));
 }
+
+#[test]
+fn mapped_filename_text_is_utf16_and_nul_terminated() {
+    let text = mapped_filename_text("C:\\windows\\ntdll.dll");
+    assert_eq!(text.len() % 2, 0);
+    assert_eq!(&text[text.len() - 2..], &[0, 0]);
+    assert_eq!(u16::from_le_bytes([text[0], text[1]]), 'C' as u16);
+}
