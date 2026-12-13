@@ -70,6 +70,7 @@ const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
 const FSCTL_DELETE_REPARSE_POINT: u32 = 0x0009_00ac;
 const STATUS_INVALID_USER_BUFFER: u64 = 0xc000_00e8;
 const STATUS_NOT_A_REPARSE_POINT: u64 = 0xc000_0275;
+const STATUS_DIRECTORY_NOT_EMPTY: u64 = 0xc000_0101;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const REGISTRY_HIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -258,6 +259,9 @@ fn native_fs_control(call: NtCall) -> u64 {
             file.inode().set_reparse_tag(0);
             file.inode().set_reparse_data(alloc::vec::Vec::new());
             return STATUS_SUCCESS;
+        }
+        if file.inode().file_type() == vfs::FileType::Directory && !file.inode().directory_is_empty() {
+            return STATUS_DIRECTORY_NOT_EMPTY;
         }
         let Ok(input_len) = usize::try_from(input_length) else { return STATUS_INVALID_PARAMETER; };
         let mut data = alloc::vec::Vec::new();

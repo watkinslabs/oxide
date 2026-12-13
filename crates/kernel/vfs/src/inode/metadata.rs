@@ -106,6 +106,8 @@ impl Inode {
     pub fn reparse_data(&self) -> alloc::vec::Vec<u8> { self.i_reparse_data.lock().clone() }
     /// Replace the raw NT reparse control buffer attached to this inode. # C: O(bytes)
     pub fn set_reparse_data(&self, data: alloc::vec::Vec<u8>) { *self.i_reparse_data.lock() = data; }
+    /// Ask the owning filesystem whether this directory has live children. # C: backend
+    pub fn directory_is_empty(&self) -> bool { self.i_op.dir_is_empty(self) }
 
     /// `inode->i_ino`. # C: O(1)
     pub fn ino(&self) -> crate::types::Ino { self.i_ino }
