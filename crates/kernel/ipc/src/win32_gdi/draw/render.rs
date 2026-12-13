@@ -188,6 +188,17 @@ impl GdiManager {
     /// array, then move the current position to the last point. # C: O(N_points)
     pub fn poly_draw(&mut self, dc: u32, points: &[Point], types: &[u8]) -> Result<(), GdiError> {
         if points.len() != types.len() { return Err(GdiError::InvalidDimensions); }
+        if self.path_recording(dc)? {
+            let previous = self.text_state(dc)?.attributes.current_position;
+            let result = self.path_poly_draw(dc, points, types);
+            let position = if result.is_ok() {
+                points.last().copied().map(|point| (point.x, point.y))
+            } else {
+                Some(previous)
+            };
+            if let Some(position) = position { self.set_text_position_without_path(dc, position)?; }
+            return result.map(|_| ());
+        }
         validate_poly_draw(types)?;
         let attr = self.dc_attr(dc)?;
         let position = self.text_state(dc)?.attributes.current_position;
@@ -292,7 +303,7 @@ fn validate_poly_draw(types: &[u8]) -> Result<(), GdiError> {
     let mut index = 0;
     while index < types.len() {
         match types[index] {
-            PT_MOVETO | PT_LINETO | PT_LINETO_CLOSE => {}
+            PT_MOVETO | PT_MOVETO_CLOSE | PT_LINETO | PT_LINETO_CLOSE => {}
             PT_BEZIERTO => {
                 if index + 2 >= types.len() { return Err(GdiError::InvalidDimensions); }
                 if types[index + 1] != PT_BEZIERTO { return Err(GdiError::InvalidDimensions); }
@@ -307,6 +318,7 @@ fn validate_poly_draw(types: &[u8]) -> Result<(), GdiError> {
 }
 
 const PT_LINETO_CLOSE: u8 = PT_LINETO | PT_CLOSEFIGURE;
+const PT_MOVETO_CLOSE: u8 = PT_MOVETO | PT_CLOSEFIGURE;
 
 /// Cosine and sine of an angle in radians, by range reduction onto a Taylor
 /// series over a quarter turn. No floating-point library is linked into the

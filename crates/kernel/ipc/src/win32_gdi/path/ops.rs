@@ -18,7 +18,8 @@ fn path_corners(attr: &crate::win32_gdi::DcAttr, rect: (i32, i32, i32, i32)) -> 
         Point { x: first.x.min(second.x), y: first.y.min(second.y) },
         Point { x: first.x.max(second.x), y: first.y.max(second.y) },
     ];
-    if corners[0].x == corners[1].x || corners[0].y == corners[1].y { return None; }
+    if attr.page.graphics_mode == crate::win32_gdi::GM_COMPATIBLE
+        && (corners[0].x == corners[1].x || corners[0].y == corners[1].y) { return None; }
     if attr.page.graphics_mode == crate::win32_gdi::GM_COMPATIBLE {
         corners[1].x -= 1;
         corners[1].y -= 1;
@@ -203,8 +204,67 @@ impl GdiManager {
         Ok(&self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1)
     }
 
+    /// Record a validated PolyDraw run without flattening its Bezier controls.
+    /// # C: O(points)
+    pub fn path_poly_draw(&mut self, dc: u32, points: &[crate::win32_gdi::xform::Point], types: &[u8]) -> Result<bool, GdiError> {
+        let attr = self.dc_attr(dc)?;
+        let state = self.path_dc_mut(dc)?;
+        let Some(path) = state.paths.open.as_mut() else { return Ok(false); };
+        let device = |point: crate::win32_gdi::xform::Point| {
+            let point = attr.lp_to_dp(point);
+            Point { x: point.x, y: point.y }
+        };
+        let start = path.position();
+        let start_len = path.len();
+        let result = (|| {
+            let mut index = 0;
+            let mut previous_kind = None;
+            while index < points.len() {
+            let kind = types[index] & !record::PT_CLOSEFIGURE;
+            let close = types[index] & record::PT_CLOSEFIGURE != 0;
+            if kind == record::PT_MOVETO && close { return Err(GdiError::InvalidDimensions); }
+            if kind == record::PT_LINETO && close
+                && index + 1 < types.len()
+                && types[index + 1] & !record::PT_CLOSEFIGURE != record::PT_MOVETO { return Err(GdiError::InvalidDimensions); }
+            if kind == record::PT_MOVETO && previous_kind == Some(record::PT_MOVETO) {
+                path.rollback_to(start_len, start);
+            }
+            match types[index] & !record::PT_CLOSEFIGURE {
+                record::PT_MOVETO => path.record_move_to(device(points[index]))?,
+                record::PT_LINETO => path.line_to(&[device(points[index])], types[index])?,
+                record::PT_BEZIERTO => {
+                    if index + 2 >= types.len()
+                        || types[index + 1] & !record::PT_CLOSEFIGURE != record::PT_BEZIERTO
+                        || types[index + 2] & !record::PT_CLOSEFIGURE != record::PT_BEZIERTO { return Err(GdiError::InvalidDimensions); }
+                    let controls = [device(points[index]), device(points[index + 1]), device(points[index + 2])];
+                    path.bezier_to(&controls, types[index + 2] & record::PT_CLOSEFIGURE != 0)?;
+                    if types[index + 2] & record::PT_CLOSEFIGURE != 0
+                        && index + 3 < types.len()
+                        && types[index + 3] & !record::PT_CLOSEFIGURE != record::PT_MOVETO { return Err(GdiError::InvalidDimensions); }
+                    if types[index + 2] & record::PT_CLOSEFIGURE != 0 { path.restart_after_close(); }
+                    index += 2;
+                }
+                _ => return Err(GdiError::InvalidDimensions),
+            }
+            if types[index] & record::PT_CLOSEFIGURE != 0 && types[index] & !record::PT_CLOSEFIGURE == record::PT_LINETO {
+                path.restart_after_close();
+            }
+                previous_kind = Some(kind);
+                index += 1;
+            }
+            Ok(())
+        })();
+        if result.is_err() { path.move_to(start); }
+        result.map(|_| true)
+    }
+
     /// Recording is open between a begin and its matching end. # C: O(DCs)
     pub fn path_recording(&self, dc: u32) -> Result<bool, GdiError> { Ok(self.path_dc_ref(dc)?.paths.open.is_some()) }
+
+    /// Read the open path cursor for a partially admitted PolyDraw. # C: O(DCs)
+    pub fn path_position(&self, dc: u32) -> Result<Point, GdiError> {
+        Ok(self.path_dc_ref(dc)?.paths.open.as_ref().ok_or(GdiError::InvalidDimensions)?.position())
+    }
 
     /// Polygon fill mode selects between alternate parity and winding coverage. # C: O(DCs)
     pub fn set_poly_fill_mode(&mut self, dc: u32, mode: i32) -> Result<i32, GdiError> {

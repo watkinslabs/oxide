@@ -4,7 +4,7 @@
 //! process's GDI owner and hands the canonical state to one closure. No state
 //! decision is taken here: the owner owns them all.
 use super::*;
-use ipc::win32_gdi::{GdiError, GdiManager, PageAttr, SavedDrawing};
+use ipc::win32_gdi::{GdiError, GdiManager, PageAttr, SavedDrawing, TextAttributes};
 use syscall::nt_gdi_client::{dc as field, DC_ATTR_SIZE};
 use ipc::win32_gdi::{DcKind, EmfPrimitive};
 use super::client::{ClientBinding, ClientError};
@@ -100,15 +100,31 @@ fn with_dc_record<R>(_gate: &lifecycle::ClientGate, dc: u32,
     // A handle with no record of its own (not projected, or not a DC) runs
     // on the owner's fields; the operation itself rejects a non-DC handle.
     let record = binding.and_then(|binding| binding.read_attr(dc).ok().map(|bytes| (binding, PageAttr::decode(&bytes), bytes)));
-    let (result, after) = {
+    let (result, after, after_text) = {
         let mut entries = GDI.lock();
         let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&group)).ok_or(GdiError::NoSuchObject)?;
-        if let Some((_, before, _)) = &record { entry.state.load_page(dc, *before)?; }
+        if let Some((_, before, bytes)) = &record {
+            entry.state.load_page(dc, *before)?;
+            let text = syscall::nt_gdi_client::decode_mapped_text(bytes, dc).map_err(|_| GdiError::InvalidDimensions)?;
+            entry.state.load_text_attributes(dc, TextAttributes {
+                foreground: text.foreground, background: text.background, alignment: text.alignment,
+                background_mode: text.background_mode, current_position: text.current_position,
+            })?;
+        }
         let result = operation(&mut entry.state, record.as_ref().map(|(_, _, bytes)| bytes));
-        (result, entry.state.page_attr(dc).ok())
+        (result, entry.state.page_attr(dc).ok(), entry.state.text_state(dc).ok().map(|state| state.attributes))
     };
-    if let (Some((binding, before, bytes)), Some(after)) = (record, after) {
+    if let (Some((binding, before, bytes)), Some(after), Some(after_text)) = (record, after, after_text) {
         for (offset, value) in after.changes(&before) { binding.write_attr_field(dc, offset, &value).map_err(|_| GdiError::NoSuchObject)?; }
+        if result.is_ok() {
+            let before_text = syscall::nt_gdi_client::decode_mapped_text(&bytes, dc).map_err(|_| GdiError::InvalidDimensions)?;
+            if after_text.current_position != before_text.current_position {
+                let mut encoded = [0u8; 8];
+                encoded[..4].copy_from_slice(&(after_text.current_position.0 as u32).to_le_bytes());
+                encoded[4..].copy_from_slice(&(after_text.current_position.1 as u32).to_le_bytes());
+                binding.write_attr_field(dc, syscall::nt_gdi_client::dc::CUR_POS, &encoded).map_err(|_| GdiError::NoSuchObject)?;
+            }
+        }
         if let Ok(value) = &result {
             publish(binding, &bytes, value).map_err(|_| GdiError::NoSuchObject)?;
         }

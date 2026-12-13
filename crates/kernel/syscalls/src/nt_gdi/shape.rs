@@ -13,13 +13,13 @@ pub(crate) fn with_owner<T>(operation: impl FnOnce(&mut GdiManager) -> Result<T,
 }
 
 /// Path recording control shares one owner transaction per call. # C: O(processes + DCs)
-pub(crate) fn begin_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.begin_path(dc)) }
+pub(crate) fn begin_path(dc: u32) -> Result<(), u64> { super::dc_state::with_dc_page(dc, |state| state.begin_path(dc)).map_err(|_| STATUS_INVALID_HANDLE) }
 /// # C: O(processes + DCs)
-pub(crate) fn end_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.end_path(dc)) }
+pub(crate) fn end_path(dc: u32) -> Result<(), u64> { super::dc_state::with_dc_page(dc, |state| state.end_path(dc)).map_err(|_| STATUS_INVALID_HANDLE) }
 /// # C: O(processes + DCs)
-pub(crate) fn abort_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.abort_path(dc)) }
+pub(crate) fn abort_path(dc: u32) -> Result<(), u64> { super::dc_state::with_dc_page(dc, |state| state.abort_path(dc)).map_err(|_| STATUS_INVALID_HANDLE) }
 /// # C: O(processes + DCs)
-pub(crate) fn close_figure(dc: u32) -> Result<(), u64> { with_owner(|state| state.close_figure(dc)) }
+pub(crate) fn close_figure(dc: u32) -> Result<(), u64> { super::dc_state::with_dc_page(dc, |state| state.close_figure(dc)).map_err(|_| STATUS_INVALID_HANDLE) }
 /// # C: O(processes + DCs + path points)
 pub(crate) fn flatten_path(dc: u32) -> Result<(), u64> { with_owner(|state| state.flatten_path(dc)) }
 /// Path drawing consumes the path exactly as a conversion does. # C: O(processes + scan conversion + pixels)

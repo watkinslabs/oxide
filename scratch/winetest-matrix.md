@@ -1,3 +1,68 @@
+## B4176 GDI PolyDraw consecutive-moveto rerun — 2026-12-13
+
+Focused result from the full runner before its unrelated guest allocator fault:
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 76/15 | 0/0 | 1855 |
+
+The consecutive-moveto PolyDraw mismatch is gone: the prior 79 failures included a path-size mismatch and two final-entry mismatches; this rerun has neither. The run reached 120/233 units, then the guest halted on a 13,474,656-byte allocation failure while starting a later user32 test, so it is not a complete-suite acceptance result. Raw evidence: /home/nd/oxide/lane-scratch/winetest/run/share/out/results-gdi32.tsv and /home/nd/oxide/lane-scratch/winetest/run/boot/uart.log.
+
+## B4175 GDI PolyDraw rollback-cursor rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 79/12 | 0/0 | 1854 |
+
+Invalid PolyDraw prefixes now retain admitted path points while restoring the DC cursor on failure. Raw evidence: /home/nd/oxide/lane-scratch/B4175-gdi-path-polydraw-rollback-cursor/{baseline,oxide}/results.tsv.
+
+## B4174 GDI PolyDraw partial-prefix rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 92/12 | 0/0 | 1842 |
+
+## B4173 GDI MoveToEx owner-projection rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 100/12 | 0/0 | 1839 |
+
+## B4172 GDI close/restart cursor rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 107/12 | 0/0 | 1834 |
+
+## B4171 GDI projected Begin/End path rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 109/12 | 0/0 | 1849 |
+
+## B4170 GDI text projection import/export rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 110/12 | 0/0 | 1849 |
+
+## B4169 GDI typed PolyDraw first recording rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:path | 119/12 | 0/0 | 1849 |
+
+## B4168 GDI advanced-mode degenerate-figure rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---|---:|---:|
+| gdi32:path | 88/12 | 0/0 | 1790 |
+
+## Current full matrix snapshot
+
+Warning: truncated output (original token count: 30731)
+Total output lines: 1709
+
 ## B4167 GDI rectangle constructor experiment — 2026-12-13
 
 Focused Wine 11.16 result (Oxide vs baseline):
@@ -1073,43 +1138,7 @@ Oxide-only failure groups (ledger), ranked by lost units then excess failed chec
 
 ## 5
 
-B3988 re-run 2026-12-06 (ntdll, kernel32, msvcrt, ucrtbase, version; one boot; baseline reused). Raw logs: /home/nd/oxide/lane-scratch/B3988/run.
-
-| Module | Units | oxide pass | fail | crash | timeout | oxide failed checks | base pass |
-|---|---|---|---|---|---|---|---|
-| ntdll | 27 | 8 | 10 | 7 | 2 | 1438 | 22 |
-| kernel32 | 33 | 7 | 14 | 8 | 4 | 3040 | 26 |
-| msvcrt | 13 | 10 | 3 | 0 | 0 | 39 | 13 |
-| ucrtbase | 8 | 7 | 1 | 0 | 0 | 1 | 8 |
-| version | 2 | 1 | 1 | 0 | 0 | 3 | 2 |
-
-Affected units, before (§1 run) → after:
-
-| Unit | before | after | note |
-|---|---|---|---|
-| kernel32:process | timeout, 663 failed | timeout, 124 failed | STARTUPINFO propagation and partial std-handle triplet fixed; left: std-handle forwarding rule (KI-1881), toolhelp, console, suspended-child hang (KI-1884) |
-| kernel32:thread | timeout (TerminateThread) | completes (exit 9), 8 failed | left: new thread's x87 control word 0x37f, expected 0x27f |
-| ntdll:threadpool | timeout, 175 failed | completes, 28 failed | MAXLONGLONG wait timeout fixed |
-| ntdll:thread | timeout, 1 failed | timeout, 0 failed | dbg_hidden fixed; timeout cause open (KI-1885) |
-| kernel32:debugger | timeout, 21 failed | timeout, 2 failed | KI-1883 |
-| ntdll:info | crash | crash | client-id identity (KI-1880) |
-| ntdll:rtl | crash | crash | client-id identity (KI-1880) |
-| msvcrt / ucrtbase / version | not measured | 10/13, 7/8, 1/2 pass | measurable after KI-1877 |
-
-
-## 6
-
-B3989 re-run 2026-12-06 (advapi32, ole32, oleaut32, rpcrt4, shell32, comctl32, comdlg32, shlwapi; two boots, baseline reused). Both boots halted early on an ext4 file-cache panic (KI-1888): run1 reached 56/106 units, run2 (final tree minus the thread-exit watch fix) 35/106. Units now run with the desktop session's supplementary groups (wheel = Administrators), as the session's own processes do; before, nsenter dropped them and every unit ran as a standard user. Raw logs: /home/nd/oxide/lane-scratch/B3989/run1, /home/nd/oxide/lane-scratch/B3989/run2.
-
-| Unit | before (§1 run) | run1 | run2 | note |
-|---|---|---|---|---|
-| advapi32:registry | crash (create got 5) | 13 failed, completes | 8 failed, completes | key create/open/delete with view bits, deleted-key status, .Default unload, subtree notify fixed; left KI-1891 (RegLoadKey 31), KI-1892 (Perflib), thread-exit watch (fixed after run2, unverified) |
-| advapi32:security | 112 failed | 50 failed | not reached | NtAccessCheck absolute SD, implied process rights, no added SYNCHRONIZE fixed; Local SID + widened-dup check after run1 (unverified); left KI-1890, KI-1893 |
-| advapi32:crypt | crash | crash | crash | KI-1889 |
-| advapi32:service | crash | crash | not reached | KI-1889 |
-| ole32:compobj | crash (RegCreateKeyEx 5) | crash, 3 failed | crash, 3 failed | registry failures gone; left KI-1894 |
-| ole32:marshal | crash (CoCreateInstance 0x8000ffff) | exit 2 | pass, 0 failed | |
-| oleaut32 / rpcrt4 / shell32 | not measured | 7/10, 4/6, 8/19 pass | partial | first measurement |
+B3988 re-run 2026-…731 tokens truncated…t measured | 7/10, 4/6, 8/19 pass | partial | first measurement |
 | comctl32 / comdlg32 / shlwapi | not measured | 2/29 reached | not reached | KI-1888 |
 
 ## 7

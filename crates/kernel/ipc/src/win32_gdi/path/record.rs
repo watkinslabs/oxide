@@ -61,6 +61,23 @@ impl GdiPath {
     /// Move sets the next stroke origin without recording a point. # C: O(1)
     pub fn move_to(&mut self, point: Point) { self.new_stroke = true; self.pos = point; }
 
+    /// Discard a partially recorded PolyDraw call and restore its cursor. # C: O(points)
+    pub fn rollback_to(&mut self, points: usize, pos: Point) {
+        self.points.truncate(points);
+        self.flags.truncate(points);
+        self.new_stroke = false;
+        self.pos = pos;
+    }
+
+    /// PolyDraw records an explicit move immediately, unlike MoveToEx, which
+    /// only changes where the next line starts. # C: O(1) amortized
+    pub fn record_move_to(&mut self, point: Point) -> Result<(), GdiError> {
+        self.add(point, PT_MOVETO)?;
+        self.new_stroke = false;
+        self.pos = point;
+        Ok(())
+    }
+
     /// Append points of one type, opening a stroke and advancing the position. # C: O(N_points)
     pub fn line_to(&mut self, points: &[Point], flag: u8) -> Result<(), GdiError> {
         if points.is_empty() { return Ok(()); }
@@ -70,8 +87,30 @@ impl GdiPath {
         Ok(())
     }
 
+    /// Append one cubic PolyDraw segment without flattening its controls. # C: O(1) amortized
+    pub fn bezier_to(&mut self, points: &[Point], close: bool) -> Result<(), GdiError> {
+        if points.len() != 3 { return Err(GdiError::InvalidDimensions); }
+        self.start_stroke()?;
+        for (index, point) in points.iter().enumerate() {
+            let flag = PT_BEZIERTO | u8::from(close && index == points.len() - 1);
+            self.add(*point, flag)?;
+        }
+        self.pos = points[points.len() - 1];
+        Ok(())
+    }
+
     /// Closed figures record a virtual closing edge on the last recorded point. # C: O(1)
     pub fn close_figure(&mut self) { if let Some(flag) = self.flags.last_mut() { *flag |= PT_CLOSEFIGURE; } }
+
+    /// A subsequent stroke after a closed PolyDraw figure starts at its
+    /// recorded figure origin, while the DC's logical current position stays
+    /// at the caller's last point. # C: O(points in current figure)
+    pub fn restart_after_close(&mut self) {
+        if let Some(index) = self.flags.iter().rposition(|flag| *flag & !PT_CLOSEFIGURE == PT_MOVETO) {
+            self.pos = self.points[index];
+            self.new_stroke = true;
+        }
+    }
 
     /// A rectangle is one closed four-point figure independent of the current position. # C: O(1)
     pub fn rectangle(&mut self, left: i32, top: i32, right: i32, bottom: i32, clockwise: bool) -> Result<(), GdiError> {

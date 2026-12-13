@@ -50,7 +50,7 @@ impl GdiManager {
     /// # C: O(DCs + pens + visible major-axis span)
     pub fn pen_line_to(&mut self,dc:u32,end:(i32,i32),shared:Option<PenRasterState>)->Result<(),GdiError>{
         // An open path records the segment instead of rasterizing it.
-        if self.path_recording(dc)? {self.path_line_to(dc,end.0,end.1)?;return self.set_text_position(dc,end).map(|_|());}
+        if self.path_recording(dc)? { self.path_line_to(dc,end.0,end.1)?; return self.set_text_position_without_path(dc,end).map(|_|()); }
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
         let start=state.device_point(state.position)?;let device_end=state.device_point(end)?;
         // The run's bounds are added whatever the stroke itself achieves.
