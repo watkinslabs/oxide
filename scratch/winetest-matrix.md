@@ -1,5 +1,27 @@
 # Wine conformance matrix
 
+## B4156 DC restoration and enhanced metafile bounds, 2026-12-12
+
+Oxide x64 GNOME KVM at a2ae7fc5c passed 23/29 selected units across
+3,970,269 checks. Stock Wine 11.16 passed 29/29 across 3,970,288 checks.
+Both finished without crashes or timeouts and passed all 87 dc_restore
+checks for nested saves and the final EMF header. The other 27 existing
+units matched B4155 on check, skip and failure counts. No new failing
+locations appeared.
+
+The first boot cleared two shared state failures. The final boot also
+recorded line, rectangle and pixel bounds, bringing metafile from 62 to 31
+ordinary failures. Of the 48 reports, 13 are successful todo_wine checks.
+The remaining 35 ordinary failures are 31 metafile (KI-2058), two user32
+dce (KI-2398) and two dc pixel formats (KI-2395).
+
+Next check text and path capture, then clip playback. GetPath after text
+returns zero points (metafile.c line 8761) and the mixed path has 12 of
+112 expected points. Pattern brushes and PlgBlt also need work.
+Evidence in `../lane-scratch/B4156/{vm,vm2,vm2.md,final.sha256,verify.py,summary.txt}`.
+Hosted checks passed across IPC (2,031), syscalls (3,729) and six related
+lease, paint, pen, output and Windows surface suites (193).
+
 ## B4155 Shared GDI objects, 2026-12-12
 
 Oxide x64 passed 22/28 selected units across 3,970,182 checks. Stock Wine
