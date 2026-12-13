@@ -94,7 +94,9 @@ pub(super) const STR_OFF: usize = 0xd000;
 // own.
 pub(super) const CURRENT_DIR: &str = "C:\\windows\\";
 pub(super) const PATH_SEPARATOR: char = '\\';
-pub(super) const CURRENT_DIR_STORAGE: usize = 0x400;
+/// `CURDIR.DosPath.MaximumLength`: the native process-parameter contract
+/// reserves the Win32 `MAX_PATH` WCHAR buffer, including its terminator.
+pub(super) const CURRENT_DIR_STORAGE: usize = 260 * 2;
 pub(super) const PEB_PROCESS_HEAP_OFF: usize = 0x30;
 /// PEB.ApiSetMap.
 pub(super) const PEB_API_SET_MAP_OFF: usize = 0x68;
