@@ -26,6 +26,12 @@ hosted PE suite passes 138/138. Both kernel target checks pass. This repairs
 resource discovery input without claiming the full `kernel32:resource` unit,
 which still needs a matched guest run.
 
+The retained B4119 `msi_profile` comparison independently passed the generic
+version-resource rewrite on both sides: `BeginUpdateResource`, `UpdateResource`
+for `RT_VERSION`, `EndUpdateResource`, raw file-byte verification, and the
+version-info reread all reported zero failures. Raw logs:
+`../lane-scratch/B4119/boot3/{baseline,oxide}/logs/probe/msi_profile.log`.
+
 Evidence: `cargo test -p pe --lib` (138 passed),
 `cargo run -q -p xtask -- kernel --arch x86_64 --check`, and the same command
 for `aarch64`.
