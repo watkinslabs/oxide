@@ -1,3 +1,15 @@
+## B4165 NT power-information records — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| ntdll:info | 28/1 | 0/1 | 2587 |
+
+`NtPowerInformation` now answers the absent-battery query successfully with
+`BatteryPresent=0` and publishes one fixed processor-power record per
+PE-visible CPU, including correct short-buffer statuses. The four power
+failures from B4164 are gone. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4165-power-information-contract/`.
+
 ## B4164 NT NUMA reserved-field copyout — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
