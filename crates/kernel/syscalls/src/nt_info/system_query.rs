@@ -12,7 +12,7 @@ pub const EX_DEFAULT_STATUS: u64 = NOT_IMPLEMENTED;
 pub enum Record {
     Basic, Cpu, EmulationCpu, Performance, TimeOfDay, ProcessList, ExtendedProcessList, ModuleList, ModuleListEx,
     ProcessorPerformance, FileCache, Interrupt, TimeAdjustment, KernelDebugger, CurrentTimeZone,
-    NumaProcessorMap, SharedDataAlignment, LogicalProcessor, IdleCycleTime, ProcessId,
+    NumaProcessorMap, RegistryQuota, SharedDataAlignment, LogicalProcessor, IdleCycleTime, ProcessId,
     DynamicTimeZone, CodeIntegrity, BrandString, KernelDebuggerEx, ProcessorFeatures, CpuSet,
     LeapSecond, FeaturesBitMap, WineVersion, FirmwareTable, HandleList, ExtendedHandleList,
 }
@@ -62,6 +62,7 @@ pub const PERFORMANCE_BYTES: u32 = 312;
 pub const TIME_OF_DAY_BYTES: u32 = 48;
 pub const FILE_CACHE_BYTES: u32 = 64;
 pub const TIME_ADJUSTMENT_BYTES: u32 = 12;
+pub const REGISTRY_QUOTA_BYTES: u32 = 16;
 pub const KERNEL_DEBUGGER_BYTES: u32 = 2;
 pub const KERNEL_DEBUGGER_EX_BYTES: u32 = 3;
 pub const TIME_ZONE_BYTES: u32 = 172;
@@ -123,8 +124,7 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         MODULE => decided(query(Variable, Fault, Local), Record::ModuleList),
         MODULE_EX => decided(query(Variable, Fault, Local), Record::ModuleListEx),
         FIRMWARE_TABLE => decided(query(Variable, Fault, Local), Record::FirmwareTable),
-        // The registry is a userspace service with no quota accounting.
-        REGISTRY_QUOTA => Some(Class::Unsupported(INVALID_INFO_CLASS)),
+        REGISTRY_QUOTA => decided(query(Minimum(REGISTRY_QUOTA_BYTES), Check(AV), Local), Record::RegistryQuota),
         _ => None,
     }
 }
