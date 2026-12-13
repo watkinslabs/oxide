@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1091** — 1071 `OPEN`, 20 `IN-PROGRESS`.
+**Live issue count: 1091** — 1073 `OPEN`, 18 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1532,6 +1532,6 @@ representation, including every subauthority.
 | KI-2383 | OPEN | DEFECT | low | ExtCreateRegion rejects a short RGNDATA header without setting ERROR_INVALID_PARAMETER | B4145 vm gdi32:clipping.c line 231 retains 0xdeadbeef for a 31 byte header. Confirm last error independently. Lines 229 and 271 are Wine todo unexpected successes because Oxide rejects undersized input. Retain bounds checks and distinguish a short header from a short rectangle array where last error should be preserved. | win32u |
 | KI-2385 | OPEN | MISSING | med | Advanced text output cannot transform glyph outlines for a rotated, sheared or unequal-axis world transform | B4146 mapped the page and axis-aligned text placement in KI-2004. DcAttr::font_space rejects nonzero m12/m21 or unequal m11/m22 under GM_ADVANCED. map_text_run propagates that refusal for runs with glyphs. See KI-0515 for the outline backend. Verify glyph orientation, advances, clipping and current position in a native PE test. | win32u |
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |
-| KI-2395 | IN-PROGRESS B4154-gdi-dc-state | DEFECT | med | [CLAIMED B4154-gdi-dc-state 2026-12-12] Device context bounds and capability queries differ from Windows | B4151 vm3 gdi32:dc 14 failures in 1652 checks. See dc.c 1131-1180 and 1687 for bounds, 729,744,913,915 and 1293 for format and device capabilities. | win32u |
+| KI-2395 | OPEN | DEFECT | med | DescribePixelFormat cannot enumerate formats on a compatible DC | B4154 vm2 reduced gdi32:dc from 14 to two ordinary failures (dc.c 729 and 744) and two todo successes. GDI32 delegates to wglDescribePixelFormat. Resolve with the WGL drawable driver under KI-1478, then verify count and descriptor. | win32u |
 | KI-2396 | OPEN | DEFECT | med | GDI object records and UnrealizeObject return values diverge from Windows | B4151 vm3 gdi32:gdiobj 18 failures in 170 checks. See gdiobj.c 105 for NULL, 404 and 444 for missing object and 440 for uniqueness. | win32u |
-| KI-2398 | IN-PROGRESS B4154-gdi-dc-state | DEFECT | med | [CLAIMED B4154-gdi-dc-state 2026-12-12] USER32 DCE clip ownership, layout and disabled DC state diverge from Windows | B4154 vm2 user32:dce 23 failed out of 212. dce.c 118-120 cached ROP2, 289-364 transferred regions, 482-603 paint and clipping, 671-705 RTL, 751 and 765 detached class release. | win32u |
+| KI-2398 | OPEN | DEFECT | med | Private DC paint clipping is stale after resize or offset ScrollWindow | B4154 vm3 user32:dce 2 failures in 212 checks, down from 23. dce.c 482 retains 50x50 instead of new 200x200 client during BeginPaint. Line 603 returns (-5,5)-(20,30) after viewport origin (30,20) and ScrollWindow. Compare the ScrollWindowEx device-coordinate case. | win32u |
