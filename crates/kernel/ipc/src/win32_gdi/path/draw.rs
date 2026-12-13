@@ -1,5 +1,6 @@
 //! Path drawing: interior fill and stroked outline, each consuming the path; 31fk§8.
 use super::{flatten, DeviceContext, GdiError, GdiManager};
+use super::super::DcKind;
 use crate::win32_gdi::region::scan::Point;
 use crate::win32_window::PaintRegion;
 
@@ -16,6 +17,10 @@ impl GdiManager {
 
     /// Paint the path interior with the selected brush; the path is consumed. # C: O(scan conversion + pixels)
     pub fn fill_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        if DcKind::of_handle(dc) == Some(DcKind::EnhMetafile) {
+            self.take_flat_path(dc, false)?;
+            return Ok(());
+        }
         let (flat, region) = self.take_flat_path(dc, true)?;
         let Some(region) = region else { return if flat.is_empty() { Ok(()) } else { Err(GdiError::NoSuchObject) }; };
         self.fill_region_coverage(dc, &region)
@@ -23,12 +28,20 @@ impl GdiManager {
 
     /// Stroke each recorded figure with the selected pen; the path is consumed. # C: O(path points + stroked pixels)
     pub fn stroke_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        if DcKind::of_handle(dc) == Some(DcKind::EnhMetafile) {
+            self.take_flat_path(dc, false)?;
+            return Ok(());
+        }
         let (flat, _) = self.take_flat_path(dc, false)?;
         self.stroke_figures(dc, &flat, false)
     }
 
     /// Fill the interior first, then stroke over it; the path is consumed. # C: O(scan conversion + pixels)
     pub fn stroke_and_fill_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        if DcKind::of_handle(dc) == Some(DcKind::EnhMetafile) {
+            self.take_flat_path(dc, false)?;
+            return Ok(());
+        }
         let (flat, region) = self.take_flat_path(dc, true)?;
         if let Some(region) = region { self.fill_region_coverage(dc, &region)?; }
         self.stroke_figures(dc, &flat, true)

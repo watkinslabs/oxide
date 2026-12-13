@@ -1,3 +1,24 @@
+## B4203 GDI metafile path-owner rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 4/5 | 0/5 | 33862 |
+
+The EMF text admission fix remains effective. The remaining failures are the
+outline-font `GetPath` case, the EMF path `StrokeAndFillPath` case, and
+`PlgBlt`; the path-owner bypass is covered by the hosted GDI regression test.
+Raw evidence: /home/nd/oxide/lane-scratch/B4203-gdi-metafile-path/{baseline,oxide}/results.tsv.
+
+## B4202 GDI metafile text-admission rerun — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 4/5 | 0/5 | 33862 |
+
+Metafile `ExtTextOutW` now admits client-side EMF records instead of entering
+the raster font backend. The six repeated text failures are gone. Raw
+evidence: /home/nd/oxide/lane-scratch/B4202-gdi-metafile-text/{baseline,oxide}/results.tsv.
+
 ## B4201 GDI metafile priority rerun — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |

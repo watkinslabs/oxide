@@ -49,6 +49,15 @@ fn stroking_and_filling_paints_both_the_interior_and_the_outline() {
 }
 
 #[test]
+fn metafile_path_draw_consumes_without_entering_raster() {
+    let mut g = GdiManager::new();
+    let dc = g.create_metafile_dc().unwrap();
+    square(&mut g, dc);
+    assert_eq!(g.stroke_and_fill_path(dc), Ok(()));
+    assert_eq!(g.stroke_and_fill_path(dc), Err(GdiError::InvalidDimensions));
+}
+
+#[test]
 fn drawing_a_path_that_was_never_closed_is_refused_without_painting() {
     let (mut g, dc) = setup();
     let brush = g.create_solid_brush(0x0011_2233).unwrap();

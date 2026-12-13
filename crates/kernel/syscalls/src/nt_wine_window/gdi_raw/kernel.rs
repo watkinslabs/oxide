@@ -137,6 +137,10 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
     use super::text_trace;
     let Ok((state, attr)) = crate::nt_gdi::mapped_text_snapshot(dc) else { text_trace::refused(dc, b"snapshot"); return 0; };
     let Ok(input) = super::text_output::validate(flags, rect, text, count, dx, code_page) else { text_trace::refused(dc, b"admit"); return 0; };
+    // An enhanced-metafile DC records the EMR in the client driver; it has no
+    // raster surface for the native glyph backend to enter. Success still
+    // admits the record, just as line and shape operations bypass raster.
+    if ipc::win32_gdi::DcKind::of_handle(dc as u32) == Some(ipc::win32_gdi::DcKind::EnhMetafile) { return 1; }
     let font = state.font;
     let (height, width, weight, italic) = (font.height, font.width, font.weight, font.italic as u32);
     // A current-position run is placed at the DC's current position, not at
