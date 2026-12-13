@@ -1,16 +1,18 @@
 # KI-1874 loader admission probe, 2026-12-12
 
-The focused `loader_admission` PE probe passed on both sides: Oxide 7/7 and
-stock Wine 7/7. A valid generated AMD64 DLL succeeded through both
-`NtCreateSection(SEC_IMAGE)` and `LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES)`.
-The malformed-file case returned Win32 error 193 on both sides; stock returned
-`STATUS_INVALID_IMAGE_NOT_MZ` and Oxide returned `STATUS_INVALID_IMAGE_FORMAT`,
-which are distinct NT statuses with the same DOS error. The recorded KI-1874
-valid-image `kernel32:loader` failure therefore is not generic image-section
-admission; it remains a runtime-loader/test-fixture issue requiring a focused
-repro from that unit.
+The focused `loader_admission` PE probe passed on both sides: Oxide 10/10 and
+stock Wine 10/10. A valid generated AMD64 DLL succeeded through both
+`NtCreateSection(SEC_IMAGE)` and `LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES)`,
+including the reference test's move-to-long-name, `GetShortPathNameA`, and
+`LoadLibraryA(short_path)` sequence. The malformed-file case returned Win32
+error 193 on both sides; stock returned `STATUS_INVALID_IMAGE_NOT_MZ` and
+Oxide returned `STATUS_INVALID_IMAGE_FORMAT`, which are distinct NT statuses
+with the same DOS error. The recorded KI-1874 valid-image `kernel32:loader`
+failure therefore is not generic image admission or short-name resolution;
+it remains a runtime-loader/test-fixture issue requiring isolation from the
+other loader cases.
 
-Raw logs: ../lane-scratch/B4158/ki1874-loader/{baseline,oxide}/logs/probe/loader_admission.log.
+Raw logs: ../lane-scratch/B4158/ki1874-loader-short/{baseline,oxide}/logs/probe/loader_admission.log.
 
 # Wine conformance matrix
 

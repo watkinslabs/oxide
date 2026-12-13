@@ -86,7 +86,7 @@ static NTSTATUS create_image_section(create_section_fn create, const char *path)
 int main(void)
 {
     BYTE image[0x600], bad[] = "not a PE image";
-    char valid[MAX_PATH], invalid[MAX_PATH];
+    char valid[MAX_PATH], invalid[MAX_PATH], long_path[MAX_PATH], short_path[MAX_PATH], buffer[MAX_PATH];
     HMODULE ntdll, module;
     create_section_fn create;
     NTSTATUS status;
@@ -117,12 +117,25 @@ int main(void)
     printf("loader_admission: valid LoadLibraryEx handle=%p error=%lu\n", module, GetLastError());
     CHECK(module != NULL);
     if (module) FreeLibrary(module);
+    sprintf(long_path, "loader_admission_long_name_%lu.dll", GetCurrentProcessId());
+    CHECK(MoveFileA(valid, long_path));
+    if (GetShortPathNameA(long_path, short_path, MAX_PATH)) {
+        printf("loader_admission: long=%s short=%s\n", long_path, short_path);
+        module = LoadLibraryA(short_path);
+        printf("loader_admission: short LoadLibrary handle=%p error=%lu\n", module, GetLastError());
+        CHECK(module != NULL);
+        if (module) {
+            CHECK(GetModuleFileNameA(module, buffer, MAX_PATH) != 0);
+            printf("loader_admission: loaded path=%s\n", buffer);
+            FreeLibrary(module);
+        }
+    } else CHECK(FALSE);
     SetLastError(ERROR_SUCCESS);
     module = LoadLibraryExA(invalid, NULL, DONT_RESOLVE_DLL_REFERENCES);
     printf("loader_admission: invalid LoadLibraryEx handle=%p error=%lu\n", module, GetLastError());
     CHECK(module == NULL && GetLastError() == ERROR_BAD_EXE_FORMAT);
     if (module) FreeLibrary(module);
-    DeleteFileA(valid);
+    DeleteFileA(long_path);
     DeleteFileA(invalid);
     printf("%04lx:loader_admission: %d tests executed (0 marked as todo, 0 as flaky, %d failures), 0 skipped.\n",
            GetCurrentProcessId(), checks, failures);
