@@ -1,3 +1,15 @@
+## B4163 NT processor topology and leap-second records — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| ntdll:info | 36/1 | 0/1 | 2588 |
+
+The variable logical-processor sizing probe now reports its required length,
+the extended topology producer emits a cache relation record, and the leap
+second record reports the enabled bit expected by Wine. The completed run
+removes seven related failures from B4162. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4163-logical-processor-topology/`.
+
 ## B4162 NT registry quota information — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |

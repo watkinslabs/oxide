@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::contract::{decide, Class, Decision, Length};
 use super::exec_common::{caller, counter_hz, finish, nt_time_of_boottime, report, system_affinity};
-use super::status::{DATATYPE_MISALIGNMENT, NOT_SUPPORTED};
+use super::status::{DATATYPE_MISALIGNMENT, INFO_LENGTH_MISMATCH, NOT_SUPPORTED};
 use super::system_query::{self as table, Record};
 use super::system_records as rec;
 
@@ -25,6 +25,10 @@ pub fn run(class: u32, info: u64, length: u32, ret_len: u64) -> u64 {
     if record == Record::BrandString {
         if brand()[0] == 0 { return NOT_SUPPORTED; }
         if table::brand_misaligned(info) { return DATATYPE_MISALIGNMENT; }
+    }
+    if record == Record::LogicalProcessor && info == 0 && length == 0 {
+        let bytes = rec::logical_processors(processors());
+        return report(ret_len, Some(bytes.len() as u32), INFO_LENGTH_MISMATCH);
     }
     let decision = decide(contract, length, info == 0, true, |_| Ok(()));
     if decision.transfer.is_none() { return report(ret_len, decision.reported, decision.status); }
