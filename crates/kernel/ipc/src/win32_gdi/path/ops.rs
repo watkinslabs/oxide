@@ -1,5 +1,6 @@
 //! DC-level path operations: open, close, query, convert and discard; 31fk§8.
 use super::{flatten, record::{self, GdiPath}, DeviceContext, GdiError, GdiManager};
+use super::super::DcKind;
 use crate::win32_gdi::region::scan::Point;
 use crate::win32_window::PaintRegion;
 
@@ -30,6 +31,7 @@ fn path_corners(attr: &crate::win32_gdi::DcAttr, rect: (i32, i32, i32, i32)) -> 
 impl GdiManager {
     /// Opening discards any closed path and starts recording at the current position. # C: O(DCs)
     pub fn begin_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        self.pending_emf_paths.retain(|handle| *handle != dc);
         let state = self.path_dc_mut(dc)?;
         let pos = Point { x: state.text.current_position.0, y: state.text.current_position.1 };
         state.paths.closed = None;
@@ -39,14 +41,21 @@ impl GdiManager {
 
     /// Ending without an open recording fails and leaves no path behind. # C: O(DCs)
     pub fn end_path(&mut self, dc: u32) -> Result<(), GdiError> {
-        let state = self.path_dc_mut(dc)?;
-        let path = state.paths.open.take().ok_or(GdiError::InvalidDimensions)?;
-        state.paths.closed = Some(path);
+        {
+            let state = self.path_dc_mut(dc)?;
+            let path = state.paths.open.take().ok_or(GdiError::InvalidDimensions)?;
+            state.paths.closed = Some(path);
+        }
+        if DcKind::of_handle(dc) == Some(DcKind::EnhMetafile) {
+            self.pending_emf_paths.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
+            if !self.pending_emf_paths.contains(&dc) { self.pending_emf_paths.push(dc); }
+        }
         Ok(())
     }
 
     /// Aborting discards both the open recording and any closed path. # C: O(DCs)
     pub fn abort_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        self.pending_emf_paths.retain(|handle| *handle != dc);
         let state = self.path_dc_mut(dc)?;
         state.paths.open = None; state.paths.closed = None;
         Ok(())
@@ -90,17 +99,23 @@ impl GdiManager {
     /// Convert and consume the closed path, leaving the DC with no path. # C: O(scan conversion)
     pub fn path_to_region(&mut self, dc: u32) -> Result<PaintRegion, GdiError> {
         let mode = self.path_dc_ref(dc)?.paths.poly_fill_mode;
-        let state = self.path_dc_mut(dc)?;
-        let path = state.paths.closed.take().ok_or(GdiError::InvalidDimensions)?;
+        let path = {
+            let state = self.path_dc_mut(dc)?;
+            state.paths.closed.take().ok_or(GdiError::InvalidDimensions)?
+        };
+        self.pending_emf_paths.retain(|handle| *handle != dc);
         let flat = flatten::flatten(&path)?;
         flatten::to_region(&flat, mode)
     }
 
     /// Drawing operations consume the closed path exactly as a conversion does. # C: O(DCs)
     pub fn discard_path(&mut self, dc: u32) -> Result<(), GdiError> {
-        let state = self.path_dc_mut(dc)?;
-        if state.paths.closed.is_none() { return Err(GdiError::InvalidDimensions); }
-        state.paths.closed = None;
+        {
+            let state = self.path_dc_mut(dc)?;
+            if state.paths.closed.is_none() { return Err(GdiError::InvalidDimensions); }
+            state.paths.closed = None;
+        }
+        self.pending_emf_paths.retain(|handle| *handle != dc);
         Ok(())
     }
 

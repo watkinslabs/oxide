@@ -8,8 +8,10 @@ impl GdiManager {
     /// EMF playback consumes the closed path in the client recorder; no
     /// flattening or raster coverage is required for the owner-side shadow.
     fn discard_closed_path(&mut self, dc: u32) -> Result<(), GdiError> {
+        let pending = self.pending_emf_paths.iter().position(|handle| *handle == dc);
+        if let Some(index) = pending { self.pending_emf_paths.remove(index); }
         let state: &mut DeviceContext = &mut self.dcs.iter_mut().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
-        state.paths.closed.take().map(|_| ()).ok_or(GdiError::InvalidDimensions)
+        if state.paths.closed.take().is_some() || pending.is_some() { Ok(()) } else { Err(GdiError::InvalidDimensions) }
     }
 
     /// Take the closed path as a flattened copy and its interior coverage. # C: O(path points + scan conversion)

@@ -58,6 +58,16 @@ fn metafile_path_draw_consumes_without_entering_raster() {
 }
 
 #[test]
+fn metafile_path_draw_uses_pending_record_when_shadow_path_is_missing() {
+    let mut g = GdiManager::new();
+    let dc = g.create_metafile_dc().unwrap();
+    square(&mut g, dc);
+    g.dcs.iter_mut().find(|(handle, _)| *handle == dc).unwrap().1.paths.closed = None;
+    assert_eq!(g.stroke_and_fill_path(dc), Ok(()));
+    assert_eq!(g.stroke_and_fill_path(dc), Err(GdiError::InvalidDimensions));
+}
+
+#[test]
 fn drawing_a_path_that_was_never_closed_is_refused_without_painting() {
     let (mut g, dc) = setup();
     let brush = g.create_solid_brush(0x0011_2233).unwrap();

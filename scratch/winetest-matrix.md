@@ -10,6 +10,17 @@ and the deliberately failing second `EndPath`. This identifies the remaining
 failure as client-page/path-state synchronization, not missing ordinal routing.
 Raw evidence: /home/nd/oxide/lane-scratch/B4208-gdi-metafile-trace/{baseline,oxide}/results.tsv.
 
+## B4219 GDI metafile pending-path fix — 2026-12-13
+
+| unit | oxide failed/todo | baseline failed/todo | checks |
+|---|---:|---:|---:|
+| gdi32:metafile | 2/5 | 0/5 | 33862 |
+
+The canonical GDI owner now retains one-shot EMF path readiness separately
+from the path-vector shadow. This fixes the EMF `StrokeAndFillPath` failure;
+the remaining failures are outline-font `GetPath` and the EMF path count.
+Raw evidence: /home/nd/oxide/lane-scratch/B4219-gdi-metafile-pending-path/{baseline,oxide}/results.tsv.
+
 ## B4217 GDI metafile raw-state opcode trace — 2026-12-13
 
 | unit | oxide failed/todo | baseline failed/todo | checks |
