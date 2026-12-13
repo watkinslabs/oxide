@@ -31,6 +31,7 @@ fn unrooted_names_follow_the_nt_element_rules() {
         (r"\??\", Err(STATUS_OBJECT_NAME_INVALID)),
         (r"\??\C:\", ok(false)),
         (r"\??\C:\\", ok(false)),
+        ("\\\\?\\", Err(STATUS_OBJECT_NAME_INVALID)),
         (r"/??\C:\", Err(STATUS_OBJECT_PATH_SYNTAX_BAD)),
         (r"\??\C:/", Err(STATUS_OBJECT_NAME_NOT_FOUND)),
         (r"\??/C:", Err(STATUS_OBJECT_NAME_NOT_FOUND)),
