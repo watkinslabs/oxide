@@ -393,7 +393,7 @@ pub(super) fn root_handle(root: Root) -> u64 { match root { Root::LocalMachine =
 /// ends an element, a leading one names nothing (refused), and an element
 /// longer than a key name may be is refused. # C: O(subkey.len())
 pub(super) fn join_path(root: &NameStr, subkey: &NameStr) -> Result<Name, Error> {
-    if subkey.contains_nul() || subkey.starts_with_separator() { return Err(Error::InvalidPath); }
+    if subkey.starts_with_separator() { return Err(Error::InvalidPath); }
     let mut path = root.to_owned();
     for element in subkey.split_separator().filter(|element| !element.is_empty()) {
         if element.unit_count() > MAX_KEY_NAME_UNITS { return Err(Error::InvalidPath); }

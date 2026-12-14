@@ -2763,3 +2763,17 @@ remaining `om.c:3190-3205` failures are the separate embedded-NUL registry
 key contract. Both x86_64 and aarch64 target checks passed. No ext4 files
 changed. Raw evidence: `/home/nd/oxide/lane-scratch/winetest/run`.
 
+## B4262 NT counted-NUL registry key names — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 60/1 | 0/1 | 7,741 / 7,738 |
+
+The registry owner now treats NUL as a counted UTF-16 key-name unit instead of
+rejecting it as a C-string terminator. Create/open/enumerate/query and
+persistence coverage was added for embedded and trailing NUL names. The
+focused lane dropped from 77 to 60 failures; the `om.c:3190-3205` NUL block is
+no longer failing. The remaining first failure is the unrelated object-type
+check at `om.c:124` (`NtOpenMutant` on a non-mutant object). No ext4 files
+changed. Raw evidence: `/home/nd/oxide/lane-scratch/winetest/run`.
+
