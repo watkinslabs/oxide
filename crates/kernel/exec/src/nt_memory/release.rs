@@ -52,6 +52,7 @@ fn round_range(addr: u64, size: u64) -> Option<(u64, u64)> {
 /// # C: O(K + log N) lookup plus the unmap or reprotect of the range
 pub fn free_virtual(as_: &AddressSpace, addr: u64, size: u64, free_type: u32)
     -> Result<(UserVirtAddr, usize), FreeRefusal> {
+    let requested_addr = addr;
     let (base, size) = round_range(addr, size).ok_or(FreeRefusal::InvalidParameter)?;
     if base == 0 { return Err(FreeRefusal::InvalidParameter); }
     let base = UserVirtAddr::new(base).ok_or(FreeRefusal::MemoryNotAllocated)?;
@@ -77,7 +78,12 @@ pub fn free_virtual(as_: &AddressSpace, addr: u64, size: u64, free_type: u32)
                 let tail = UserVirtAddr::new(end).ok_or(FreeRefusal::InvalidParameter)?;
                 as_.retag_mapping_origin(tail, region.end, tail);
             }
-            Ok((base, len))
+            // An exact allocation-base release keeps the zero sentinel in
+            // the in/out size word. An interior address rounded down to that
+            // base reports the released extent, as native callers use that
+            // result to discover the page-covered range.
+            let reported = if size != 0 || requested_addr == base.as_u64() { size as usize } else { len };
+            Ok((base, reported))
         }
         t if t == MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER => {
             if size == 0 { return Err(FreeRefusal::InvalidParameter3); }

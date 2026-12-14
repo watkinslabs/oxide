@@ -39,7 +39,7 @@ fn a_placeholder_is_replaced_released_back_and_replaced_again() {
     assert_eq!(ex(&as_, base, SIZE, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, 0x01), Err(NtStatus::ConflictingAddresses));
     assert_eq!(ex(&as_, base, P, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, 0x01), Err(NtStatus::ConflictingAddresses), "part of a placeholder");
     assert_eq!(ex(&as_, base + 0x20_0000, SIZE, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, 0x04), Err(NtStatus::InvalidParameter), "no region");
-    assert_eq!(free_virtual(&as_, base, 0, MEM_RELEASE), Ok((a.base, SIZE as usize)));
+    assert_eq!(free_virtual(&as_, base, 0, MEM_RELEASE), Ok((a.base, 0)));
 }
 
 #[test]
