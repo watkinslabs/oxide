@@ -1,3 +1,17 @@
+## B4251 NT case-insensitive hardlink replacement — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 89/2 | 54/2 | 2,942 / 2,940 |
+
+NT hardlink replacement now removes a case-insensitively resolved target by
+its stored spelling and invalidates the query-name dentry alias before link
+creation. The focused lane reduced failures 91→89; the previous hardlink
+case-variant failures at `file.c:2545-2546` now pass. This is an NT/VFS
+namespace fix; no ext4 implementation files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4251-nt-link-casefold-replace-v2` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4248 NT mailslot file-name query — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
