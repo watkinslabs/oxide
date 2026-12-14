@@ -124,7 +124,7 @@ pub fn dispatch_native(call: NtCall) -> Option<u64> {
     match call.service {
         NtService::NtCreateNamedPipeFile => Some(crate::nt_pipe::create(call)),
         NtService::CreateMailslotFile => Some(crate::nt_mailslot::create(call)),
-        NtService::FsControlFile => Some(native_fs_control(call)),
+        NtService::FsControlFile => Some(filesystem_control(call)),
         NtService::CreateFile => Some(native_create(call)),
         NtService::OpenFile => Some(native_open(call)),
         NtService::NtDeleteFile => Some(native_delete_file(call)),
@@ -238,7 +238,7 @@ pub(crate) fn write_registry_hive(file: &vfs::File, bytes: &[u8]) -> u64 {
     STATUS_SUCCESS
 }
 
-fn native_fs_control(call: NtCall) -> u64 {
+pub(crate) fn filesystem_control(call: NtCall) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let Some(input) = crate::nt_dispatch::stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
@@ -321,6 +321,14 @@ fn native_fs_control(call: NtCall) -> u64 {
     }
     crate::nt_pipe::fs_control(cur, &object, code, report, input, input_length as usize, output, output_length as usize)
         .unwrap_or(STATUS_INVALID_HANDLE)
+}
+
+/// `NtDeviceIoControlFile` uses the same filesystem-control codes for a file
+/// handle as `NtFsControlFile`; the device dispatcher asks this owner before
+/// falling back to pipe/device controls. # C: O(1)
+pub(crate) fn owns_filesystem_control(code: u32) -> bool {
+    matches!(code, FSCTL_GET_OBJECT_ID | FSCTL_SET_REPARSE_POINT
+        | FSCTL_GET_REPARSE_POINT | FSCTL_DELETE_REPARSE_POINT)
 }
 
 /// Answer the object-identity control a loader issues on every module it
@@ -841,8 +849,14 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     };
     if options & FILE_DIRECTORY_FILE != 0 { flags |= vfs::OpenFlags::O_DIRECTORY; }
     if options & FILE_NON_DIRECTORY_FILE != 0 && path.ends_with('/') { return STATUS_INVALID_PARAMETER; }
-    let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
-        crate::nt_path::windows_lookup_flags());
+    let mut lookup_flags = crate::nt_path::windows_lookup_flags();
+    // The reparse router has already expanded intermediate name-surrogates
+    // and deliberately left a final one intact for FILE_OPEN_REPARSE_POINT.
+    // Keep that final component intact through the VFS walk as well; the
+    // ordinary Windows open follows it, but an inspection/removal handle must
+    // refer to the link object itself.
+    lookup_flags.no_follow_final = options & crate::nt_reparse_path::FILE_OPEN_REPARSE_POINT != 0;
+    let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path, lookup_flags);
     let (resolved, created) = match lookup {
         Ok(_vp) if disposition.rejects_existing() => return STATUS_OBJECT_NAME_COLLISION,
         Ok(vp) => (vp, false),
