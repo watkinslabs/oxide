@@ -60,6 +60,22 @@ fn directory_empty(file: &vfs::File) -> bool {
     result.is_ok() && !any.0
 }
 
+/// Reconstruct the source name with the filesystem's stored spelling. A
+/// Windows case-insensitive open may carry a dentry created from the query
+/// spelling, while the Linux rename owner consumes the directory's exact
+/// entry name.
+fn source_path(file: &vfs::File) -> String {
+    let dentry = file.dentry();
+    let Some(parent) = dentry.parent() else { return vfs::path_from_bytes(&dentry.absolute_path()); };
+    let Some(parent_inode) = parent.inode() else { return vfs::path_from_bytes(&dentry.absolute_path()); };
+    let wanted = dentry.name();
+    let stored = vfs::namei::stored_name_casefold(&parent_inode, &wanted).unwrap_or(wanted);
+    let mut bytes = parent.absolute_path();
+    if bytes.last().copied() != Some(b'/') { bytes.push(b'/'); }
+    bytes.extend_from_slice(stored.as_bytes());
+    vfs::path_from_bytes(&bytes)
+}
+
 fn dispose(object: &Arc<sched::nt_object::NtObject>, file: &vfs::File, flags: u32) -> u64 {
     let mapped = file.inode().windows_share_context().has_mapping_claim();
     if let Some(status) = disposition_status(flags, mapped, kind(file)) { return status; }
@@ -148,10 +164,10 @@ fn name(cur: &sched::Task, file: &vfs::File, link: bool, flags: u32, information
             }
         }
     }
+    let source = source_path(file);
     let rv = if link {
         crate::s086_link::link_path_at(&vfs::VfsPath::from_file(file), crate::pathresolve::AT_FDCWD, &target)
     } else {
-        let source = vfs::path_from_bytes(&file.dentry().absolute_path());
         crate::s082_rename::rename_kernel_paths(&source, &target, 0)
     };
     if rv == 0 { STATUS_SUCCESS } else { crate::nt_file_policy::status_from_errno(rv) }
