@@ -31,7 +31,7 @@ const FILE_APPEND_DATA: u32 = 0x0004;
 const FILE_READ_EA: u32 = 0x0008;
 const FILE_WRITE_EA: u32 = 0x0010;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
-const FILE_DIRECTORY_FILE: u32 = 0x1;
+pub(crate) const FILE_DIRECTORY_FILE: u32 = 0x1;
 /// The reserved byte offset that asks a read or write to use the file's own
 /// position rather than an absolute one.
 const MAX_NT_IO: usize = 16 * 1024 * 1024;
@@ -679,6 +679,20 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     };
     if let Some(status) = object_name(attrs).and_then(|(root, raw)| crate::nt_device_io::open_dos_device(cur, output,
         desired, sharing, options, disposition.rejects_existing(), attrs, root, &raw)) { return inherit_on_success(cur, status, output, attrs); }
+    // Native object names do not have a VFS spelling. Resolve a device below
+    // the NT object namespace before asking the VFS path owner to translate
+    // the request; otherwise an absolute name such as
+    // `\BaseNamedObjects\link\NUL` is reported as an undecodable path and
+    // never reaches the device owner.
+    if !by_id {
+        if let Some((_, raw)) = object_name(attrs) {
+            if let Some(device) = crate::nt_device_io::device_named(attrs, &raw, &cur.thread_group.nt_handles()) {
+                let status = crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device);
+                if status != STATUS_SUCCESS { report_open_failure(owner, &raw, status); }
+                return inherit_on_success(cur, status, output, attrs);
+            }
+        }
+    }
     let path = if by_id {
         object_path_by_id(attrs, &cur.thread_group.nt_handles())
     } else {
