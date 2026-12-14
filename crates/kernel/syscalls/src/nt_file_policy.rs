@@ -255,8 +255,18 @@ pub(crate) const fn set_information_access(class: u32) -> u32 {
         SET_INFO_LINK | SET_INFO_LINK_EX => 0,
         SET_INFO_POSITION => 0,
         SET_INFO_VALID_DATA_LENGTH => SET_ACCESS_WRITE_DATA,
+        SET_INFO_IO_PRIORITY_HINT => SET_ACCESS_WRITE_DATA,
         _ => SET_ACCESS_WRITE_DATA,
     }
+}
+
+/// Status of `FileIoPriorityHintInformation`: valid hints are accepted but
+/// do not change the Unix scheduler's owner; the class is an advisory NT
+/// attribute on this filesystem-backed handle. # C: O(1)
+pub(crate) const fn io_priority_hint_status(length: u32, hint: u32) -> u64 {
+    if length < 4 { crate::nt_dispatch::STATUS_INFO_LENGTH_MISMATCH }
+    else if hint >= IO_PRIORITY_HINT_MAXIMUM { crate::nt_file_status::STATUS_INVALID_PARAMETER }
+    else { 0 }
 }
 /// The attribute word a `FileBasicInformation` set stores, as the
 /// reference derives a file's attributes: a file is always archive, a
@@ -301,6 +311,8 @@ const SET_INFO_DISPOSITION: u32 = 13;
 const SET_INFO_POSITION: u32 = 14;
 const SET_INFO_PIPE: u32 = 23;
 const SET_INFO_VALID_DATA_LENGTH: u32 = 39;
+const SET_INFO_IO_PRIORITY_HINT: u32 = 43;
+const IO_PRIORITY_HINT_MAXIMUM: u32 = 3;
 const SET_ACCESS_WRITE_DATA: u32 = 0x0002;
 const SET_ACCESS_WRITE_ATTRIBUTES: u32 = 0x0100;
 const SET_ACCESS_DELETE: u32 = 0x0001_0000;
@@ -422,6 +434,14 @@ mod tests {
         assert_eq!(set_information_access(19), 0x0002, "allocation");
         assert_eq!(set_information_access(39), 0x0002, "valid data length");
         assert_ne!(READ_ONLY & set_information_access(20), set_information_access(20));
+    }
+
+    #[test]
+    fn io_priority_hint_accepts_valid_advisory_values_and_rejects_bounds() {
+        assert_eq!(io_priority_hint_status(4, 0), 0);
+        assert_eq!(io_priority_hint_status(4, 2), 0);
+        assert_eq!(io_priority_hint_status(4, 3), crate::nt_file_status::STATUS_INVALID_PARAMETER);
+        assert_eq!(io_priority_hint_status(3, 0), crate::nt_dispatch::STATUS_INFO_LENGTH_MISMATCH);
     }
 
     #[test]
