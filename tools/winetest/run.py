@@ -187,25 +187,30 @@ def baseline(units_tsv):
     wine = str(BUILD / "wine")
 
     def run_module(m):
+        selected = [r for r in rows if r[0] == m]
+        if not selected:
+            return m, ""
+        if Path(m).name != m or m in (".", ".."):
+            die(f"invalid module name {m!r}")
         prefix = out / "prefixes" / m
-        prefix.mkdir(parents=True, exist_ok=True)
+        prefix.mkdir(parents=True)
         env = dict(ENV, WINEPREFIX=str(prefix), DISPLAY=disp, WINEDEBUG="-all", WINETEST_INTERACTIVE="0",
                    WINEDLLOVERRIDES=BASELINE_OVERRIDES)
         subprocess.run([wine, "wineboot", "-i"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
         subprocess.run([str(BUILD / "server/wineserver"), "-w"], env=env, timeout=300)
         (out / "logs" / m).mkdir(parents=True, exist_ok=True)
         res = []
-        for mod, exe, unit in (r for r in rows if r[0] == m):
+        for mod, exe, unit in selected:
             t0 = time.monotonic()
             with open(out / "logs" / m / f"{unit}.log", "wb") as f:
                 rc = subprocess.run(["timeout", "--verbose", "-k", "5", str(UNIT_TIMEOUT), wine, str(test_exe(m, exe)), unit],
                                     env=env, cwd=prefix, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
             res.append(f"{m}\t{unit}\t{rc}\t{int(time.monotonic() - t0)}\n")
         subprocess.run([str(BUILD / "server/wineserver"), "-k"], env=env)
-        if ACCEPTANCE:
-            # Hundreds of independent Wine prefixes otherwise exhaust the disk.
-            subprocess.run([str(BUILD / "server/wineserver"), "-w"], env=env, check=True, timeout=300)
-            shutil.rmtree(prefix)
+        # Reuse needs only logs and results. Wait for this module's server
+        # before releasing its private drive, including on focused runs.
+        subprocess.run([str(BUILD / "server/wineserver"), "-w"], env=env, check=True, timeout=300)
+        shutil.rmtree(prefix)
         # Preserve completed modules if the host interrupts a long run.
         if ACCEPTANCE:
             (out / f"results-{m}.tsv").write_text("".join(res))
