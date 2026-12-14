@@ -3215,3 +3215,19 @@ default. The focused run removed the initial `AllocationProtect 0x40` versus
 reserved/committed growth and guard-region accounting, plus later mappings.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4324-nt-native-stack-may/report.md`.
+
+## B4326–B4328 NT stack reserve/commit and TEB reservation base — 2026-12-14
+
+| run | oxide outcome | baseline | significance |
+|---|---|---|---|
+| B4326 | crash at `virtual.c:958` | pass | initial NT reservation/commit model exposed startup scrub need |
+| B4327 | reached later virtual sections; reservation-base failures remained | pass | committed startup minimum removed the crash |
+| B4328 | reached later virtual sections; guard/accounting failures remain | pass | `DeallocationStack` now names the full reservation |
+
+The implementation now carries reserve and initial commit separately through
+both direct and native-factory thread creation, maps an NT reservation with a
+committed high end, and writes distinct TEB `StackLimit` and
+`DeallocationStack` values. Remaining work is true stack-fault growth/guard
+page accounting; the focused run still reports the two unrelated early status
+divergences and later section-map failures. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4328-nt-stack-teb-reservation/`.

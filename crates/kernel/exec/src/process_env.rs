@@ -27,7 +27,7 @@ mod debug_options;
 mod publish;
 pub mod runtime;
 pub use builder::*;
-pub use thread_teb::{build_thread_teb, build_thread_teb_with_stack, unmap_thread_teb};
+pub use thread_teb::{build_thread_teb, build_thread_teb_with_stack, build_thread_teb_with_stack_reservation, unmap_thread_teb};
 pub use startup::NtStartupInfo;
 pub use layout::PARAM_WINDOW_FIELDS;
 pub use user_shared_data::{USER_SHARED_DATA_BASE, USER_SHARED_DATA_BYTES, SYSTEM_CALL_OFF as USER_SHARED_DATA_SYSTEM_CALL_OFF,
