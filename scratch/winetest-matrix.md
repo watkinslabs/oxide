@@ -3124,3 +3124,21 @@ focused lane cleared all 12 value-query alignment/length failures, with no
 crash or timeout. The remaining 12 failures are the independent notification,
 deleted-key query, symlink query, and rename cases. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4298-nt-reg-align64`.
+
+## B4300/B4301 NT deleted-object, open-link, and rename statuses — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:reg before batch (B4298) | 12/0 | 0/0 | 4,108 / 3,826 |
+| ntdll:reg after deleted-object fix (B4300) | 11/0 | 0/0 | 4,108 / 3,826 |
+| ntdll:reg after open-link/rename fixes (B4301) | 9/0 | 0/0 | 4,108 / 3,826 |
+
+`NtQueryObject(ObjectNameInformation)` now preserves `STATUS_KEY_DELETED`
+from a deleted registry handle instead of fabricating an empty successful
+name. `NtOpenKeyEx` matches Wine by ignoring its open-link option and honoring
+only `OBJ_OPENLINK`; renaming a key to its current name now returns
+`STATUS_CANNOT_DELETE`. The focused lane has no remaining deleted-key,
+symlink, or rename failures. Nine notification delivery failures remain.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4300-nt-reg-deleted-object-name` and
+`/home/nd/oxide/lane-scratch/B4301-nt-reg-openlink-rename`.

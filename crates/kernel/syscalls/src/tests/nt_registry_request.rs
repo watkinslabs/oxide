@@ -18,7 +18,7 @@ fn the_record_needs_the_x64_length_and_names_root_name_and_attributes() {
 #[test]
 fn every_option_the_wrappers_pass_is_admitted() {
     for options in [0, 0x1, 0x2, 0x4, 0x8, 0xa, 0x5, 0xf] {
-        assert_eq!(open_options(options, 0), options & registry_wire::REG_OPTION_OPEN_LINK);
+        assert_eq!(open_options(options, 0), 0);
         assert_eq!(create_options(options, 0x40 | 0x80), options);
     }
     assert_eq!(open_options(0, OBJ_OPENLINK), registry_wire::REG_OPTION_OPEN_LINK);
