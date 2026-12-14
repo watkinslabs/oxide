@@ -103,6 +103,15 @@ fn symlink_target(data: &[u8]) -> Result<(String, bool), u64> {
     let trailing = target.ends_with('/') || target.ends_with('\\');
     let flags = u32::from_le_bytes(data[16..20].try_into().unwrap_or([0; 4]));
     if flags & SYMLINK_FLAG_RELATIVE != 0 {
+        // Relative symbolic-link targets are NT path elements, not Win32
+        // paths. An absolute prefix, a forward slash, or doubled separators
+        // is malformed; `.` and `..` remain meaningful to the relative walk.
+        let relative_body = target.strip_suffix('\\').unwrap_or(&target);
+        if target.starts_with('\\') || target.starts_with('/')
+            || relative_body.split('\\').any(|element| element.is_empty()
+                || element.contains('/') || element.chars().any(|c| (c as u32) < 32)) {
+            return Err(STATUS_OBJECT_NAME_INVALID);
+        }
         return Ok((target, trailing));
     }
     if target.starts_with('\\') && target.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("\\Device\\")) {
@@ -110,6 +119,15 @@ fn symlink_target(data: &[u8]) -> Result<(String, bool), u64> {
     }
     if !target.starts_with('\\') && !target.starts_with('/') {
         return Err(STATUS_OBJECT_NAME_INVALID);
+    }
+    // An absolute target is still an NT file name. Validate its elements
+    // before `resolve_object_path` lexically folds `.`/`..` or accepts the
+    // Win32 extended-length prefix as an ordinary path.
+    if target.starts_with('\\') {
+        crate::nt_file_name_syntax::check(&target, false)
+            .map_err(|status| if status == crate::nt_file_name_syntax::STATUS_OBJECT_PATH_SYNTAX_BAD {
+                STATUS_OBJECT_NAME_INVALID
+            } else { status })?;
     }
     Ok((target, trailing))
 }

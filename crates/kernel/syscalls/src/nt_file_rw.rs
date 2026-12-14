@@ -46,7 +46,14 @@ pub(crate) fn transfer(cur: &sched::Task, object: &Arc<sched::nt_object::NtObjec
             // read-only or inaccessible VMA before touching the file.
             crate::userbuf::validate_user_buf_writable(report.buffer, u64::from(length), 1).is_ok()
         };
-        if !valid { return policy::STATUS_INVALID_USER_BUFFER; }
+        // The failed transfer leaves the caller's IO_STATUS_BLOCK untouched,
+        // but the request has still armed its completion event. Keep the
+        // event transition separate from `finish`: that path would report
+        // the status block, while native only resets the event here.
+        if !valid {
+            if let Some(event) = caller_event(cur, report.event) { event.reset(); }
+            return policy::STATUS_INVALID_USER_BUFFER;
+        }
     }
     let options = object.file_info().map_or(0, |info| info.options);
     let (status, total) = match policy::start(options, write, append, offset) {

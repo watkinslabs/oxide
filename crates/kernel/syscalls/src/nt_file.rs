@@ -70,6 +70,7 @@ const FSCTL_GET_OBJECT_ID: u32 = 0x0009_009c;
 const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
 const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
 const FSCTL_DELETE_REPARSE_POINT: u32 = 0x0009_00ac;
+const IO_REPARSE_TAG_DIRECTORY: u32 = 0x1000_0000;
 const STATUS_INVALID_USER_BUFFER: u64 = 0xc000_00e8;
 const STATUS_NOT_A_REPARSE_POINT: u64 = 0xc000_0275;
 const STATUS_DIRECTORY_NOT_EMPTY: u64 = 0xc000_0101;
@@ -279,9 +280,6 @@ pub(crate) fn filesystem_control(call: NtCall) -> u64 {
             file.inode().set_reparse_data(alloc::vec::Vec::new());
             return STATUS_SUCCESS;
         }
-        if file.inode().file_type() == vfs::FileType::Directory && !file.inode().directory_is_empty() {
-            return STATUS_DIRECTORY_NOT_EMPTY;
-        }
         let Ok(input_len) = usize::try_from(input_length) else { return STATUS_INVALID_PARAMETER; };
         let mut data = alloc::vec::Vec::new();
         if data.try_reserve_exact(input_len).is_err() { return STATUS_INVALID_PARAMETER; }
@@ -292,6 +290,14 @@ pub(crate) fn filesystem_control(call: NtCall) -> u64 {
         let length = u16::from_le_bytes(data[4..6].try_into().unwrap_or([0; 2])) as usize;
         let header: usize = if tag & 0x8000_0000 != 0 { 8 } else { 24 };
         if header.checked_add(length) != Some(data.len()) { return STATUS_INVALID_PARAMETER; }
+        // A populated directory may carry a custom tag only when the tag
+        // explicitly carries the directory bit. This distinguishes the
+        // native 0xbeef file-style tag from 0x1000beef's directory tag.
+        if tag & IO_REPARSE_TAG_DIRECTORY == 0
+            && file.inode().file_type() == vfs::FileType::Directory
+            && !file.inode().directory_is_empty() {
+            return STATUS_DIRECTORY_NOT_EMPTY;
+        }
         file.inode().set_reparse_tag(tag);
         file.inode().set_reparse_data(data);
         return STATUS_SUCCESS;
@@ -392,6 +398,13 @@ fn native_delete_file(call: NtCall) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let Some(path) = object_path_with_root(call.args.a0, &cur.thread_group.nt_handles()) else {
         return STATUS_INVALID_PARAMETER;
+    };
+    // NtDeleteFile follows a name-surrogate reparse before removing the
+    // resulting target. This differs from a delete-on-close handle opened
+    // with FILE_OPEN_REPARSE_POINT, which intentionally owns the link.
+    let path = match crate::nt_reparse_path::resolve(&cur, &path, 0) {
+        Ok(path) => path,
+        Err(status) => return status,
     };
     let Ok(target) = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
         crate::nt_path::windows_lookup_flags()) else {
