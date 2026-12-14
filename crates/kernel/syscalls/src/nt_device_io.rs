@@ -70,7 +70,15 @@ pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, shar
         return Some(STATUS_SUCCESS);
     }
     let table = cur.thread_group.nt_handles();
-    let object = crate::nt_directory::resolve_object_path(attrs, &table).ok().and_then(|path| sched::nt_object::lookup_named(&path));
+    let resolved = match crate::nt_directory::resolve_object_path(attrs, &table) {
+        Ok(path) => path,
+        Err(status) => return Some(status),
+    };
+    let object = match sched::nt_object::lookup_as(&resolved, true) {
+        Ok(object) => Some(object),
+        Err(sched::nt_object::NameLookupError::NameNotFound) => None,
+        Err(sched::nt_object::NameLookupError::PathNotFound) => return Some(crate::nt_file_status::STATUS_OBJECT_PATH_NOT_FOUND),
+    };
     let found = match &object {
         Some(object) if object.kind() == sched::nt_object::NtObjectType::Device => DosDeviceObject::Device,
         Some(_) => DosDeviceObject::Other,

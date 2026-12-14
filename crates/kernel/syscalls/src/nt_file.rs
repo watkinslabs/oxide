@@ -440,6 +440,24 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
     }
     if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::io(cur, &object, &end, report, length as usize, write); }
     if let Some(socket) = object.socket() { return crate::nt_afd::file_io(cur, &object, socket, report, length, write); }
+    // The null device completes overlapped I/O synchronously.  A synchronous
+    // Win32 read/write wrapper does not provide the event/overlapped contract
+    // this native device requires and reports `ERROR_INVALID_PARAMETER`; a
+    // write consumes the bytes, while a read reaches EOF without a transfer.
+    if object.native_device_name().is_some() {
+        if report.event == 0 && report.apc == 0 { return STATUS_INVALID_PARAMETER; }
+        if write {
+            if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
+            let mut data = alloc::vec![0u8; length as usize];
+            if length != 0 && uaccess::copy_from_user(&mut data, buffer).is_err() { return STATUS_ACCESS_VIOLATION; }
+            write_io_status(report.io_status, STATUS_SUCCESS, u64::from(length));
+            signal_io_event(cur, report.event);
+            return STATUS_SUCCESS;
+        }
+        write_io_status(report.io_status, STATUS_END_OF_FILE, 0);
+        signal_io_event(cur, report.event);
+        return STATUS_END_OF_FILE;
+    }
     let position = offset.filter(|at| *at != crate::nt_file_rw_policy::FILE_USE_FILE_POINTER_POSITION).map(|at| at as u64);
     if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, position, write); }
     if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
@@ -737,7 +755,7 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     };
     let status = match device {
         Some(device) => crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device),
-        None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition, syntax, io_status),
+        None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition, syntax, io_status, true, None),
     };
     if status != STATUS_SUCCESS { report_open_failure(owner, &path, status); }
     inherit_on_success(cur, status, output, attrs)
@@ -759,12 +777,13 @@ fn inherit_on_success(cur: &sched::Task, status: u64, output: u64, attrs: u64) -
 /// File open of a device backed by Unix path `path` (`\Device\Null`): the
 /// open is of that path, as an existing file. # C: O(path)
 pub(crate) fn open_unix_device(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32, sharing: u32) -> u64 {
-    open_path_resolved(cur, output, desired, path, options, sharing, 0, CreateDisposition::Open, Default::default(), 0)
+    open_path_resolved(cur, output, desired, path, options, sharing, 0, CreateDisposition::Open, Default::default(), 0, false, Some("\\Device\\Null"))
 }
 
 fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32,
              sharing: u32, file_attributes: u32, disposition: CreateDisposition,
-             syntax: crate::nt_file_name_syntax::NameSyntax, io_status: u64) -> u64 {
+             syntax: crate::nt_file_name_syntax::NameSyntax, io_status: u64, claim_share: bool,
+             native_device_name: Option<&'static str>) -> u64 {
     if sharing & !0x7 != 0 { return STATUS_INVALID_PARAMETER; }
     let path = match crate::nt_reparse_path::resolve(cur, path, options) {
         Ok(path) => path,
@@ -865,9 +884,12 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         if sched::nt_object::NtDeleteOnClose::new(file.as_ref(), false).is_none() { return STATUS_INVALID_PARAMETER; }
         true
     } else { false };
-    let Some(share) = sched::nt_object::NtFileShare::claim(&file, desired, sharing) else {
-        return STATUS_SHARING_VIOLATION;
-    };
+    let share = if claim_share {
+        let Some(share) = sched::nt_object::NtFileShare::claim(&file, desired, sharing) else {
+            return STATUS_SHARING_VIOLATION;
+        };
+        Some(share)
+    } else { None };
     // A mapped image cannot be opened to be deleted on close.
     if delete && sched::nt_object::NtFileShare::is_image_mapped(file.as_ref()) { return STATUS_CANNOT_DELETE; }
     if delete && crate::nt_file_policy::delete_on_close_read_only(disposition.allows_missing(), u32::from(file.inode().i_mode())) { return STATUS_CANNOT_DELETE; }
@@ -884,7 +906,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         if file.inode().truncate(0).is_err() { return STATUS_ACCESS_DENIED; }
     }
     let info = sched::nt_object::NtFileInfo::from_file(file.as_ref(), options);
-    let object = table.new_file_with_share_and_delete_and_info(file, share, delete_state, info);
+    let object = table.new_file_with_optional_share_and_device(file, share, delete_state, info, native_device_name);
     let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else {
         return STATUS_INVALID_PARAMETER;
     };
