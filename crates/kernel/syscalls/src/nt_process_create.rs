@@ -126,7 +126,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let image_key_missing = debug.is_none() && crate::nt_registry::load_order::image_key_missing(&image_path);
     let request = crate::nt_process_build::child::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
         current_directory_handle, image_key_missing, handles, startup: Some(startup), token };
-    let (child, continuation) = match crate::nt_process_build::child::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
+    let (child, continuation) = match crate::nt_process_build::child::build_child(cur, alloc::boxed::Box::new(request)) { Ok(built) => built, Err(status) => return status };
     if let Some(sd) = process_sd.as_ref() {
         child.thread_group.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
     }

@@ -50,17 +50,17 @@ impl OwnedStartup {
 /// Build the unpublished child of `cur` for `request`, member of `cur`'s
 /// station and desktop, entry armed. The caller publishes it, or drops it
 /// with the continuation on failure. # C: O(image + environment); # Sleeps: yes
-pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
+pub(crate) fn build_child(cur: &sched::Task, request: alloc::boxed::Box<OwnedRequest>)
     -> Result<(Arc<sched::Task>, PeLaunchContinuation), u64> {
-    let OwnedRequest { parent, image, image_path, command, environment, current_directory,
-        current_directory_handle, image_key_missing, handles, startup, token } = request;
-    let crate::nt_process_create::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
-    let environment_refs: Vec<&str> = environment.iter().map(String::as_str).collect();
+    // Borrow the caller's request in place through image preparation. Only
+    // the handle table needs to move into the assembled child.
+    let environment_refs: Vec<&str> = request.environment.iter().map(String::as_str).collect();
     let params = elf_load::process_env::NtProcessParameters {
-        current_directory: current_directory.as_str(), current_directory_handle,
-        console_handle, standard_handles, startup: startup.as_ref().map(OwnedStartup::view), image_key_missing,
+        current_directory: &request.current_directory, current_directory_handle: request.current_directory_handle,
+        console_handle: request.handles.console, standard_handles: request.handles.standard,
+        startup: request.startup.as_ref().map(OwnedStartup::view), image_key_missing: request.image_key_missing,
     };
-    let (blob, vp) = crate::nt_process_image::open_for_read(cur, &image)?;
+    let (blob, vp) = crate::nt_process_image::open_for_read(cur, &request.image)?;
     // The main image is an image section like any other: a placeholder or
     // runtime-marked file lays out the runtime module (`31p§3`).
     let opened = crate::execve_common::image_file(&vp).ok();
@@ -80,18 +80,18 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     let ids = ChildIds { process: sched::nt_cid::reserve().ok_or(NO_MEMORY)?, thread: sched::nt_cid::reserve().ok_or(NO_MEMORY)? };
     // A child runs its creator's runtime, with a registry connection of its own.
     let runtime = ProcessRuntime::inherit(cur)?;
-    let request = ImageRequest { path: &image_path, blob: &blob, file: opened, pages,
-        command_line: &command, environment: &environment_refs, params: &params, initial: false };
-    let prepared = super::prepare::prepare(cur, request, &runtime, ids.process.id(), ids.thread.id(), false)
+    let image = ImageRequest { path: &request.image_path, blob: &blob, file: opened, pages,
+        command_line: &request.command, environment: &environment_refs, params: &params, initial: false };
+    let prepared = super::prepare::prepare(cur, image, &runtime, ids.process.id(), ids.thread.id(), false)
         .map_err(|_| crate::nt_process_create::refused(b"prepare"))?;
     let continuation = PeLaunchContinuation::new(prepared).map_err(|_| crate::nt_process_create::refused(b"personality"))?;
     let vp = Some(vp);
     // A resolved VfsPath is the proof that this request's image name is also a
     // real host pathname; without one the bytes came from the rootfs blob and
     // name no file a reader could open.
-    let host_path = vp.as_ref().map(|_| image.as_str());
-    let identity = ChildIdentity { image_path: &image_path, host_path, command: &command, file: vp.as_ref(), token: &token };
-    assemble_child(cur, tid, ids, continuation, identity, runtime, handles, parent.as_deref())
+    let host_path = vp.as_ref().map(|_| request.image.as_str());
+    let identity = ChildIdentity { image_path: &request.image_path, host_path, command: &request.command, file: vp.as_ref(), token: &request.token };
+    assemble_child(cur, tid, ids, continuation, identity, runtime, request.handles.table, request.parent.as_deref())
 }
 
 /// NT client ids reserved for the child's process and initial thread.

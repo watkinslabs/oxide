@@ -115,9 +115,10 @@ impl<R: Copy> TlbGather<R> {
         self.n = 0;
     }
 
-    /// Close the gather, flushing any partial batch. Linux `tlb_finish_mmu`.
+    /// Flush the final partial batch in place. Taking the gather by value
+    /// reserves a second batch on the interrupted task's stack during zap.
     /// # C: same as [`TlbGather::flush`]
-    pub fn finish<O: GatherOps<R>>(mut self, ops: &mut O) {
+    pub fn finish<O: GatherOps<R>>(&mut self, ops: &mut O) {
         self.flush(ops);
     }
 

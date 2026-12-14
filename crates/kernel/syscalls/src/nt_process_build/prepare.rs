@@ -10,7 +10,7 @@ pub struct PreparedPeProcess {
     pub mm: alloc::sync::Arc<vmm::AddressSpace>,
     pub stack: hal::UserVirtAddr,
     pub stack_top: u64,
-    pub process: elf_load::pe_loader::PeProcess,
+    pub process: alloc::boxed::Box<elf_load::pe_loader::PeProcess>,
     pub initial_entry: u64,
     pub initial_stack: u64,
     /// First argument register at entry: the loader handover's startup context.
@@ -146,15 +146,16 @@ pub(crate) fn prepare(cur: &sched::Task, request: ImageRequest<'_>, runtime: &su
 #[inline(never)]
 fn load_with_runtime(blob: &[u8], runtime_blob: &[u8], as_: &alloc::sync::Arc<vmm::AddressSpace>,
     input: &elf_load::process_env::EnvironmentInput<'_>, params: &elf_load::process_env::NtProcessParameters<'_>,
-    stack: u64, stack_top: u64, files: elf_load::pe_runtime_loader::ImageFiles) -> Result<elf_load::pe_loader::PeProcess, i64> {
+    stack: u64, stack_top: u64, files: elf_load::pe_runtime_loader::ImageFiles) -> Result<alloc::boxed::Box<elf_load::pe_loader::PeProcess>, i64> {
     let handover = elf_load::pe_runtime_loader::load(blob, runtime_blob, as_, input, params, stack, stack_top,
         pe::nt_context::UserSelectors { cs: hal_x86_64::USER_CS_SELECTOR as u16, ss: hal_x86_64::USER_SS_SELECTOR as u16 }, files)
         .map_err(|error| refused(b"runtime-handover", Some(error)))?;
-    Ok(handover.into_process())
+    Ok(alloc::boxed::Box::new(handover.into_process()))
 }
 
 /// The image header's stack fields; an image that does not parse names none
 /// (its load refuses it). # C: O(image headers)
+#[inline(never)]
 fn image_stack(blob: &[u8]) -> crate::nt_process_policy::ImageStack {
     pe::parse(blob).ok().and_then(|image| pe::image_information(&image, blob.len() as u64).ok())
         .map_or_else(Default::default, |info| crate::nt_process_policy::ImageStack { reserve: info.maximum_stack_size, commit: info.committed_stack_size })
@@ -169,11 +170,10 @@ struct NativeEntry<'a> { pe_entry: u64, pe_stack: u64, teb: u64, peb: u64, pe_ar
 const INITIAL_PROCESS: &[u8] = b"OXIDE_NT_INITIAL_PROCESS";
 /// Variable naming the Unix library the native side attaches first.
 const UNIXLIB_ENTRY: &[u8] = b"OXIDE_WINE_UNIXLIB_PATH";
+const BOOTSTRAP_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap: &sched::nt_bootstrap::NtBootstrap,
     entry: NativeEntry, rnd: &aslr::ExecRnd, enoexec: i64) -> Result<(u64, u64), i64> {
-    let NativeEntry { pe_entry, pe_stack, teb, peb, pe_argument, initial, record } = entry;
-    const BOOTSTRAP_STACK_BYTES: usize = 2 * 1024 * 1024;
     let stack = as_.mmap_with_may(None, BOOTSTRAP_STACK_BYTES,
         vmm::VmaProt::READ | vmm::VmaProt::WRITE, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
         vmm::EXEC_STACK_VMA_FLAGS, vmm::VmaBacking::Anonymous, false).map_err(|_| enoexec)?;
@@ -185,6 +185,15 @@ fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap
             return Err(enoexec);
         }
     };
+    populate_native_stack(as_, bootstrap, entry, rnd, enoexec, stack_top, &image)
+}
+
+// Keep argument formatting and the initial stack plan out of the interpreter
+// path walk. The image is fully mapped before these temporaries are needed.
+#[inline(never)]
+fn populate_native_stack(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap: &sched::nt_bootstrap::NtBootstrap,
+    entry: NativeEntry, rnd: &aslr::ExecRnd, enoexec: i64, stack_top: u64, image: &elf_load::LoadedImage) -> Result<(u64, u64), i64> {
+    let NativeEntry { pe_entry, pe_stack, teb, peb, pe_argument, initial, record } = entry;
     let argv_storage = vec![winlayout::NT_HOST.as_bytes().to_vec()];
     // The native side's libc `environ` is the process's Unix environment,
     // never the PEB's Windows block: native libraries read the host names
@@ -232,7 +241,7 @@ fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap
     // one allocation, which is what a query of a stack address reports.
     let recorded = record.is_none_or(|record| write_startup_record(as_, record));
     let layout = if prefault && recorded {
-        elf_load::stack::build_user_stack_in(as_, plan, &argv, &envp, &image, &random16,
+        elf_load::stack::build_user_stack_in(as_, plan, &argv, &envp, image, &random16,
             winlayout::NT_HOST.as_bytes(), 0, 0, 0, elf_load::stack::AuxCreds::default(), 0)
     } else { None };
     // SAFETY: `previous_root` is the running task's still-owned Linux mm root;

@@ -288,6 +288,7 @@ fn report_memory_refusal(call: NtCall) {
 }
 
 #[cfg(target_os = "oxide-kernel")]
+#[inline(never)]
 fn dispatch_service(call: NtCall) -> u64 {
     if call.service == nt::NtService::BindCompositor {
         crate::nt_compositor::set_event_handler(crate::nt_window::compositor_event);
@@ -471,6 +472,14 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_window::dispatch(call) { return result; }
     if let Some(result) = crate::nt_gdi::dispatch(call) { return result; }
     if let Some(result) = crate::nt_vulkan::dispatch(call) { return result; }
+    dispatch_remaining(call)
+}
+
+// Keep section and memory-operation temporaries off the file-open and
+// process-creation stacks. These services run only after native routing.
+#[cfg(target_os = "oxide-kernel")]
+#[inline(never)]
+fn dispatch_remaining(call: NtCall) -> u64 {
     if call.service == nt::NtService::TerminateProcess {
         let (process, status) = match nt::decode_terminate(call) {
             Ok(values) => values,

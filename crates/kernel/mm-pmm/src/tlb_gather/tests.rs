@@ -138,6 +138,10 @@ fn gather_holds_frames_until_a_flush() {
     assert!(!f.log.iter().any(|e| matches!(e, Ev::Free(_))),
         "a frame was released before any flush: {:?}", f.log);
     g.finish(&mut f);
+    assert_eq!(g.pending(), 0);
+    let events = f.log.len();
+    g.finish(&mut f);
+    assert_eq!(f.log.len(), events, "empty finish repeated a shootdown or release");
     assert_eq!(f.log.iter().filter(|e| matches!(e, Ev::Free(_))).count(), 3);
 }
 
