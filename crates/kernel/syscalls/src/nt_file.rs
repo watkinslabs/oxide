@@ -743,6 +743,10 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
              sharing: u32, file_attributes: u32, disposition: CreateDisposition,
              syntax: crate::nt_file_name_syntax::NameSyntax, io_status: u64) -> u64 {
     if sharing & !0x7 != 0 { return STATUS_INVALID_PARAMETER; }
+    let path = match crate::nt_reparse_path::resolve(cur, path, options) {
+        Ok(path) => path,
+        Err(status) => return status,
+    };
     let delete = match crate::nt_file_policy::delete_on_close_admission(options, desired) {
         Some(delete) => delete,
         None => return STATUS_INVALID_PARAMETER,
@@ -760,7 +764,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     };
     if options & FILE_DIRECTORY_FILE != 0 { flags |= vfs::OpenFlags::O_DIRECTORY; }
     if options & FILE_NON_DIRECTORY_FILE != 0 && path.ends_with('/') { return STATUS_INVALID_PARAMETER; }
-    let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path,
+    let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
         crate::nt_path::windows_lookup_flags());
     let (resolved, created) = match lookup {
         Ok(_vp) if disposition.rejects_existing() => return STATUS_OBJECT_NAME_COLLISION,
@@ -775,7 +779,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             }
             let mut parent_flags = crate::nt_path::windows_lookup_flags();
             parent_flags.parent = true;
-            let Ok(parent) = crate::pathresolve::resolve_parent_at_flags(crate::pathresolve::AT_FDCWD, path, parent_flags) else {
+            let Ok(parent) = crate::pathresolve::resolve_parent_at_flags(crate::pathresolve::AT_FDCWD, &path, parent_flags) else {
                 return crate::nt_file_status::STATUS_OBJECT_PATH_NOT_FOUND;
             };
             let Some(name) = parent.last_component.clone() else { return STATUS_INVALID_PARAMETER; };
@@ -798,7 +802,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
                 Err(error) => return crate::nt_file_policy::status_from_errno(-(error as i64)),
             }
         }
-        Err(rv) => return lookup_failure_status(path, rv),
+        Err(rv) => return lookup_failure_status(&path, rv),
     };
     // A name that turns out to be a directory is opened read-only even when
     // write access was asked for; the reference reaches the same result by

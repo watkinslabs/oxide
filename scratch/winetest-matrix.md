@@ -2818,3 +2818,17 @@ failure count therefore rises from 89 to 104 while the tested behavior moves
 forward. Both target checks passed. No ext4 image files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4265-nt-file-rerun`.
 
+## B4266 NT mount-point reparse routing — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 89/2 | 54/2 | 2,934 / 2,940 |
+
+Native file opens now rewrite NT mount-point substitute names before the VFS
+walk, including intermediate components and bounded self-loops. Final opens
+with `FILE_OPEN_REPARSE_POINT` retain the tagged object. Attribute queries use
+the same owner while preserving the final reparse point, so the junction
+traversal and `file.c:6415-6417` checks pass. The focused lane fell from
+104 to 89 failures. Both target checks passed. No ext4 image files changed.
+Raw evidence: `/home/nd/oxide/lane-scratch/B4266-nt-reparse-attrs2`.
+
