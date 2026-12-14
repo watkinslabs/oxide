@@ -12,8 +12,8 @@ pub const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 pub const FILE_TYPE_REGULAR: u32 = 1;
 pub const FILE_WRITE_DATA: u32 = 0x0002;
 pub const FILE_NO_INTERMEDIATE_BUFFERING: u32 = 0x0000_0008;
-pub const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0020;
-pub const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0040;
+pub const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0010;
+pub const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
 
 /// Identify the native file service owned by this adapter. Keeping the
 /// ownership predicate beside the policy lets hosted tests verify the target-
@@ -75,6 +75,9 @@ mod tests {
     fn direct_regular_non_synchronous_file_is_required() {
         assert_eq!(validate_shape(1, 1, PAGE, PAGE, 16 * 1024 * 1024,
             FILE_TYPE_REGULAR, 0), Err(STATUS_INVALID_PARAMETER));
+        assert_eq!(validate_shape(1, 1, PAGE, PAGE, 16 * 1024 * 1024,
+            FILE_TYPE_REGULAR, FILE_OPTIONS | 0x40), Ok(1),
+            "FILE_NON_DIRECTORY_FILE is not a synchronous option");
         assert_eq!(validate_shape(1, 1, PAGE, PAGE, 16 * 1024 * 1024,
             FILE_TYPE_REGULAR, FILE_OPTIONS | FILE_SYNCHRONOUS_IO_ALERT),
             Err(STATUS_INVALID_PARAMETER));

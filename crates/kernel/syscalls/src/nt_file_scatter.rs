@@ -53,14 +53,15 @@ fn read(call: NtCall) -> u64 {
         let Some(entry) = request.segments.checked_add(entry_offset) else { status = policy::STATUS_INVALID_USER_BUFFER; break; };
         let Ok(destination) = uaccess::get_user_u64(entry) else { status = policy::STATUS_INVALID_USER_BUFFER; break; };
         if !policy::validate_segment(destination, page_size) { status = policy::STATUS_INVALID_USER_BUFFER; break; }
+        let want = core::cmp::min(page_size, length as usize - total);
         let result = match offset {
             Some(base) => {
                 let Some(at) = base.checked_add(total as u64).and_then(|value| i64::try_from(value).ok()) else {
                     status = policy::STATUS_INVALID_PARAMETER; break;
                 };
-                file.pread(&mut page, at)
+                file.pread(&mut page[..want], at)
             }
-            None => file.read(&mut page),
+            None => file.read(&mut page[..want]),
         };
         let bytes = match result {
             Ok(bytes) => bytes,
@@ -74,5 +75,5 @@ fn read(call: NtCall) -> u64 {
     if status == policy::STATUS_SUCCESS { status = policy::completion_status(length as usize, total); }
     super::nt_file::write_io_status(request.io_status, status, total as u64);
     super::nt_file::post_completion(&object, request.apc_context, status, total as u64);
-    status
+    if request.apc_context != 0 { policy::STATUS_PENDING } else { status }
 }
