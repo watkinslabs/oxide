@@ -748,6 +748,10 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         Ok(path) => path,
         Err(status) => return status,
     };
+    let trailing_separator = syntax.trailing_separator || path.ends_with('/');
+    let path = if trailing_separator && path != "/" {
+        path.strip_suffix('/').unwrap_or(&path).into()
+    } else { path };
     let delete = match crate::nt_file_policy::delete_on_close_admission(options, desired) {
         Some(delete) => delete,
         None => return STATUS_INVALID_PARAMETER,
@@ -775,7 +779,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             // A plain create of `name\\` is STATUS_OBJECT_NAME_INVALID; it
             // must not leave a regular file behind for the following
             // FILE_DIRECTORY_FILE create to collide with.
-            if let Some(status) = crate::nt_file_status::trailing_separator_status(syntax.trailing_separator, options, false) {
+            if let Some(status) = crate::nt_file_status::trailing_separator_status(trailing_separator, options, false) {
                 return status;
             }
             let mut parent_flags = crate::nt_path::windows_lookup_flags();
@@ -814,7 +818,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     if !created && is_directory && options & FILE_DIRECTORY_FILE != 0 && disposition.truncates_existing() {
         return STATUS_INVALID_PARAMETER;
     }
-    if let Some(status) = crate::nt_file_status::trailing_separator_status(syntax.trailing_separator, options, is_directory) { return status; }
+    if let Some(status) = crate::nt_file_status::trailing_separator_status(trailing_separator, options, is_directory) { return status; }
     // The directory options are answered from what the name turned out to be,
     // never from its spelling.
     if let Some(status) = crate::nt_file_status::directory_option_status(options, is_directory) { return status; }

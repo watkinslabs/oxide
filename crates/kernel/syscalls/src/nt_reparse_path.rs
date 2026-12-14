@@ -7,13 +7,18 @@ use alloc::{string::String, vec::Vec};
 
 pub(crate) const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xa000_0003;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xa000_000c;
+const SYMLINK_FLAG_RELATIVE: u32 = 1;
 const STATUS_IO_REPARSE_DATA_INVALID: u64 = 0xc000_0278;
+const STATUS_IO_REPARSE_TAG_NOT_HANDLED: u64 = 0xc000_0279;
+const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 const STATUS_REPARSE_POINT_NOT_RESOLVED: u64 = 0xc000_0280;
 const MAX_REPARSE: usize = 32;
 
-/// Rewrite NT mount-point components into their substitute path before the
-/// VFS lookup. The final component is preserved when `FILE_OPEN_REPARSE_POINT`
-/// asks for the tagged directory itself; intermediate components still route.
+/// Rewrite NT name-surrogate components into their substitute path before the
+/// VFS lookup. Mount points and relative symlinks route; unsupported tags
+/// return the native reparse status. The final supported component is
+/// preserved when `FILE_OPEN_REPARSE_POINT` asks for the tagged object.
 /// # C: O(components × reparses)
 pub(crate) fn resolve(_cur: &sched::Task, input: &str, options: u32) -> Result<String, u64> {
     let mut path = String::from(input);
@@ -28,15 +33,28 @@ pub(crate) fn resolve(_cur: &sched::Task, input: &str, options: u32) -> Result<S
             let Some(entry) = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &prefix, vfs::LookupFlags {
                 no_follow_final: true, ..flags
             }).ok() else { break };
-            if entry.inode().reparse_tag() != IO_REPARSE_TAG_MOUNT_POINT { continue; }
+            let tag = entry.inode().reparse_tag();
+            if tag == 0 { continue; }
             let final_component = index + 1 == components.len();
+            if tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK {
+                if final_component && options & FILE_OPEN_REPARSE_POINT != 0
+                    && entry.inode().file_type() != vfs::FileType::Directory { continue; }
+                return Err(STATUS_IO_REPARSE_TAG_NOT_HANDLED);
+            }
             if final_component && options & FILE_OPEN_REPARSE_POINT != 0 { continue; }
-            let target = mount_target(&entry.inode().reparse_data())?;
+            let data = entry.inode().reparse_data();
             let parent = prefix.rfind('/').map(|at| if at == 0 { "/" } else { &prefix[..at] }).unwrap_or("/");
+            let (target, target_trailing) = if tag == IO_REPARSE_TAG_MOUNT_POINT {
+                (mount_target(&data)?, false)
+            } else {
+                symlink_target(&data)?
+            };
             let target = crate::nt_path::resolve_object_path(Some(parent), &target)
                 .ok_or(STATUS_IO_REPARSE_DATA_INVALID)?;
             let suffix = components[index + 1..].join("/");
-            path = if suffix.is_empty() { target } else if target.ends_with('/') {
+            path = if suffix.is_empty() {
+                if target_trailing && target != "/" { target + "/" } else { target }
+            } else if target.ends_with('/') {
                 target + &suffix
             } else {
                 target + "/" + &suffix
@@ -64,4 +82,34 @@ fn mount_target(data: &[u8]) -> Result<String, u64> {
     let units: Vec<u16> = data[start..end].chunks_exact(2)
         .map(|part| u16::from_le_bytes([part[0], part[1]])).collect();
     crate::nt_path::decode_utf16(&units).ok_or(STATUS_IO_REPARSE_DATA_INVALID)
+}
+
+fn symlink_target(data: &[u8]) -> Result<(String, bool), u64> {
+    if data.len() < 20 || u32::from_le_bytes(data[0..4].try_into().unwrap_or([0; 4])) != IO_REPARSE_TAG_SYMLINK {
+        return Err(STATUS_IO_REPARSE_DATA_INVALID);
+    }
+    let data_length = usize::from(u16::from_le_bytes(data[4..6].try_into().unwrap_or([0; 2])));
+    let data_end = 8usize.checked_add(data_length).ok_or(STATUS_IO_REPARSE_DATA_INVALID)?;
+    if data_end > data.len() { return Err(STATUS_IO_REPARSE_DATA_INVALID); }
+    let offset = usize::from(u16::from_le_bytes(data[8..10].try_into().unwrap_or([0; 2])));
+    let length = usize::from(u16::from_le_bytes(data[10..12].try_into().unwrap_or([0; 2])));
+    if length & 1 != 0 { return Err(STATUS_IO_REPARSE_DATA_INVALID); }
+    let start = 20usize.checked_add(offset).ok_or(STATUS_IO_REPARSE_DATA_INVALID)?;
+    let end = start.checked_add(length).ok_or(STATUS_IO_REPARSE_DATA_INVALID)?;
+    if end > data_end { return Err(STATUS_IO_REPARSE_DATA_INVALID); }
+    let units: Vec<u16> = data[start..end].chunks_exact(2)
+        .map(|part| u16::from_le_bytes([part[0], part[1]])).collect();
+    let target = crate::nt_path::decode_utf16(&units).ok_or(STATUS_IO_REPARSE_DATA_INVALID)?;
+    let trailing = target.ends_with('/') || target.ends_with('\\');
+    let flags = u32::from_le_bytes(data[16..20].try_into().unwrap_or([0; 4]));
+    if flags & SYMLINK_FLAG_RELATIVE != 0 {
+        return Ok((target, trailing));
+    }
+    if target.starts_with('\\') && target.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("\\Device\\")) {
+        return Err(STATUS_IO_REPARSE_DATA_INVALID);
+    }
+    if !target.starts_with('\\') && !target.starts_with('/') {
+        return Err(STATUS_OBJECT_NAME_INVALID);
+    }
+    Ok((target, trailing))
 }
