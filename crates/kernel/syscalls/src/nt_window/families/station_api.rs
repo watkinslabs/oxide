@@ -65,7 +65,10 @@ pub(crate) fn open_desktop_object(path: &str) -> Option<Arc<NtObject>> {
 
 /// Directory and leaf name one object is published under. # C: O(namespace)
 pub(crate) fn object_location(object: &Arc<NtObject>) -> Option<(String, String)> {
-    Some((namespace::directory_path(object)?, namespace::object_name(object)?))
+    let path = namespace::object_name(object)?;
+    let split = path.rfind('\\')?;
+    let directory = if split == 0 { String::from("\\") } else { path[..split].into() };
+    Some((directory, path[split + 1..].into()))
 }
 
 /// A handle onto the process station, opened in the caller's table.

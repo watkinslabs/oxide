@@ -3041,3 +3041,38 @@ next-thread walk likewise exhausts zero-right candidates as
 no crash or timeout; the remaining failures are all window-station/desktop
 cases beginning at `om.c:3769`. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4281-nt-zero-access-admission-v1`.
+
+## B4282 NT window-station zero-access admission — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 7/1 | 0/1 | 7,741 / 7,738 |
+
+Window-station create/open calls now reject requested access `0` with
+`ERROR_ACCESS_DENIED`; the focused lane fell from 11 to 7 failures. The
+remaining failures were desktop path/access cases. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4282-nt-station-zero-access-v1`.
+
+## B4284 NT station location and desktop object paths — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 2/1 | 0/1 | 7,741 / 7,738 |
+
+Window-station locations now split the canonical full object name into its
+parent directory and leaf instead of using the directory-only helper. This
+restores desktop creation/opening below the interactive station; the focused
+lane fell from 7 to 2 failures. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4284-nt-desktop-location-v1`.
+
+## B4285 NT desktop zero-access admission — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 0/1 | 0/1 | 7,741 / 7,738 |
+
+Desktop creation now rejects requested access `0` with `ERROR_ACCESS_DENIED`,
+while desktop opens continue to widen zero access to the required object
+rights. The focused `ntdll:om` unit now passes completely on Oxide, matching
+stock Wine, with no crash or timeout. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4285-nt-desktop-zero-access-v1`.
