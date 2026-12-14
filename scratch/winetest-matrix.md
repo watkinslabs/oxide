@@ -1,3 +1,16 @@
+## B4248 NT mailslot file-name query — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 91/2 | 54/2 | 2,942 / 2,940 |
+
+Mailslot `FileNameInformation` probes now admit the fixed record header and
+return `STATUS_INFO_LENGTH_MISMATCH` for zero-length buffers. The focused
+lane reduced failures 92→91. This is an NT mailslot object-contract fix; no
+ext4 implementation files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4248-nt-mailslot-name-query` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4247 NT reparse buffer contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |

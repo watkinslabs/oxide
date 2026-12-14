@@ -19,6 +19,7 @@ const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xc000_0034;
 const STATUS_OBJECT_NAME_COLLISION: u32 = 0xc000_0035;
 const STATUS_OBJECT_PATH_SYNTAX_BAD: u32 = 0xc000_003b;
 const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xc000_0024;
+const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xc000_0004;
 /// Largest message one write queues.
 const MAX_MAILSLOT_IO: usize = 16 * 1024 * 1024;
 
@@ -127,6 +128,21 @@ pub(crate) fn query_information(end: &NtMailslotEnd, class: u32, information: u6
     if uaccess::copy_to_user(information, &record).is_err() { return u64::from(STATUS_ACCESS_VIOLATION); }
     crate::nt_file::write_io_status(io_status, u64::from(STATUS_SUCCESS), record.len() as u64);
     u64::from(STATUS_SUCCESS)
+}
+
+/// The common file-name query first admits the fixed record header on a
+/// mailslot end; the full name is not exposed by this object owner. # C: O(1)
+pub(crate) fn query_file_name_information(information: u64, length: u32, io_status: u64) -> u64 {
+    if length < 8 {
+        crate::nt_file::write_io_status(io_status, u64::from(STATUS_INFO_LENGTH_MISMATCH), 0);
+        return u64::from(STATUS_INFO_LENGTH_MISMATCH);
+    }
+    if information == 0 {
+        crate::nt_file::write_io_status(io_status, u64::from(STATUS_ACCESS_VIOLATION), 0);
+        return u64::from(STATUS_ACCESS_VIOLATION);
+    }
+    crate::nt_file::write_io_status(io_status, u64::from(STATUS_INVALID_PARAMETER), 0);
+    u64::from(STATUS_INVALID_PARAMETER)
 }
 
 /// `FileMailslotSetInformation`: the read timeout of the mailslot `handle`

@@ -941,7 +941,12 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
     if let Some(status) = crate::nt_pipe::default_information(&table, native, &object, class, information, length, io_status) { return status; }
-    if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::query_information(&end, class, information, length, io_status); }
+    if let Some(end) = object.mailslot_end() {
+        if class == FILE_NAME_INFORMATION {
+            return crate::nt_mailslot::query_file_name_information(information, length, io_status);
+        }
+        return crate::nt_mailslot::query_information(&end, class, information, length, io_status);
+    }
     if let Some(endpoint) = object.pipe_endpoint() {
         let read_attributes = table.get(native, crate::nt_pipe_info::FILE_READ_ATTRIBUTES).is_some();
         if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status, read_attributes) { return status; }
