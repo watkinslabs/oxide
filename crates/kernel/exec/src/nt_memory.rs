@@ -35,6 +35,8 @@ pub struct NtMemoryInfo { pub base: UserVirtAddr, pub allocation_base: UserVirtA
 
 /// Encoded byte length of the basic memory-information record on 64-bit.
 pub const BASIC_MEMORY_INFORMATION_BYTES: usize = 48;
+/// Encoded 64-bit `MEMORY_REGION_INFORMATION` size.
+pub const REGION_INFORMATION_BYTES: usize = 48;
 
 // Region state and region kind, as the encoded record reports them.
 use request::{MEM_COMMIT, MEM_RESERVE};
@@ -77,6 +79,22 @@ pub fn encode_basic_information(info: &NtMemoryInfo) -> [u8; BASIC_MEMORY_INFORM
     if !free && info.committed { out[36..40].copy_from_slice(&info.protect_word.to_le_bytes()); }
     let kind = if free { 0 } else if info.image_view { MEM_IMAGE } else if info.mapped_view { MEM_MAPPED } else { MEM_PRIVATE };
     out[40..44].copy_from_slice(&kind.to_le_bytes());
+    out
+}
+
+/// Encode the native region record. The VMM's `NtMemoryInfo` already describes
+/// one allocation region after placeholder/VMA splitting, so its extent is
+/// the region extent and its committed bit supplies `CommitSize`.
+/// # C: O(1)
+pub fn encode_region_information(info: &NtMemoryInfo) -> [u8; REGION_INFORMATION_BYTES] {
+    let mut out = [0u8; REGION_INFORMATION_BYTES];
+    out[0..8].copy_from_slice(&info.allocation_base.as_u64().to_le_bytes());
+    out[8..12].copy_from_slice(&info.allocation_word.to_le_bytes());
+    let region_type = if info.image_view { 0x04u32 } else if info.mapped_view { 0x02u32 } else { 0 };
+    out[12..16].copy_from_slice(&region_type.to_le_bytes());
+    out[16..24].copy_from_slice(&(info.size as u64).to_le_bytes());
+    let commit = if info.committed { info.size as u64 } else { 0 };
+    out[24..32].copy_from_slice(&commit.to_le_bytes());
     out
 }
 

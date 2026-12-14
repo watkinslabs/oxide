@@ -3155,3 +3155,33 @@ remaining failure is confined to notifications registered through the second
 handle opened for the same key (`reg.c:2189`, `2191`, `2201`, `2203`, `2209`,
 `2219`, `2221`, `2237`, `2239`). No crash or timeout occurred.
 Raw evidence: `/home/nd/oxide/lane-scratch/B4302-nt-reg-zero-filter/report.md`.
+
+## B4313 NT process-information current-main audit — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:info | 5/1 | 0/1 | 2,583 / 3,695 |
+
+The unit completed with no crash or timeout. All five Oxide-reported failures
+are `todo_wine` probes rather than hard assertions: `ProcessVmCounters`
+VirtualSize, ProcessHandleCount, and the invalid-CLIENT_ID `NtOpenThread`
+cases. The stock Wine log marks these as expected todo failures while Oxide
+marks the two invalid-thread cases as “succeeded inside todo”; the runner
+therefore counts native-vs-Wine divergence as failures. This row is not a
+proof that the full process-information contract is complete. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4313-nt-info-current/report.md`.
+
+## B4316 NT virtual-memory region and extended-parameter follow-up — 2026-12-14
+
+| unit | oxide outcome | baseline outcome | checks |
+|---|---:|---:|---:|
+| ntdll:virtual | crash (first reported failure: `virtual.c:883`) | pass | 0 / 2,548 |
+
+The `MEMORY_REGION_INFORMATION` class-3 failure previously observed at
+`virtual.c:684` is no longer the first failure. The allocation
+extended-parameter path also passes the earlier `virtual.c:722` no-op
+attribute-flags case. The remaining run reaches address-requirements and
+later virtual-memory checks, but the harness still classifies the unit as
+lost because no parent summary was emitted. This is progress in the P0 VM
+lane, not virtual-memory completeness. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4316-nt-virtual-extended/report.md`.

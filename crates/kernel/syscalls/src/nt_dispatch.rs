@@ -115,6 +115,8 @@ fn native_section_object(call: NtCall) -> Option<NtObjectCall> {
 use crate::nt_section_image::SEC_IMAGE;
 #[cfg(target_os = "oxide-kernel")]
 const MEMORY_BASIC_INFORMATION_CLASS: u32 = 0;
+#[cfg(target_os = "oxide-kernel")]
+const MEMORY_REGION_INFORMATION_CLASS: u32 = 3;
 /// Flags the extended view unmap admits: the transient-boost hint and the
 /// placeholder-preserving bit.
 #[cfg(target_os = "oxide-kernel")]
@@ -836,7 +838,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         // half is the frame's; a caller passing no extended parameters at all
         // passes a zero count beside a pointer that names nothing.
         let count = stack_argument(crate::nt_memory_args::ALLOCATE_EX_COUNT_ARG).unwrap_or(0);
-        if !crate::nt_memory_args::extended_parameters_admitted(call.args.a5, count) { return STATUS_INVALID_PARAMETER; }
+        if !crate::nt_memory_args::extended_parameters_admitted_user(call.args.a5, count) { return STATUS_INVALID_PARAMETER; }
     }
     let extended = call.service == nt::NtService::NtAllocateVirtualMemoryEx;
     if call.service == nt::NtService::ProtectVirtualMemory {
@@ -932,6 +934,21 @@ fn dispatch_service(call: NtCall) -> u64 {
             if info_class == MEMORY_MAPPED_FILENAME_INFORMATION {
                 return query_mapped_filename(&mm, address, info.as_u64(), info_size,
                     return_length.map(|pointer| pointer.as_u64()));
+            }
+            if info_class == MEMORY_REGION_INFORMATION_CLASS {
+                if info_size < 24 { return STATUS_INFO_LENGTH_MISMATCH; }
+                let address = match hal::UserVirtAddr::new(address) { Some(address) => address, None => return STATUS_INVALID_PARAMETER };
+                let memory = match elf_load::nt_memory::query(&mm, address) {
+                    Ok(memory) => memory,
+                    Err(_) => return STATUS_INVALID_PARAMETER,
+                };
+                let bytes = elf_load::nt_memory::encode_region_information(&memory);
+                let copy = (info_size as usize).min(bytes.len());
+                if uaccess::copy_to_user(info.as_u64(), &bytes[..copy]).is_err() { return STATUS_INVALID_PARAMETER; }
+                if let Some(return_length) = return_length {
+                    if uaccess::put_user_u64(return_length.as_u64(), bytes.len() as u64).is_err() { return STATUS_INVALID_PARAMETER; }
+                }
+                return STATUS_SUCCESS;
             }
             if info_class != MEMORY_BASIC_INFORMATION_CLASS { return STATUS_INVALID_PARAMETER; }
             if info_size < elf_load::nt_memory::BASIC_MEMORY_INFORMATION_BYTES as u64 { return STATUS_INFO_LENGTH_MISMATCH; }
