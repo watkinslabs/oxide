@@ -7,7 +7,7 @@
 //! is a status of its own rather than a failure.
 
 use super::{PROCESS_QUERY_INFORMATION_ACCESS, STATUS_INVALID_HANDLE,
-    STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS};
+    STATUS_INVALID_PARAMETER, STATUS_ACCESS_VIOLATION, STATUS_NO_MEMORY, STATUS_SUCCESS};
 use crate::nt_thread_enum;
 
 /// The walk has passed the last thread of the process.
@@ -30,11 +30,12 @@ fn thread_order(tgid: u32) -> alloc::vec::Vec<u32> {
 pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     let (process, last, access, attributes, flags, out) =
         (call.args.a0, call.args.a1, call.args.a2 as u32, call.args.a3 as u32, call.args.a4 as u32, call.args.a5);
-    if !nt_thread_enum::flags_admitted(flags) { return STATUS_INVALID_PARAMETER; }
-    if !nt_thread_enum::attributes_admitted(attributes) { return STATUS_INVALID_PARAMETER; }
-    if out == 0 { return STATUS_INVALID_PARAMETER; }
+    if out == 0 { return STATUS_ACCESS_VIOLATION; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
+    if !nt_thread_enum::flags_admitted(flags) { return STATUS_INVALID_PARAMETER; }
+    if !nt_thread_enum::attributes_admitted(attributes) { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
     // The process must be named by a handle carrying the query right, and the
     // pseudo handle names the caller's own process.
@@ -68,7 +69,7 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     if flags != 0 { let _ = table.set_flags(native, flags); }
     if uaccess::put_user_u64(out, u64::from(native.raw())).is_err() {
         let _ = table.close(native);
-        return STATUS_INVALID_PARAMETER;
+        return STATUS_ACCESS_VIOLATION;
     }
     STATUS_SUCCESS
 }

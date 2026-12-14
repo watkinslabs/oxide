@@ -2985,3 +2985,17 @@ bits. The focused lane fell from 25 to 22 failures with no crash or timeout;
 the next first failure is the independent `NtGetNextThread` null-output status
 case at `om.c:2456`. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4277-nt-duplicate-object-v3`.
+
+## B4278 NT next-thread output contract — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 18/1 | 0/1 | 7,741 / 7,738 |
+
+`NtGetNextThread` now probes and clears its output handle before resolving the
+process or previous-thread handle, reports `STATUS_ACCESS_VIOLATION` for null
+or unwritable output pointers, and maps a final output-write fault to the same
+status. The focused lane fell from 22 to 18 failures with no crash or timeout;
+the next first failure is the independent thread-enumeration completeness
+case at `om.c:2513`. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4278-nt-get-next-thread-v1`.
