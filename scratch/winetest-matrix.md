@@ -2999,3 +2999,17 @@ status. The focused lane fell from 22 to 18 failures with no crash or timeout;
 the next first failure is the independent thread-enumeration completeness
 case at `om.c:2513`. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4278-nt-get-next-thread-v1`.
+
+## B4279 NT terminated-thread enumeration while handles remain open — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 17/1 | 0/1 | 7,741 / 7,738 |
+
+`NtGetNextThread` now supplements live registry threads with terminated thread
+objects still retained by caller-owned handles, deduplicating by TID before the
+stable walk. The focused lane fell from 18 to 17 failures with no crash or
+timeout; the thread-enumeration completeness case at `om.c:2513` is cleared.
+The next first failures are the three GLOBALROOT symlink target cases at
+`om.c:2587`. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4279-nt-thread-handle-snapshot-v1`.
