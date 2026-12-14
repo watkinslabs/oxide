@@ -37,6 +37,14 @@ pub const STATUS_INVALID_PARAMETER_4: u64 = 0xc000_00f2;
 pub const STATUS_INVALID_PARAMETER_5: u64 = 0xc000_00f3;
 pub const STATUS_INVALID_PARAMETER_6: u64 = 0xc000_00f4;
 pub const STATUS_INVALID_PARAMETER_9: u64 = 0xc000_00f7;
+pub const ALLOCATION_GRANULARITY: u64 = 0x1_0000;
+
+/// A supplied base is incompatible with any non-default address requirement;
+/// zero low/high/alignment values preserve the ordinary fixed-base form.
+/// # C: O(1)
+pub const fn address_requirements_base_refused(base: u64, lowest: u64, highest: u64, alignment: u64) -> bool {
+    base != 0 && (lowest != 0 || highest != 0 || alignment != 0)
+}
 
 /// A view whose base is rounded to the page instead of the allocation
 /// granularity; only a 32-bit address space offers it.
@@ -73,13 +81,16 @@ pub fn extended_parameters_user(parameters: u64, count: u64) -> Result<Option<(u
             let Ok(lowest) = uaccess::get_user_u64(value) else { return Err(()); };
             let Ok(highest) = uaccess::get_user_u64(value + 8) else { return Err(()); };
             let Ok(alignment) = uaccess::get_user_u64(value + 16) else { return Err(()); };
-            if (alignment != 0 && (alignment < 0x1_0000 || !alignment.is_power_of_two())) || alignment > hal::USER_VA_END
+            if (alignment != 0 && (alignment < ALLOCATION_GRANULARITY || !alignment.is_power_of_two())) || alignment > hal::USER_VA_END
                 || (lowest != 0 && lowest >= hal::USER_VA_END)
                 || (highest != 0 && highest >= hal::USER_VA_END)
                 || (lowest != 0 && lowest & 0xffff != 0)
                 || (highest != 0 && (highest + 1) & 0xfff != 0)
                 || (lowest != 0 && highest != 0 && lowest > highest) { return Err(()); }
-            requirements = Some((lowest, highest, if alignment == 0 { 0x1_0000 } else { alignment }));
+            // Preserve zero: it means the caller left alignment unspecified.
+            // Placement supplies allocation-granularity alignment only when
+            // it is actually selecting a new address.
+            requirements = Some((lowest, highest, alignment));
         } else { return Err(()); }
         seen |= 1 << kind;
     }
