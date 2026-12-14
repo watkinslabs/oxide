@@ -90,6 +90,12 @@ pub(crate) const fn handle_flags(attributes: u32) -> u32 {
 /// name) and follow links in every element (all but the last under
 /// `OBJ_OPENLINK`) under the attributes' case rule. # C: O(depth × N_namespace)
 pub(crate) fn resolve_joined(root: Option<sched::nt_object::NsName>, name: &str, attributes: u32) -> Result<sched::nt_object::NsName, u64> {
+    // A trailing separator is not itself a name. The object manager first
+    // decides whether the path before it exists: an existing object makes
+    // the empty final element invalid, while a missing leaf makes the path
+    // incomplete.
+    let trailing_separator = name.ends_with('\\') && name != "\\";
+    let name = name.strip_suffix('\\').unwrap_or(name);
     use sched::nt_object::NsName;
     let joined = match root {
         None => NsName::Absolute(crate::nt_directory_abi::join_path(None, name)?),
@@ -97,7 +103,14 @@ pub(crate) fn resolve_joined(root: Option<sched::nt_object::NsName>, name: &str,
         // The same element rules as below a named root: joined below `\`.
         Some(NsName::Below(dir, _)) => NsName::Below(dir, crate::nt_directory_abi::join_path(Some("\\"), name)?[1..].into()),
     };
-    sched::nt_object::resolve_name(joined, case_insensitive(attributes), attributes & OBJ_OPENLINK != 0).map_err(link_status)
+    let resolved = sched::nt_object::resolve_name(joined, case_insensitive(attributes), attributes & OBJ_OPENLINK != 0).map_err(link_status)?;
+    if trailing_separator {
+        return Err(match sched::nt_object::lookup_name(&resolved, case_insensitive(attributes)) {
+            Ok(_) => STATUS_OBJECT_NAME_INVALID,
+            Err(_) => STATUS_OBJECT_PATH_NOT_FOUND,
+        });
+    }
+    Ok(resolved)
 }
 
 /// Which of the caller's tokens a security decision reads.
