@@ -44,7 +44,9 @@ fn station_path(name: &str) -> Option<String> {
 /// A desktop is named below the station the caller's attributes root names,
 /// or below the process station when they name none. # C: O(N_name)
 fn desktop_path(root: u64, name: &str) -> Option<String> {
-    let station = if root == 0 { owner::process_station()? } else { owner::object_by_handle(NtHandle::from_raw(root as u32))? };
+    let station = if root == 0 {
+        owner::process_station().or_else(|| owner::open_station(crate::nt_desktop_names::INTERACTIVE_STATION))?
+    } else { owner::object_by_handle(NtHandle::from_raw(root as u32))? };
     if station.kind() != NtObjectType::WindowStation { return None; }
     let (base, station_name) = owner::object_location(&station)?;
     let mut path = String::new();
@@ -79,6 +81,10 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 fn station(ordinal: u64, args: &[u64]) -> u64 {
     let Some(name) = attribute_name(args[0]).and_then(|name| station_path(&name)) else { return 0; };
     let access = args[1] as u32;
+    if access == 0 {
+        owner::report_last_error(crate::nt_wine_window::station_raw::ERROR_ACCESS_DENIED);
+        return 0;
+    }
     let object = if ordinal == CREATE_WINDOW_STATION { owner::create_station(&name) }
         else { owner::open_station(&name) };
     let Some(object) = object else { return 0; };
@@ -86,6 +92,10 @@ fn station(ordinal: u64, args: &[u64]) -> u64 {
 }
 
 fn create_desktop(args: &[u64]) -> u64 {
+    if args[4] as u32 == 0 {
+        owner::report_last_error(crate::nt_wine_window::station_raw::ERROR_ACCESS_DENIED);
+        return 0;
+    }
     let device_length = if args[1] == 0 { 0 } else {
         uaccess::get_user_u16(args[1]).unwrap_or(0)
     };
