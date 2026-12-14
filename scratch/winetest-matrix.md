@@ -2957,3 +2957,17 @@ the full null-device block through `om.c:2107` is cleared. The next first
 failure is the independent invalid-client-ID process open at `om.c:2163`.
 No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4275-nt-null-device-share-v6`.
+
+## B4276 NT process CLIENT_ID acceptance — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 25/1 | 0/1 | 7,741 / 7,738 |
+
+`NtOpenProcess` now accepts the native process-scoped `CLIENT_ID` when
+`UniqueProcess` is valid and `UniqueThread` is a valid nonzero value, matching
+Wine's current-process/current-thread probe while retaining invalid-process
+and out-of-range rejection. The focused lane fell from 26 to 25 failures with
+no crash or timeout; `om.c:2163` is cleared. Hosted policy tests passed 20/20.
+No ext4 files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4276-nt-open-process-client-id-v1`.

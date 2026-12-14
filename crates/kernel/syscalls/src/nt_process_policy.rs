@@ -46,9 +46,11 @@ pub fn foreign_machine(blob: &[u8]) -> bool {
     foreign && !pe::parse(blob).and_then(|image| pe::image_information(&image, blob.len() as u64)).is_ok_and(|info| info.native_ready())
 }
 
-/// Validate the process-scoped CLIENT_ID shape used by NtOpenProcess. # C: O(1)
+/// Validate the process-scoped CLIENT_ID shape used by NtOpenProcess. The
+/// process service selects by `UniqueProcess`; a nonzero `UniqueThread` is
+/// carried by Wine and does not narrow the process open. # C: O(1)
 pub fn valid_process_client_id(process_id: u64, thread_id: u64) -> bool {
-    process_id != 0 && process_id <= u32::MAX as u64 && thread_id == 0
+    process_id != 0 && process_id <= u32::MAX as u64 && thread_id <= u32::MAX as u64
 }
 
 /// Validate an `NtOpenThread` CLIENT_ID: a non-zero thread id; the process
@@ -130,11 +132,12 @@ mod tests {
     fn nobody() -> ntsec::Subject { ntsec::Subject::from_unix(1000, 1000, &[]) }
 
     #[test]
-    fn process_client_id_requires_process_only_identity() {
+    fn process_client_id_requires_a_process_identity() {
         assert!(valid_process_client_id(41, 0));
+        assert!(valid_process_client_id(41, 7));
         assert!(!valid_process_client_id(0, 0));
-        assert!(!valid_process_client_id(41, 7));
         assert!(!valid_process_client_id(u64::MAX, 0));
+        assert!(!valid_process_client_id(41, u64::MAX));
     }
 
     #[test]
