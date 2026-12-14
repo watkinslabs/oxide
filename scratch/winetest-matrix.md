@@ -2703,3 +2703,19 @@ was rejected. Both x86_64 and aarch64 target checks passed. No ext4 files
 changed. Raw evidence: `/home/nd/oxide/lane-scratch/winetest/run`, builds
 `B4257-nt-mount-manager-owner-v2` and `B4257-nt-mount-manager-owner-v4`.
 
+## B4258 NT volume-link owner routing — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| kernel32:volume | 3/2 | 0/1 | 433 / 763 |
+
+DOS volume links now bypass the generic object-manager symbolic-link open and
+reach the owning VFS drive path. This reduced the merged B4257 result from
+14 failures to 3: all GUID-volume opens, volume information, and disk-space
+volume paths now pass. Remaining rows are the existing todo success at
+`volume.c:186`, bare `\\.\\c:` opening, and PhysicalDrive0 exposure. The
+separate bare-drive resolver experiment was rejected because it did not reduce
+the C: failure. Both x86_64 and aarch64 target checks passed. No ext4 files
+changed. Raw evidence: `/home/nd/oxide/lane-scratch/winetest/run` and
+`B4258-nt-volume-link-open-v3`.
+
