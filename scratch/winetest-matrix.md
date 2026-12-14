@@ -3270,3 +3270,16 @@ The fix matches Wine's `NtFreeVirtualMemory` behavior: a zero input size is
 expanded to the allocation extent and returned through the size word. Raw
 evidence: `/home/nd/oxide/lane-scratch/B4343-virtual-clean/` and
 `/home/nd/oxide/lane-scratch/B4344-free-size-reuse/`.
+
+## B4345–B4346 NT section-view extended requirements — 2026-12-14
+
+| run | oxide outcome | baseline | significance |
+|---|---|---|---|
+| B4345 | 1 real failure at line 2168 | pass | map-view alignment and bounded placement passed; supplied-base admission remained |
+| B4346 | 0 real failures; 4 todo | pass | `ntdll:virtual` is clean through the section-view extended-parameter block |
+
+Map-view extended parameters now admit the address-requirements entry, return
+`STATUS_MAPPED_ALIGNMENT` for misaligned offsets, place null-base views within
+the requested bounds/alignment, and refuse non-NULL bases with non-default
+requirements. Raw evidence: `/home/nd/oxide/lane-scratch/B4345-mapview-ex-requirements/`
+and `/home/nd/oxide/lane-scratch/B4346-mapview-base-admission/`.
