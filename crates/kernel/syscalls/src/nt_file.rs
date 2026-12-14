@@ -75,6 +75,7 @@ const STATUS_INVALID_BUFFER_SIZE: u64 = 0xc000_0206;
 const STATUS_IO_REPARSE_TAG_INVALID: u64 = 0xc000_0276;
 const STATUS_IO_REPARSE_TAG_MISMATCH: u64 = 0xc000_0277;
 const STATUS_IO_REPARSE_DATA_INVALID: u64 = 0xc000_0278;
+const REPARSE_GUID_DATA_BUFFER_MIN: u64 = 28;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const REGISTRY_HIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -298,7 +299,7 @@ fn native_fs_control(call: NtCall) -> u64 {
         if file.inode().reparse_tag() == 0 { return STATUS_NOT_A_REPARSE_POINT; }
         let data = file.inode().reparse_data();
         if data.len() < 24 { return STATUS_NOT_A_REPARSE_POINT; }
-        if output_length < 24 { return STATUS_BUFFER_TOO_SMALL; }
+        if output_length < REPARSE_GUID_DATA_BUFFER_MIN { return STATUS_BUFFER_TOO_SMALL; }
         let copied = core::cmp::min(output_length as usize, data.len());
         if uaccess::copy_to_user(output, &data[..copied]).is_err() { return STATUS_ACCESS_VIOLATION; }
         let status = if copied < data.len() { STATUS_BUFFER_OVERFLOW } else { STATUS_SUCCESS };
