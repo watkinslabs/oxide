@@ -274,6 +274,16 @@ fn key_facts(key: &sched::nt_object::NtRegistryKey, remote: u64) -> Result<(Name
     }
 }
 
+/// Canonical object-manager name of a registry key, obtained from the same
+/// registry owner that answers `NtQueryKey`. Registry handles are service
+/// objects rather than namespace objects, so the generic NT object-name
+/// fallback cannot derive this path from the handle alone. # C: one registry exchange
+pub(crate) fn object_name(key: &sched::nt_object::NtRegistryKey) -> Option<alloc::string::String> {
+    let (display, _) = key_facts(key, key.remote()).ok()?;
+    let current = sched::live::current()?;
+    Some(syscall::registry_path::nt_key_path(&display, &lookup::own_sid(&current)).to_string_lossy())
+}
+
 fn enumerate_value_native(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     let key = call.args.a0 as u32; let index = crate::nt_ulong::ulong(call.args.a1) as u64;
