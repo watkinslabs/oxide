@@ -22,10 +22,10 @@ const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
 /// The device a file open names: the object path of `attrs`, links
 /// followed, when it is a device object. Names that map onto a drive
 /// (`/windows/...`) are file paths and skip the object walk. # C: O(depth × N_namespace)
-pub(crate) fn device_named(attrs: u64, path: &str, table: &sched::nt_object::NtHandleTable) -> Option<Arc<sched::nt_object::NtObject>> {
-    if !names_object(path) { return None; }
-    let resolved = crate::nt_directory::resolve_object_path(attrs, table).ok()?;
-    sched::nt_object::lookup_object(&resolved, sched::nt_object::NtObjectType::Device)
+pub(crate) fn device_named(attrs: u64, path: &str, table: &sched::nt_object::NtHandleTable) -> Result<Option<Arc<sched::nt_object::NtObject>>, u64> {
+    if !names_object(path) { return Ok(None); }
+    let resolved = crate::nt_directory::resolve_object_path(attrs, table)?;
+    Ok(sched::nt_object::lookup_object(&resolved, sched::nt_object::NtObjectType::Device))
 }
 
 /// File open of a DOS-device object name (`nt_path::names_dos_device_object`,

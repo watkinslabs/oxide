@@ -702,7 +702,11 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     // never reaches the device owner.
     if !by_id {
         if let Some((_, raw)) = object_name(attrs) {
-            if let Some(device) = crate::nt_device_io::device_named(attrs, &raw, &cur.thread_group.nt_handles()) {
+            let device = match crate::nt_device_io::device_named(attrs, &raw, &cur.thread_group.nt_handles()) {
+                Ok(device) => device,
+                Err(status) => return inherit_on_success(cur, status, output, attrs),
+            };
+            if let Some(device) = device {
                 let status = crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device);
                 if status != STATUS_SUCCESS { report_open_failure(owner, &raw, status); }
                 return inherit_on_success(cur, status, output, attrs);
@@ -727,7 +731,10 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     if crate::nt_device_io::names_object(&path) {
         if let Some(status) = crate::nt_condrv::open_named(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
     }
-    let device = crate::nt_device_io::device_named(attrs, &path, &cur.thread_group.nt_handles());
+    let device = match crate::nt_device_io::device_named(attrs, &path, &cur.thread_group.nt_handles()) {
+        Ok(device) => device,
+        Err(status) => return inherit_on_success(cur, status, output, attrs),
+    };
     let status = match device {
         Some(device) => crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device),
         None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition, syntax, io_status),
