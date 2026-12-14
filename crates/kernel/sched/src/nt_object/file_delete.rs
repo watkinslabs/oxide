@@ -87,8 +87,15 @@ fn remove_opened_name(dentry: &Arc<vfs::Dentry>, victim: &vfs::InodeRef) {
             || !parent_dentry.cached_child(&name).is_some_and(|c| Arc::ptr_eq(&c, dentry)) {
             return;
         }
+        // A Windows case-insensitive walk may cache the queried spelling on
+        // the dentry even when the filesystem stores a different spelling.
+        // Namespace mutation belongs to the filesystem, so give it the
+        // stored name rather than asking a case-sensitive backend to remove
+        // the alias (for example, `Remove me` vs. `Remove Me`).
+        let stored = vfs::namei::stored_name_casefold(&parent, &name)
+            .unwrap_or_else(|| name.clone());
         let directory = victim.file_type() == vfs::FileType::Directory;
-        let result = if directory { parent.rmdir_with_victim(&name, victim) } else { parent.unlink_child_with_victim(&name, victim) };
+        let result = if directory { parent.rmdir_with_victim(&stored, victim) } else { parent.unlink_child_with_victim(&stored, victim) };
         if result.is_err() { return; }
         vfs::dcache::d_unlink(dentry);
         drop(_guard);
