@@ -48,7 +48,8 @@ pub(crate) fn key_start(root: u64, name: &NameStr, own_sid: &str) -> Result<KeyS
 /// reference ignores them); `OBJ_OPENLINK` in the attributes asks the same.
 /// # C: O(1)
 pub(crate) const fn open_options(ex_options: u32, attributes: u32) -> u32 {
-    (ex_options & registry_wire::REG_OPTION_OPEN_LINK) | if attributes & OBJ_OPENLINK != 0 { registry_wire::REG_OPTION_OPEN_LINK } else { 0 }
+    let _ = ex_options;
+    if attributes & OBJ_OPENLINK != 0 { registry_wire::REG_OPTION_OPEN_LINK } else { 0 }
 }
 
 /// Options a create sends: the caller's, plus `REG_OPTION_OPEN_LINK` under

@@ -124,9 +124,10 @@ fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, r
         return query_file_name(&name, output, length, return_length, true);
     }
     if let Some(key) = object.registry_key() {
-        if let Some(name) = crate::nt_registry::object_name(&key) {
-            return query_file_name(&name, output, length, return_length, false);
-        }
+        return match crate::nt_registry::object_name(&key) {
+            Ok(name) => query_file_name(&name, output, length, return_length, false),
+            Err(status) => Some(status),
+        };
     }
     let name = query_object_name(object);
     if name.is_empty() {

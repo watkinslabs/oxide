@@ -177,6 +177,7 @@ impl Registry {
         let display = self.keys.get(&old).ok_or(Error::Deleted)?.path.clone();
         let (parent, _) = display.rsplit_once_separator().ok_or(Error::InvalidPath)?;
         let new_path = joined(parent, name); let new_identity = canonical(&new_path);
+        if new_identity == old { return Err(Error::CannotDelete); }
         if self.keys.keys().any(|path| (*path == new_identity || below(path, &new_identity)) && *path != old && !below(path, &old)) { return Err(Error::CannotDelete); }
         let affected = self.keys.keys().filter(|path| **path == old || below(path, &old)).cloned().collect::<Vec<_>>();
         for path in &affected {
