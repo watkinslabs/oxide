@@ -23,7 +23,7 @@ impl Registry {
     /// element, and an element longer than a key name may be is refused.
     /// # C: O(depth log N)
     pub(crate) fn walk(&self, start: &NameStr, subkey: &NameStr, open_link: bool) -> Result<Walk, Error> {
-        if subkey.contains_nul() || subkey.starts_with_separator() { return Err(Error::InvalidPath); }
+        if subkey.starts_with_separator() { return Err(Error::InvalidPath); }
         let elements: Vec<&NameStr> = subkey.split_separator().filter(|element| !element.is_empty()).collect();
         if elements.iter().any(|element| element.unit_count() > MAX_KEY_NAME_UNITS) { return Err(Error::InvalidPath); }
         let mut current = start.to_owned();

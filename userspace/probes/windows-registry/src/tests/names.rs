@@ -32,6 +32,36 @@ fn an_unpaired_surrogate_name_survives_create_set_enumerate_and_reopen() {
 }
 
 #[test]
+fn counted_nul_name_survives_create_open_and_reopen() {
+    let path = std::env::temp_dir().join(format!("oxide-registry-nul-{}.db", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
+    crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Names");
+    let parent = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Names".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) {
+        Response::Created { handle, .. } => handle,
+        other => panic!("parent: {other:?}"),
+    };
+    let name = Name::from_utf16(&['w' as u16, 0, 'i' as u16, 'n' as u16, 'e' as u16, 0]);
+    let key = match store.execute(Request::CreateRelative { key: parent, subkey: name.clone(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) {
+        Response::Created { handle, .. } => handle,
+        other => panic!("create: {other:?}"),
+    };
+    assert!(matches!(store.execute(Request::OpenRelative { key: parent, subkey: name.clone(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }), Response::Handle { .. }));
+    assert_eq!(store.execute(Request::EnumKeys { key: parent }), Response::Keys(vec![name.clone()]));
+    let mut expected = Name::from(r"HKCU\Software\Names\"); expected.push(&name);
+    assert!(matches!(store.execute(Request::QueryKey { key }), Response::KeyInfo(info) if info.name == expected));
+    store.flush().unwrap(); drop(store);
+    let mut reopened = RegistryStore::open(&path, crate::Hive::Account).unwrap();
+    let parent = match reopened.execute(Request::Open { root: Root::CurrentUser, subkey: r"Software\Names".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }) {
+        Response::Handle { handle, .. } => handle,
+        other => panic!("reopen parent: {other:?}"),
+    };
+    assert!(matches!(reopened.execute(Request::OpenRelative { key: parent, subkey: name, access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }), Response::Handle { .. }));
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(path.with_extension("oxide-registry.lock"));
+}
+
+#[test]
 fn a_framed_name_is_wtf8_and_a_split_surrogate_pair_is_refused() {
     let mut frame = vec![registry_wire::QUERY]; frame.extend_from_slice(&1u64.to_le_bytes());
     let mut good = frame.clone(); put_text(&mut good, &units("", &[LONE])).unwrap();
