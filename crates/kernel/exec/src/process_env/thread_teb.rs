@@ -23,8 +23,17 @@ pub fn build_thread_teb(process_id: u32, thread_id: u32, peb: u64, as_: &Address
 /// # C: O(1)
 pub fn build_thread_teb_with_stack(process_id: u32, thread_id: u32, peb: u64,
     stack_limit: u64, stack_base: u64, as_: &AddressSpace) -> Result<UserVirtAddr, Error> {
+    build_thread_teb_with_stack_reservation(process_id, thread_id, peb, stack_limit, stack_base, stack_limit, as_)
+}
+
+/// Allocate a TEB whose committed stack limit and reservation base differ.
+/// `deallocation_stack` is the low address of the complete reservation;
+/// `stack_limit` is the low address of its initially committed high end.
+pub fn build_thread_teb_with_stack_reservation(process_id: u32, thread_id: u32, peb: u64,
+    stack_limit: u64, stack_base: u64, deallocation_stack: u64, as_: &AddressSpace) -> Result<UserVirtAddr, Error> {
     if (stack_limit == 0) != (stack_base == 0)
-        || (stack_limit != 0 && stack_limit >= stack_base) { return Err(Error::Einval); }
+        || (stack_limit != 0 && stack_limit >= stack_base)
+        || (deallocation_stack != 0 && deallocation_stack > stack_limit) { return Err(Error::Einval); }
     let reservation = super::reservation::reserve(as_, THREAD_TEB_BYTES, VmaProt::READ | VmaProt::WRITE)?;
     let base = reservation.as_u64();
     let mut teb = vec![0u8; THREAD_TEB_BYTES];
@@ -34,7 +43,7 @@ pub fn build_thread_teb_with_stack(process_id: u32, thread_id: u32, peb: u64,
     put_u64(&mut teb, 0x58, base + THREAD_TLS_OFF as u64);
     put_u64(&mut teb, TEB_STACK_BASE_OFF, stack_base);
     put_u64(&mut teb, TEB_STACK_LIMIT_OFF, stack_limit);
-    put_u64(&mut teb, TEB_DEALLOCATION_STACK_OFF, stack_limit);
+    put_u64(&mut teb, TEB_DEALLOCATION_STACK_OFF, deallocation_stack);
     put_u64(&mut teb, TEB_ACTIVATION_CONTEXT_STACK_OFFSET,
         base + TEB_ACTIVATION_CONTEXT_STACK_INLINE as u64);
     init_activation_list(&mut teb, 0, base);

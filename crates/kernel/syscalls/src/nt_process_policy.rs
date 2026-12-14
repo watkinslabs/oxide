@@ -5,23 +5,40 @@
 pub const NT_THREAD_MIN_STACK: u64 = 1 << 20;
 pub const NT_THREAD_MAX_STACK: u64 = 64 << 20;
 pub const NT_THREAD_STACK_GRANULARITY: u64 = 64 << 10;
+/// The runtime's startup thunk scrubs this much stack below its context.
+/// Keep those pages committed even when the caller requested a smaller NT
+/// initial commit; the TEB still reports the caller's requested extent.
+pub const NT_THREAD_START_COMMIT: u64 = 0x11_000;
 
 /// The process image's stack header fields (`SizeOfStackReserve`,
 /// `SizeOfStackCommit`): what a thread creation that names no size gets.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct ImageStack { pub reserve: u64, pub commit: u64 }
 
+/// The two extents a native thread stack carries: the whole reservation and
+/// the initially committed high end of it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ThreadStack { pub reserve: u64, pub commit: u64 }
+
 /// Normalize an NtCreateThreadEx stack request before mapping it: a zero
 /// reservation or commit takes the process image's header value, the larger
 /// of the two is reserved, raised to the floor and rounded to the allocation
 /// granularity. # C: O(1)
 pub fn thread_stack_size(reserve: u64, commit: u64, image: ImageStack) -> Option<u64> {
+    thread_stack_layout(reserve, commit, image).map(|stack| stack.reserve)
+}
+
+/// Normalize a thread stack request while retaining the initial commit. The
+/// native stack starts with at least two pages committed, and its reservation
+/// is rounded to the allocation granularity.
+pub fn thread_stack_layout(reserve: u64, commit: u64, image: ImageStack) -> Option<ThreadStack> {
     let reserve = if reserve == 0 { image.reserve } else { reserve };
     let commit = if commit == 0 { image.commit } else { commit };
+    let commit = commit.max(0x2000).checked_add(0xfff)? & !0xfff;
     let size = reserve.max(commit).max(NT_THREAD_MIN_STACK);
     let rounded = size.checked_add(NT_THREAD_STACK_GRANULARITY - 1)?
         & !(NT_THREAD_STACK_GRANULARITY - 1);
-    (rounded <= NT_THREAD_MAX_STACK).then_some(rounded)
+    (rounded <= NT_THREAD_MAX_STACK).then_some(ThreadStack { reserve: rounded, commit })
 }
 
 /// COFF machine of the one architecture this system runs.

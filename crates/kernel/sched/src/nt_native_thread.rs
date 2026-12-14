@@ -80,7 +80,7 @@ pub enum Phase { Preparing, Ready, Published, Running, Returning }
 #[derive(Clone, Copy)]
 pub struct Request {
     pub generation: u64, pub output: u64, pub start: u64, pub parameter: u64,
-    pub stack_size: u64, pub suspended: bool, pub child: Option<u32>,
+    pub stack_size: u64, pub stack_commit: u64, pub suspended: bool, pub child: Option<u32>,
     /// Granted access of the published handle.
     pub access: u32,
     /// System thread: `start` is a native routine, never a PE entry (`31n§2`).

@@ -84,42 +84,53 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
         klog::write_hex_u64(a.parameter);
         klog::write_raw(b"\n");
     }
-    let Some(stack_size) = crate::nt_process_policy::thread_stack_size(a.stack_reserve, a.stack_commit, crate::nt_info::image_stack(cur)) else { return Err(STATUS_INVALID_PARAMETER); };
+    let Some(stack) = crate::nt_process_policy::thread_stack_layout(a.stack_reserve, a.stack_commit, crate::nt_info::image_stack(cur)) else { return Err(STATUS_INVALID_PARAMETER); };
     let suspended = abi::starts_suspended(a.flags);
     // Every thread starts through the runtime's entries (`nt_thread_start`);
     // a process that recorded none starts no thread on either path.
     let runtime = cur.thread_group.nt_thread_start();
     if runtime.is_none() { return Err(STATUS_INVALID_PARAMETER); }
     if crate::nt_native_thread::factory(cur).is_some() {
-        let (status, published) = crate::nt_native_thread::begin(cur, a.handle, a.start, a.parameter, stack_size, suspended,
+        let (status, published) = crate::nt_native_thread::begin(cur, a.handle, a.start, a.parameter, stack, suspended,
             abi::granted_access(a.desired_access), false, a.flags);
         return if status == abi::STATUS_SUCCESS { Ok(published) } else { Err(status) };
     }
     // SAFETY: the running NT task owns this address-space slot;
     // the clone pins it while the unpublished child is prepared.
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return Err(STATUS_INVALID_PARAMETER); };
-    let stack = match mm.mmap(None, stack_size as usize, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
-        vmm::VmaFlags::PRIVATE, vmm::VmaBacking::Anonymous, false) {
+    let stack_base = match mm.mmap_nt_region(
+        vmm::MmapPlacement::AdvisoryAligned { hint: None, align: elf_load::nt_memory::ALLOCATION_GRANULARITY },
+        stack.reserve as usize, vmm::VmaProt::empty(), vmm::VmaProt::READ | vmm::VmaProt::WRITE,
+        vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_RESERVED, vmm::VmaBacking::Anonymous,
+        vmm::NtProtect::both(elf_load::nt_memory::protection::PAGE_READWRITE)) {
         Ok(stack) => stack, Err(_) => return Err(STATUS_NO_MEMORY),
     };
-    let stack_top = stack.as_u64().checked_add(stack_size).unwrap_or(0) & !0xf;
-    let started = match crate::nt_thread_start::entry(runtime, a.start, a.parameter, stack.as_u64(), stack_top) {
+    let stack_limit = stack_base.as_u64() + stack.reserve - stack.commit;
+    let stack_top = stack_base.as_u64().checked_add(stack.reserve).unwrap_or(0) & !0xf;
+    let mapped_commit = stack.commit.max(crate::nt_process_policy::NT_THREAD_START_COMMIT);
+    let commit_base = hal::UserVirtAddr::new(stack_base.as_u64() + stack.reserve - mapped_commit).unwrap();
+    if mm.commit_reserved(commit_base, mapped_commit as usize,
+        vmm::VmaProt::READ | vmm::VmaProt::WRITE, elf_load::nt_memory::protection::PAGE_READWRITE).is_err() {
+        let _ = elf_load::nt_unmap::unmap_range(&mm, stack_base, stack.reserve as usize);
+        return Err(STATUS_NO_MEMORY);
+    }
+    let started = match crate::nt_thread_start::entry(runtime, a.start, a.parameter, stack_base.as_u64(), stack_top) {
         Ok(started) => started,
-        Err(status) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, stack_size as usize); return Err(status); }
+        Err(status) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack_base, stack.reserve as usize); return Err(status); }
     };
     let tid = sched::live::next_tid();
     // The TEB carries the thread's NT client id, reserved before the task
     // exists and bound to it below (`31f§4`).
-    let Some(client) = sched::nt_cid::reserve() else { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, stack_size as usize); return Err(STATUS_NO_MEMORY); };
-    let teb = match elf_load::process_env::build_thread_teb_with_stack(
+    let Some(client) = sched::nt_cid::reserve() else { let _ = elf_load::nt_unmap::unmap_range(&mm, stack_base, stack.reserve as usize); return Err(STATUS_NO_MEMORY); };
+    let teb = match elf_load::process_env::build_thread_teb_with_stack_reservation(
         sched::nt_cid::process_id(&cur.thread_group), client.id(),
-        cur.nt_peb(), stack.as_u64(), stack_top, &mm) {
+        cur.nt_peb(), stack_limit, stack_top, stack_base.as_u64(), &mm) {
         Ok(teb) => teb.as_u64(),
-        Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, stack_size as usize); return Err(STATUS_NO_MEMORY); }
+        Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack_base, stack.reserve as usize); return Err(STATUS_NO_MEMORY); }
     };
     let undo = || {
         if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
-        let _ = elf_load::nt_unmap::unmap_range(&mm, stack, stack_size as usize);
+        let _ = elf_load::nt_unmap::unmap_range(&mm, stack_base, stack.reserve as usize);
     };
     let loader = abi::teb_loader_flags(a.flags);
     if loader != 0 {
