@@ -36,6 +36,18 @@ fn caller_event(cur: &sched::Task, event: u64) -> Option<Arc<sched::nt_object::N
 /// access only. Returns the service status. # C: O(length)
 pub(crate) fn transfer(cur: &sched::Task, object: &Arc<sched::nt_object::NtObject>, file: &vfs::File,
                        report: crate::nt_io_report::IoReport, length: u32, offset: Option<i64>, write: bool, append: bool) -> u64 {
+    if length != 0 {
+        let valid = if write {
+            // NtWriteFile reads the caller's buffer; supervisor-mode usercopy
+            // alone cannot reject a Windows PAGE_NOACCESS VMA.
+            crate::userbuf::validate_user_buf_readable(report.buffer, u64::from(length), 1).is_ok()
+        } else {
+            // NtReadFile writes the caller's buffer and must reject a
+            // read-only or inaccessible VMA before touching the file.
+            crate::userbuf::validate_user_buf_writable(report.buffer, u64::from(length), 1).is_ok()
+        };
+        if !valid { return policy::STATUS_INVALID_USER_BUFFER; }
+    }
     let options = object.file_info().map_or(0, |info| info.options);
     let (status, total) = match policy::start(options, write, append, offset) {
         Err(status) => (status, 0),
