@@ -109,6 +109,13 @@ fn an_unrooted_relative_name_is_a_syntax_error() {
     assert_eq!(resolve_joined(absolute("\\BaseNamedObjects"), "a\\\\b", 0).err(), Some(STATUS_OBJECT_NAME_INVALID));
 }
 
+#[test]
+fn a_trailing_separator_distinguishes_an_existing_object_from_a_missing_path() {
+    assert_eq!(resolve_joined(None, "\\BaseNamedObjects\\", 0).err(), Some(STATUS_OBJECT_NAME_INVALID));
+    assert_eq!(resolve_joined(None, "\\BaseNamedObjects\\b4263_missing\\", 0).err(), Some(STATUS_OBJECT_PATH_NOT_FOUND));
+    assert_eq!(resolve_joined(absolute("\\BaseNamedObjects"), "b4263_missing\\", 0).err(), Some(STATUS_OBJECT_PATH_NOT_FOUND));
+}
+
 /// Open statuses in order: absent name, absent directory, other type, no
 /// right; `MAXIMUM_ALLOWED` grants every right of the type.
 #[test]
