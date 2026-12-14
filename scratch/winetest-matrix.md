@@ -2719,3 +2719,18 @@ the C: failure. Both x86_64 and aarch64 target checks passed. No ext4 files
 changed. Raw evidence: `/home/nd/oxide/lane-scratch/winetest/run` and
 `B4258-nt-volume-link-open-v3`.
 
+## B4259 NT PhysicalDrive0 block-owner routing — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| kernel32:volume | 2/2 | 0/1 | 462 / 763 |
+
+`\\.\\PhysicalDrive0` now admits a handle only when the canonical block
+registry has a live disk, and its standard storage-property controls answer
+from that disk owner. The Wine storage descriptor, seek-penalty, and trim
+probes now pass; this removes the PhysicalDrive0 failure from B4258. The
+remaining failures are the existing todo-success at `volume.c:186` and the
+bare `\\.\\c:` open at `volume.c:632` (error 87). Both x86_64 and aarch64
+target checks passed. No ext4 files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
