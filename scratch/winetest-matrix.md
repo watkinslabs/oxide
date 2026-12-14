@@ -1,3 +1,16 @@
+## B4247 NT reparse buffer contract — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 92/2 | 54/2 | 2,942 / 2,940 |
+
+`FSCTL_GET_REPARSE_POINT` now requires the complete 28-byte GUID-buffer
+header before accepting a partial payload. The focused lane reduced failures
+96→92. This is an NT FSCTL buffer-contract fix; no ext4 implementation files
+changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4247-nt-reparse-buffer-contract` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4246 NT reparse tag information — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
