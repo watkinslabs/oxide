@@ -745,7 +745,7 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
                     .is_some_and(|object| matches!(object.fs_device(), Some(sched::nt_object::NtFsDevice::Volume(_))));
             let filesystem_root = root != 0 && root <= u32::MAX as u64
                 && cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0)
-                    .is_some_and(|object| object.file().is_some_and(|file| file.inode().file_type() == vfs::FileType::Directory));
+                    .is_some_and(|object| object.file().is_some());
             if !volume_root && !filesystem_root && crate::nt_path::normalize_absolute_path(&raw).is_none() {
                 let device = match crate::nt_device_io::device_named(attrs, &raw, &cur.thread_group.nt_handles()) {
                     Ok(device) => device,
