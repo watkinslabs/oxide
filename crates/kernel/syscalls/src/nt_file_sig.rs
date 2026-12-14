@@ -172,7 +172,7 @@ pub(crate) struct FileUnlock {
 /// Decode the five `NtUnlockFile` arguments; every one after the handle is a
 /// pointer. # C: O(1)
 pub(crate) const fn file_unlock(args: [u64; 6]) -> Option<FileUnlock> {
-    if args[2] == 0 || args[3] == 0 { return None; }
+    if args[1] == 0 || args[2] == 0 || args[3] == 0 { return None; }
     Some(FileUnlock { file: handle(args[0]), io_status: args[1], offset_ptr: args[2],
         count_ptr: args[3], key_ptr: args[4] })
 }

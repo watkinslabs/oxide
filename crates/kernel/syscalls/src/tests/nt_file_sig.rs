@@ -146,6 +146,7 @@ fn an_unlock_request_is_a_handle_and_four_pointers() {
     assert_eq!(decoded.offset_ptr, 0x5000);
     assert_eq!(decoded.count_ptr, 0x6000);
     assert_eq!(decoded.key_ptr, 0x7000);
+    assert_eq!(file_unlock([0x44, 0, 0x5000, 0x6000, 0x7000, 0]), None);
     assert_eq!(file_unlock([0x44, 0x4000, 0, 0x6000, 0, 0]), None);
     assert_eq!(file_unlock([0x44, 0x4000, 0x5000, 0, 0, 0]), None);
 }
