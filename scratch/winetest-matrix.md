@@ -2804,3 +2804,17 @@ checks at `om.c:1461` and `om.c:1463`, reducing the focused lane from 59 to
 57 failures. No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/winetest/run`.
 
+## B4265 NT ext4 directory emptiness owner — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 104/2 | 54/2 | 2,934 / 2,940 |
+
+Ext4 now answers the VFS `dir_is_empty` owner from its on-disk directory
+parser, so `FSCTL_SET_REPARSE_POINT` rejects a non-empty directory with
+`STATUS_DIRECTORY_NOT_EMPTY` at `file.c:6259`. The rerun reaches 15 later
+reparse assertions that the previous incorrect success skipped; the raw
+failure count therefore rises from 89 to 104 while the tested behavior moves
+forward. Both target checks passed. No ext4 image files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4265-nt-file-rerun`.
+
