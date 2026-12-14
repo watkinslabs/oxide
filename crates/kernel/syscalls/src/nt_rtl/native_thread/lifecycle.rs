@@ -119,7 +119,11 @@ pub(crate) fn cleanup_at_exit(task: &Task) {
         sched::nt_native_thread::ExitStack::Allocation(base) => { let _ = elf_load::nt_memory::free_virtual(mm, base, 0, elf_load::nt_memory::MEM_RELEASE); }
         sched::nt_native_thread::ExitStack::None => {}
     }
-    task.set_nt_teb(0);
+    // The mapping is gone, but a terminated thread object can remain visible
+    // in a process snapshot while callers still hold its handle.  Keep the
+    // address in the task metadata so ThreadBasicInformation and the
+    // extended process record agree during that lifetime; no kernel path may
+    // dereference it after the mapping has been unmapped.
     task.nt_creation_pending.store(false, Ordering::Release);
 }
 

@@ -21,6 +21,7 @@ fn thread_order(tgid: u32, table: &sched::nt_object::NtHandleTable) -> alloc::ve
     let mut order: alloc::vec::Vec<alloc::sync::Arc<sched::Task>> = sched::registry::thread_group(tgid).into_iter()
         .filter(|task| !task.reaped.load(core::sync::atomic::Ordering::Acquire)
             && !task.kernel_thread.load(core::sync::atomic::Ordering::Acquire)
+            && task.nt_teb() != 0
             && !task.nt_native_thread.lock().system_thread())
         .collect();
     for entry in table.snapshot() {
@@ -28,6 +29,7 @@ fn thread_order(tgid: u32, table: &sched::nt_object::NtHandleTable) -> alloc::ve
         let Some(task) = entry.object.task() else { continue; };
         if task.tgid.load(core::sync::atomic::Ordering::Acquire) != tgid
             || task.kernel_thread.load(core::sync::atomic::Ordering::Acquire)
+            || task.nt_teb() == 0
             || task.nt_native_thread.lock().system_thread() { continue; }
         if !order.iter().any(|held| held.tid == task.tid) { order.push(task); }
     }

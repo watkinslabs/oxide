@@ -3076,3 +3076,20 @@ while desktop opens continue to widen zero access to the required object
 rights. The focused `ntdll:om` unit now passes completely on Oxide, matching
 stock Wine, with no crash or timeout. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4285-nt-desktop-zero-access-v1`.
+
+## B4286/B4287/B4290 NT thread and process-information follow-up — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:thread (B4286) | 0/0 | 0/0 | 49 / 49 |
+| ntdll:info before fix (B4287) | 6/1 | 0/1 | 2,601 / 3,695 |
+| ntdll:info after fix (B4290) | 5/1 | 0/1 | 2,595 / 3,693 |
+
+`ntdll:thread` is fully green. NT process snapshots and `NtGetNextThread`
+now hide Unix helper tasks that inherited an NT process group without a TEB;
+this removes the real `winedevice.exe`/`libusb_event` TEB failure from
+`ntdll:info`. The remaining five `info` failures are Wine todo blocks that
+become unexpected successes because Oxide reports a lower live-memory value;
+they are not missing NT thread contracts. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4286-nt-thread-v1` and
+`/home/nd/oxide/lane-scratch/B4290-nt-info-helper-visibility-v1`.
