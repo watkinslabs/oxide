@@ -3258,3 +3258,15 @@ non-NULL base only when low/high/alignment requirements are nonzero, matching
 the reference admission order. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4340-line958-gcc-vdso/` and
 `/home/nd/oxide/lane-scratch/B4341-line958-alignment-zero/`.
+
+## B4343–B4344 NT release size-word contract — 2026-12-14
+
+| run | oxide outcome | baseline | significance |
+|---|---|---|---|
+| B4343 | 14 failures; line 983 first | pass | clean run reproduced the zero-size release regression |
+| B4344 | 4 failures; line 983 gone | pass | `MEM_RELEASE` size-zero now reports the released extent; remaining failures begin at line 2013 |
+
+The fix matches Wine's `NtFreeVirtualMemory` behavior: a zero input size is
+expanded to the allocation extent and returned through the size word. Raw
+evidence: `/home/nd/oxide/lane-scratch/B4343-virtual-clean/` and
+`/home/nd/oxide/lane-scratch/B4344-free-size-reuse/`.
