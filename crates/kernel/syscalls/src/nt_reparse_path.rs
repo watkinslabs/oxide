@@ -34,9 +34,10 @@ pub(crate) fn resolve(_cur: &sched::Task, input: &str, options: u32) -> Result<S
                 no_follow_final: true, ..flags
             }).ok() else { break };
             let tag = entry.inode().reparse_tag();
-            if tag == 0 { continue; }
+            let vfs_symlink = entry.inode().file_type() == vfs::FileType::Symlink;
+            if tag == 0 && !vfs_symlink { continue; }
             let final_component = index + 1 == components.len();
-            if tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK {
+            if !vfs_symlink && tag != IO_REPARSE_TAG_MOUNT_POINT && tag != IO_REPARSE_TAG_SYMLINK {
                 if final_component && options & FILE_OPEN_REPARSE_POINT != 0
                     && entry.inode().file_type() != vfs::FileType::Directory { continue; }
                 return Err(STATUS_IO_REPARSE_TAG_NOT_HANDLED);
@@ -44,11 +45,21 @@ pub(crate) fn resolve(_cur: &sched::Task, input: &str, options: u32) -> Result<S
             if final_component && options & FILE_OPEN_REPARSE_POINT != 0 { continue; }
             let data = entry.inode().reparse_data();
             let parent = prefix.rfind('/').map(|at| if at == 0 { "/" } else { &prefix[..at] }).unwrap_or("/");
-            let (target, target_trailing) = if tag == IO_REPARSE_TAG_MOUNT_POINT {
+            let (target, target_trailing) = if vfs_symlink {
+                let target = entry.inode().readlink().map_err(|_| STATUS_IO_REPARSE_DATA_INVALID)?;
+                let target = String::from_utf8(target).map_err(|_| STATUS_IO_REPARSE_DATA_INVALID)?;
+                let trailing = target.ends_with('/') || target.ends_with('\\');
+                (target, trailing)
+            } else if tag == IO_REPARSE_TAG_MOUNT_POINT {
                 (mount_target(&data)?, false)
             } else {
                 symlink_target(&data)?
             };
+            // A mount-point substitute names the volume object, not a VFS
+            // pathname. Resolve that canonical volume link through the
+            // drive registry before joining the target to the parent.
+            let target = crate::nt_dos_drive::volume_drive_path(&target, &crate::nt_file_name_vfs::drive_roots())
+                .unwrap_or(target);
             let target = crate::nt_path::resolve_object_path(Some(parent), &target)
                 .ok_or(STATUS_IO_REPARSE_DATA_INVALID)?;
             let suffix = components[index + 1..].join("/");
