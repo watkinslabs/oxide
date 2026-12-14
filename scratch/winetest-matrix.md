@@ -3013,3 +3013,17 @@ timeout; the thread-enumeration completeness case at `om.c:2513` is cleared.
 The next first failures are the three GLOBALROOT symlink target cases at
 `om.c:2587`. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4279-nt-thread-handle-snapshot-v1`.
+
+## B4280 NT GLOBALROOT symbolic-link query presentation — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 14/1 | 0/1 | 7,741 / 7,738 |
+
+`NtQuerySymbolicLinkObject` now presents the namespace root target as the
+empty string, matching Windows for `\\??\\GLOBALROOT`, while preserving the
+resolver's internal root representation and `GLOBALROOT\\DosDevices` target.
+The focused lane fell from 17 to 14 failures with no crash or timeout; the
+three GLOBALROOT target cases at `om.c:2587` are cleared. The next first
+failure is the independent window-station/object case at `om.c:3658`. Raw
+evidence: `/home/nd/oxide/lane-scratch/B4280-nt-globalroot-query-v1`.

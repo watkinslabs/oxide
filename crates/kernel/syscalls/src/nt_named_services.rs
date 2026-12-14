@@ -96,8 +96,13 @@ fn query_link(table: &sched::nt_object::NtHandleTable, raw: u64, name: u64, retu
     let native = NtHandle::from_raw(raw as u32);
     let object = match table.get_checked(native, Some(NtObjectType::SymbolicLink), SYMBOLIC_LINK_QUERY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(link) = object.symbolic_link() else { return STATUS_OBJECT_TYPE_MISMATCH; };
+    // The object namespace uses a single backslash as the resolver's root,
+    // while Windows presents the target of the GLOBALROOT root link as an
+    // empty string through the query API. Do not alter other link targets or
+    // the resolver's path representation.
+    let target = if link.target() == "\\" { "" } else { link.target() };
     let mut bytes = alloc::vec::Vec::new();
-    for unit in link.target().encode_utf16() { bytes.extend_from_slice(&unit.to_ne_bytes()); }
+    for unit in target.encode_utf16() { bytes.extend_from_slice(&unit.to_ne_bytes()); }
     bytes.extend_from_slice(&0u16.to_ne_bytes());
     let Some(required) = u16::try_from(bytes.len()).ok() else { return STATUS_INVALID_PARAMETER; };
     let Ok(header) = uaccess::get_user_u32(name) else { return STATUS_INVALID_PARAMETER; };
