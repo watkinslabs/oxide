@@ -39,13 +39,13 @@ fn a_whole_decommit_keeps_the_reservation_and_reports_size_zero() {
     assert!(!query(&as_, at(7)).unwrap().committed);
 }
 
-/// A release of size 0 frees the allocation, not the VMA the base lands in:
-/// a partly committed reservation is two VMAs and one allocation.
+/// A release of size 0 frees the allocation, not the VMA the base lands in,
+/// and reports the released extent through the size word.
 #[test]
 fn a_release_of_size_zero_frees_every_fragment_of_the_allocation() {
     let as_ = AddressSpace::new(0x72_000).unwrap();
     heap(&as_, 16, 4);
-    assert_eq!(free_virtual(&as_, BASE, 0, MEM_RELEASE), Ok((at(0), 0)));
+    assert_eq!(free_virtual(&as_, BASE, 0, MEM_RELEASE), Ok((at(0), (16 * P) as usize)));
     assert_eq!(query(&as_, at(10)), Err(NtStatus::NotMapped), "the reserved tail is released too");
 }
 
@@ -56,7 +56,7 @@ fn an_abutting_allocation_is_not_part_of_the_released_one() {
     let g = ALLOCATION_GRANULARITY;
     allocate(&as_, Some(UserVirtAddr::new(BASE).unwrap()), g as usize, RW, true).unwrap();
     allocate(&as_, Some(UserVirtAddr::new(BASE + g).unwrap()), g as usize, RW, true).unwrap();
-    assert_eq!(free_virtual(&as_, BASE, 0, MEM_RELEASE), Ok((at(0), 0)));
+    assert_eq!(free_virtual(&as_, BASE, 0, MEM_RELEASE), Ok((at(0), (16 * P) as usize)));
     assert_eq!(query(&as_, UserVirtAddr::new(BASE + g).unwrap()).unwrap().allocation_base.as_u64(), BASE + g);
 }
 
@@ -69,7 +69,7 @@ fn a_partial_release_rebases_the_remainder_after_it() {
     assert_eq!(free_virtual(&as_, BASE + 2 * P, 2 * P, MEM_RELEASE), Ok((at(2), (2 * P) as usize)));
     assert_eq!(query(&as_, at(1)).unwrap().allocation_base.as_u64(), BASE);
     assert_eq!(query(&as_, at(5)).unwrap().allocation_base, at(4));
-    assert_eq!(free_virtual(&as_, BASE + 4 * P, 0, MEM_RELEASE), Ok((at(4), 0)));
+    assert_eq!(free_virtual(&as_, BASE + 4 * P, 0, MEM_RELEASE), Ok((at(4), (4 * P) as usize)));
     assert_eq!(query(&as_, at(7)), Err(NtStatus::NotMapped));
 }
 
