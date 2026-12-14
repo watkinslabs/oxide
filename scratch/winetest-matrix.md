@@ -2942,3 +2942,18 @@ window-station handles and namespace lookup. The focused lane fell from 40 to
 failure is the independent `\\Device\\Null` file-object contract at
 `om.c:2018`. No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4274-nt-desktop-object-name-v1`.
+
+## B4275 NT null-device file contract — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 26/1 | 0/1 | 7,741 / 7,738 |
+
+Native `\\Device\\Null` opens now retain their device identity, bypass inode
+share claims, complete the null-device overlapped read/write contract
+synchronously, and preserve path-not-found status for malformed DOS-device
+paths. The focused lane fell from 39 to 26 failures with no crash or timeout;
+the full null-device block through `om.c:2107` is cleared. The next first
+failure is the independent invalid-client-ID process open at `om.c:2163`.
+No ext4 files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4275-nt-null-device-share-v6`.

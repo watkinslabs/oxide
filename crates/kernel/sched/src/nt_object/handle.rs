@@ -197,9 +197,23 @@ impl NtHandleTable {
 
     /// Wrap a VFS file with sharing, deletion, and Windows descriptor metadata. # C: O(1)
     pub fn new_file_with_share_and_delete_and_info(&self, file: vfs::FileRef, share: Arc<NtFileShare>, delete: bool, info: NtFileInfo) -> Arc<NtObject> {
+        self.new_file_with_optional_share_and_delete_and_info(file, Some(share), delete, info)
+    }
+
+    /// Wrap a VFS file with optional Windows sharing state. Native device
+    /// objects such as `\\Device\\Null` are not inode-share claims; their
+    /// backing Unix node is only an implementation detail. # C: O(1)
+    pub fn new_file_with_optional_share_and_delete_and_info(&self, file: vfs::FileRef, share: Option<Arc<NtFileShare>>, delete: bool, info: NtFileInfo) -> Arc<NtObject> {
+        self.new_file_with_optional_share_and_device(file, share, delete, info, None)
+    }
+
+    /// Wrap a native device-backed VFS file while retaining its object-manager
+    /// device identity for `NtQueryObject`. # C: O(1)
+    pub fn new_file_with_optional_share_and_device(&self, file: vfs::FileRef, share: Option<Arc<NtFileShare>>, delete: bool,
+                                                   info: NtFileInfo, native_device_name: Option<&'static str>) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         let delete_state = NtDeleteOnClose::new(file.as_ref(), delete);
-        NtObject::new_file_with_share_and_info(id, file, info, Some(share), delete_state)
+        NtObject::new_file_with_share_and_info_and_device(id, file, info, share, delete_state, native_device_name)
     }
 
     /// Allocate a pagefile-backed section object over `memory`. # C: O(1)

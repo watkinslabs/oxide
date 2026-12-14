@@ -93,6 +93,8 @@ pub struct NtObject {
     pub(crate) kernel_death: super::driver::KernelObjectDeath,
     /// Unix path a file open of this device opens (`\Device\Null`).
     pub(super) unix_device: Option<&'static str>,
+    /// Native device name presented by a file opened through that device.
+    pub(super) native_device_name: Option<&'static str>,
     /// Mailslot reading end or writer; `None` for every other object.
     pub(super) mailslot_end: Option<Arc<super::NtMailslotEnd>>,
     /// An open of a file-system device itself; `None` for every other object.
@@ -147,7 +149,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), kernel_death: super::driver::KernelObjectDeath::new(), unix_device: None, mailslot_end: None, fs_device: None, fs_options: None, socket: None, apc_reserve: (kind == NtObjectType::UserApcReserve).then(|| Arc::new(crate::nt_apc::ApcReserve::new())), security: super::SecurityCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), kernel_death: super::driver::KernelObjectDeath::new(), unix_device: None, native_device_name: None, mailslot_end: None, fs_device: None, fs_options: None, socket: None, apc_reserve: (kind == NtObjectType::UserApcReserve).then(|| Arc::new(crate::nt_apc::ApcReserve::new())), security: super::SecurityCell::new() }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -191,8 +193,16 @@ impl NtObject {
     /// Create a file object while retaining its complete Windows descriptor metadata. # C: O(1)
     pub fn new_file_with_share_and_info(id: u64, file: vfs::FileRef, info: NtFileInfo,
                                         file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
+        Self::new_file_with_share_and_info_and_device(id, file, info, file_share, delete_on_close, None)
+    }
+    /// Create a file object while retaining an optional native device identity.
+    /// # C: O(1)
+    pub fn new_file_with_share_and_info_and_device(id: u64, file: vfs::FileRef, info: NtFileInfo,
+                                                   file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>,
+                                                   native_device_name: Option<&'static str>) -> Arc<Self> {
         let file_open = Some(super::NtFileOpen::new(file.inode().clone()));
-        Arc::new(Self { file: Some(file), file_info: Some(info), file_share, delete_on_close, file_open, event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
+        Arc::new(Self { file: Some(file), file_info: Some(info), file_share, delete_on_close, file_open,
+            native_device_name, event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
     }
     /// Create an anonymous section object. # C: O(1)
     pub fn new_section(id: u64, section: Arc<NtSection>) -> Arc<Self> {
@@ -224,6 +234,8 @@ impl NtObject {
     pub fn socket(&self) -> Option<&Arc<super::NtSocket>> { self.socket.as_ref() }
     /// Unix path a file open of this device opens. # C: O(1)
     pub fn unix_device(&self) -> Option<&'static str> { self.unix_device }
+    /// Native object name of a file opened through a device. # C: O(1)
+    pub fn native_device_name(&self) -> Option<&'static str> { self.native_device_name }
     /// Handles to this object across every process table. # C: O(1)
     pub fn handle_count(&self) -> u32 { self.handle_refs.load(core::sync::atomic::Ordering::Acquire) }
     /// Return the object's NT type. # C: O(1)

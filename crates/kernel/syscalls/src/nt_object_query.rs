@@ -104,6 +104,9 @@ pub fn set_information(args: syscall::SyscallArgs) -> u64 {
 
 fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, return_length: u64) -> Option<u64> {
     let file = (object.kind() == sched::nt_object::NtObjectType::File).then(|| object.file()).flatten();
+    if let Some(name) = object.native_device_name() {
+        return query_file_name(name, output, length, return_length, true);
+    }
     if let Some(name) = file.as_ref().and_then(|file| crate::nt_file_name_vfs::object_name(file)) {
         return query_file_name(&name, output, length, return_length, true);
     }
