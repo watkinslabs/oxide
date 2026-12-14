@@ -37,12 +37,19 @@ pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, shar
     use crate::nt_file_status::{dos_device_status, DosDeviceObject};
     if root != 0 { return None; }
     let drive = crate::nt_dos_drive::drive_device_index(raw);
-    if !crate::nt_path::names_dos_device_object(raw) && !crate::nt_dos_drive::names_physical_drive(raw) && drive.is_none() { return None; }
-    // Volume links are DOS names for a filesystem volume, not object-manager
-    // device handles. Let object_path_with_root() respell them on the owning
-    // drive so the VFS filesystem remains the open owner; the generic object
-    // walk would stop at the published symbolic link instead.
-    if crate::nt_dos_drive::names_volume_device(raw) { return None; }
+    let volume_name = crate::nt_dos_drive::names_volume_device(raw);
+    if !crate::nt_path::names_dos_device_object(raw) && !crate::nt_dos_drive::names_physical_drive(raw)
+        && drive.is_none() && !volume_name { return None; }
+    // A volume link with a suffix is a filesystem path and is respelled on its
+    // owning drive. A bare volume name is the volume device itself and needs
+    // the filesystem-device handle owner below.
+    if volume_name {
+        let roots = crate::nt_file_name_vfs::drive_roots();
+        if let Some(index) = crate::nt_dos_drive::volume_device_index(raw, &roots) {
+            return Some(open_volume(cur, output, desired, options, rejects_existing, index));
+        }
+        return None;
+    }
     if crate::nt_dos_drive::names_physical_drive(raw) {
         if block::registry::snapshot().is_empty() { return Some(STATUS_OBJECT_NAME_NOT_FOUND); }
         if rejects_existing { return Some(STATUS_OBJECT_NAME_COLLISION); }
@@ -90,6 +97,18 @@ pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, shar
     };
     if status != STATUS_SUCCESS { crate::nt_file::report_open_failure(cur.thread_group.leader_pid().tid as u64, raw, status); }
     Some(status)
+}
+
+fn open_volume(cur: &sched::Task, output: u64, desired: u32, options: u32, rejects_existing: bool, index: u8) -> u64 {
+    if rejects_existing { return STATUS_OBJECT_NAME_COLLISION; }
+    let table = cur.thread_group.nt_handles();
+    let object = table.new_fs_device_file(sched::nt_object::NtFsDevice::Volume(index), options);
+    let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else { return STATUS_INVALID_PARAMETER; };
+    if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
+        let _ = table.close(handle);
+        return STATUS_INVALID_PARAMETER;
+    }
+    STATUS_SUCCESS
 }
 
 /// Whether open path `path` may name an object-namespace object: names
