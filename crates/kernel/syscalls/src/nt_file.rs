@@ -746,7 +746,8 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
             let filesystem_root = root != 0 && root <= u32::MAX as u64
                 && cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0)
                     .is_some_and(|object| object.file().is_some());
-            if !volume_root && !filesystem_root && crate::nt_path::normalize_absolute_path(&raw).is_none() {
+            let volume_name = crate::nt_dos_drive::names_volume_device(&raw);
+            if !volume_root && !filesystem_root && !volume_name && crate::nt_path::normalize_absolute_path(&raw).is_none() {
                 let device = match crate::nt_device_io::device_named(attrs, &raw, &cur.thread_group.nt_handles()) {
                     Ok(device) => device,
                     Err(status) => return inherit_on_success(cur, status, output, attrs),
