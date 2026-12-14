@@ -2832,3 +2832,16 @@ traversal and `file.c:6415-6417` checks pass. The focused lane fell from
 104 to 89 failures. Both target checks passed. No ext4 image files changed.
 Raw evidence: `/home/nd/oxide/lane-scratch/B4266-nt-reparse-attrs2`.
 
+## B4267 NT delete-reparse buffer envelope — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 87/2 | 54/2 | 2,934 / 2,940 |
+
+`FSCTL_DELETE_REPARSE_POINT` now accepts the native 24-byte
+`REPARSE_DATA_BUFFER` envelope while retaining the eight-byte header
+validation and status ordering. The zero-tag and second-delete checks at
+`file.c:6543` and `file.c:6554` now pass; the focused lane falls from 89 to 87
+failures. Both target checks passed. No ext4 image files changed. Raw
+evidence: `/home/nd/oxide/lane-scratch/B4267-nt-reparse-delete-v2`.
+

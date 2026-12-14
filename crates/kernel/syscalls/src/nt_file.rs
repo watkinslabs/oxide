@@ -75,6 +75,7 @@ const STATUS_INVALID_BUFFER_SIZE: u64 = 0xc000_0206;
 const STATUS_IO_REPARSE_TAG_INVALID: u64 = 0xc000_0276;
 const STATUS_IO_REPARSE_TAG_MISMATCH: u64 = 0xc000_0277;
 const STATUS_IO_REPARSE_DATA_INVALID: u64 = 0xc000_0278;
+const REPARSE_DATA_BUFFER_SIZE: u64 = 24;
 const REPARSE_GUID_DATA_BUFFER_MIN: u64 = 28;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const REGISTRY_HIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -262,7 +263,7 @@ fn native_fs_control(call: NtCall) -> u64 {
         let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
         if code == FSCTL_DELETE_REPARSE_POINT {
             if input == 0 || input_length == 0 { return STATUS_INVALID_BUFFER_SIZE; }
-            if input_length != 8 { return STATUS_IO_REPARSE_DATA_INVALID; }
+            if input_length != REPARSE_DATA_BUFFER_SIZE { return STATUS_IO_REPARSE_DATA_INVALID; }
             let mut delete_data = [0u8; 8];
             if uaccess::copy_from_user(&mut delete_data, input).is_err() { return STATUS_INVALID_PARAMETER; }
             let tag = u32::from_le_bytes(delete_data[0..4].try_into().unwrap_or([0; 4]));
