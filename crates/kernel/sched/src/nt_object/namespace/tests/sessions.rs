@@ -58,9 +58,9 @@ fn names_compare_exactly_unless_case_insensitive() {
     let (lower, state) = publish_as("\\BaseNamedObjects\\b3916case", NtObject::new(NtObjectType::Event, next_object_id()), false);
     assert_eq!(state, NamedObjectState::Created, "exact names differing in case are two names");
     assert!(!Arc::ptr_eq(&upper, &lower));
-    let (again, state) = publish_as("\\BASENAMEDOBJECTS\\b3916CASE", NtObject::new(NtObjectType::Event, next_object_id()), true);
+    let (again, state) = publish_as("\\BASENAMEDOBJECTS\\B3916Case", NtObject::new(NtObjectType::Event, next_object_id()), true);
     assert_eq!(state, NamedObjectState::Existing);
-    assert!(Arc::ptr_eq(&again, &upper) || Arc::ptr_eq(&again, &lower));
+    assert!(Arc::ptr_eq(&again, &upper), "exact spelling wins an insensitive lookup");
     assert_eq!(lookup_as("\\basenamedobjects\\B3916Case", false).err(), Some(NameLookupError::PathNotFound));
     let (canonical, state) = publish_as("\\basenamedobjects\\B3916Spelled", NtObject::new(NtObjectType::Event, next_object_id()), true);
     assert_eq!(state, NamedObjectState::Created);

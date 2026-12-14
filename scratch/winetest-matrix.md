@@ -2875,3 +2875,16 @@ the Wine-equivalent 54 failures, with no Oxide-only failure delta. Both target
 checks passed. No ext4 image files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4269-empty-reparse-fix-v2`.
 
+## B4270 NT case-insensitive object lookup — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 56/1 | 0/1 | 7,741 / 7,738 |
+
+Case-insensitive object-directory lookup now prefers an exact spelling and
+otherwise selects the newest matching entry, matching the typed-open behavior
+at `om.c:124` when case-sensitive names differ only by case. The focused lane
+fell from 57 to 56 failures; the next first failure is the independent handle
+clearing case at `om.c:197`. The namespace regression test passed. No ext4
+files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4270-nt-om-casefold-v3`.

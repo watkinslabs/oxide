@@ -50,7 +50,13 @@ pub(super) fn is_container(kind: NtObjectType) -> bool { matches!(kind, NtObject
 pub(super) fn child(ns: &mut Namespace, dir: &NtObject, leaf: &str, insensitive: bool) -> Option<Arc<NtObject>> {
     dir.ns.with(ns, |data| {
         data.children.retain(|entry| entry.object.strong_count() != 0);
-        data.children.iter().find(|entry| same_name(&entry.leaf, leaf, insensitive)).and_then(|entry| entry.object.upgrade())
+        let entry = if insensitive {
+            data.children.iter().find(|entry| entry.leaf == leaf)
+                .or_else(|| data.children.iter().rev().find(|entry| same_name(&entry.leaf, leaf, true)))
+        } else {
+            data.children.iter().find(|entry| entry.leaf == leaf)
+        }?;
+        entry.object.upgrade()
     })
 }
 
