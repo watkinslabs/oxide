@@ -2845,3 +2845,19 @@ validation and status ordering. The zero-tag and second-delete checks at
 failures. Both target checks passed. No ext4 image files changed. Raw
 evidence: `/home/nd/oxide/lane-scratch/B4267-nt-reparse-delete-v2`.
 
+## B4268 NT custom-tag and symlink routing — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 58/2 | 54/2 | 2,934 / 2,940 |
+
+Custom reparse tags now return `STATUS_IO_REPARSE_TAG_NOT_HANDLED` during
+ordinary traversal, while a regular file can still be opened with
+`FILE_OPEN_REPARSE_POINT` for raw I/O. Symbolic-link payloads now decode the
+verified Windows layout, resolve relative targets against the link parent, and
+preserve target trailing separators through the NT status check. The focused
+lane falls from 87 to 58 failures; custom-tag and symlink routing failures at
+`file.c:6617-6681` and `file.c:6799` are cleared. Both target checks passed.
+No ext4 image files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4268-nt-reparse-symlink-v3`.
+
