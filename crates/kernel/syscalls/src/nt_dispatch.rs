@@ -832,14 +832,18 @@ fn dispatch_service(call: NtCall) -> u64 {
             | NtObjectCall::ResumeThread { .. } | NtObjectCall::SuspendThread { .. } => STATUS_INVALID_PARAMETER,
         };
     }
-    if call.service == nt::NtService::NtAllocateVirtualMemoryEx {
+    let allocate_requirements = if call.service == nt::NtService::NtAllocateVirtualMemoryEx {
         // Seven declared arguments: the array is the sixth and its count the
         // seventh. The count is a ULONG in a frame word, so the word's upper
         // half is the frame's; a caller passing no extended parameters at all
         // passes a zero count beside a pointer that names nothing.
         let count = stack_argument(crate::nt_memory_args::ALLOCATE_EX_COUNT_ARG).unwrap_or(0);
-        if !crate::nt_memory_args::extended_parameters_admitted_user(call.args.a5, count) { return STATUS_INVALID_PARAMETER; }
-    }
+        let requirements = match crate::nt_memory_args::extended_parameters_user(call.args.a5, count) {
+            Ok(requirements) => requirements,
+            Err(()) => return STATUS_INVALID_PARAMETER,
+        };
+        requirements
+    } else { None };
     let extended = call.service == nt::NtService::NtAllocateVirtualMemoryEx;
     if call.service == nt::NtService::ProtectVirtualMemory {
         if let Some(status) = crate::nt_memory_args::protect_old_protect_refusal(call.args.a4) { return status; }
@@ -870,6 +874,23 @@ fn dispatch_service(call: NtCall) -> u64 {
                 Ok(request) => request,
                 Err(refusal) => return crate::nt_memory_args::admission_refusal_status(refusal),
             };
+            let request = if let Some((lowest, highest, alignment)) = allocate_requirements {
+                match request.op {
+                    elf_load::nt_memory::request::AllocOp::Region { base: None, .. } =>
+                        elf_load::nt_memory::request::with_address_requirements(request, lowest, highest, alignment),
+                    elf_load::nt_memory::request::AllocOp::Region { base: Some(base), .. } => {
+                        let end = match base.checked_add(request.size).and_then(|end| end.checked_sub(1)) {
+                            Some(end) => end,
+                            None => return STATUS_INVALID_PARAMETER,
+                        };
+                        if (lowest != 0 && base < lowest) || (highest != 0 && end > highest) {
+                            return STATUS_INVALID_PARAMETER;
+                        }
+                        request
+                    }
+                    _ => return STATUS_INVALID_PARAMETER,
+                }
+            } else { request };
             let resetting = matches!(request.op, elf_load::nt_memory::request::AllocOp::Reset { .. });
             let protection = if resetting { elf_load::nt_memory::PageProtection::from_prot(vmm::VmaProt::empty()) } else {
                 match elf_load::nt_memory::PageProtection::from_word(protect) { Ok(protection) => protection, Err(_) => return crate::nt_section_share::STATUS_INVALID_PAGE_PROTECTION }

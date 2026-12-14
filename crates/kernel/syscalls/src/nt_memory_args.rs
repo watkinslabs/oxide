@@ -52,22 +52,43 @@ pub fn extended_parameters_admitted(_parameters: u64, count: u64) -> bool { ulon
 /// consume. Attribute-flags entries with no flags are a real no-op; duplicate
 /// types and every unowned type remain refused before allocation begins.
 #[cfg(target_os = "oxide-kernel")]
-pub fn extended_parameters_admitted_user(parameters: u64, count: u64) -> bool {
+pub fn extended_parameters_user(parameters: u64, count: u64) -> Result<Option<(u64, u64, u64)>, ()> {
     let count = ulong(count) as usize;
-    if count == 0 { return true; }
-    if parameters == 0 || count > 16 { return false; }
+    if count == 0 { return Ok(None); }
+    if parameters == 0 || count > 16 { return Err(()); }
     let mut seen = 0u32;
+    let mut requirements = None;
     for index in 0..count {
-        let Some(offset) = (index as u64).checked_mul(16) else { return false; };
-        let Some(address) = parameters.checked_add(offset) else { return false; };
-        let Ok(header) = uaccess::get_user_u64(address) else { return false; };
-        let Some(value_address) = address.checked_add(8) else { return false; };
-        let Ok(value) = uaccess::get_user_u64(value_address) else { return false; };
+        let Some(offset) = (index as u64).checked_mul(16) else { return Err(()); };
+        let Some(address) = parameters.checked_add(offset) else { return Err(()); };
+        let Ok(header) = uaccess::get_user_u64(address) else { return Err(()); };
+        let Some(value_address) = address.checked_add(8) else { return Err(()); };
+        let Ok(value) = uaccess::get_user_u64(value_address) else { return Err(()); };
         let kind = (header & 0xff) as u32;
-        if kind != 5 || seen & (1 << kind) != 0 || value != 0 { return false; }
+        if seen & (1 << kind) != 0 { return Err(()); }
+        if kind == 5 {
+            if value != 0 { return Err(()); }
+        } else if kind == 1 {
+            if value == 0 { return Err(()); }
+            let Ok(lowest) = uaccess::get_user_u64(value) else { return Err(()); };
+            let Ok(highest) = uaccess::get_user_u64(value + 8) else { return Err(()); };
+            let Ok(alignment) = uaccess::get_user_u64(value + 16) else { return Err(()); };
+            if (alignment != 0 && (alignment < 0x1_0000 || !alignment.is_power_of_two())) || alignment > hal::USER_VA_END
+                || (lowest != 0 && lowest >= hal::USER_VA_END)
+                || (highest != 0 && highest >= hal::USER_VA_END)
+                || (lowest != 0 && lowest & 0xffff != 0)
+                || (highest != 0 && (highest + 1) & 0xfff != 0)
+                || (lowest != 0 && highest != 0 && lowest > highest) { return Err(()); }
+            requirements = Some((lowest, highest, if alignment == 0 { 0x1_0000 } else { alignment }));
+        } else { return Err(()); }
         seen |= 1 << kind;
     }
-    true
+    Ok(requirements)
+}
+
+#[cfg(target_os = "oxide-kernel")]
+pub fn extended_parameters_admitted_user(parameters: u64, count: u64) -> bool {
+    extended_parameters_user(parameters, count).is_ok()
 }
 
 /// The allocation type a view is mapped with, from its frame word. # C: O(1)

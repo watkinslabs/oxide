@@ -65,7 +65,17 @@ pub enum AllocOp {
 /// One admitted allocation: the operation, its page-covered size, and the
 /// highest address a kernel-placed region may end at (0: no limit).
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct AllocRequest { pub op: AllocOp, pub size: u64, pub limit: u64 }
+pub struct AllocRequest {
+    pub op: AllocOp,
+    pub size: u64,
+    pub limit: u64,
+    /// Optional bounds and alignment supplied by NtAllocateVirtualMemoryEx.
+    /// Zero means the corresponding default (the normal user range or the
+    /// allocation-granularity alignment).
+    pub lowest: u64,
+    pub highest: u64,
+    pub alignment: u64,
+}
 
 /// The highest address a region placed under `zero_bits` may occupy; 0 means
 /// no limit. Below 32 the value counts leading zero bits above bit 31; from 32
@@ -122,5 +132,22 @@ pub fn admit(zero_bits: u64, base: u64, size: u64, alloc_type: u32, protect: u32
     };
     // A supplied base is never moved, so the zero-bits limit only bounds a
     // region the kernel places.
-    Ok(AllocRequest { op, size, limit: if base == 0 { zero_bits_limit(zero_bits) } else { 0 } })
+    Ok(AllocRequest {
+        op,
+        size,
+        limit: if base == 0 { zero_bits_limit(zero_bits) } else { 0 },
+        lowest: 0,
+        highest: 0,
+        alignment: 0,
+    })
+}
+
+/// Attach an address-requirements placement constraint to a newly placed
+/// region. The extended parameter owner validates the values before calling
+/// this method, so this remains a pure request transformation.
+pub fn with_address_requirements(mut request: AllocRequest, lowest: u64, highest: u64, alignment: u64) -> AllocRequest {
+    request.lowest = lowest;
+    request.highest = highest;
+    request.alignment = alignment;
+    request
 }

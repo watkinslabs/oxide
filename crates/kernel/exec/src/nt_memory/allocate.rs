@@ -46,6 +46,9 @@ pub fn allocate_virtual(as_: &AddressSpace, req: AllocRequest, protection: PageP
         }
         AllocOp::Region { base: None, committed, write_watch, top_down, .. } if req.limit != 0 =>
             placement::allocate_below(as_, req.limit, size, protection, committed, write_watch, top_down),
+        AllocOp::Region { base: None, committed, write_watch, .. } if req.alignment != 0 =>
+            placement::allocate_with_requirements(as_, req.lowest, req.highest, req.alignment,
+                size, protection, committed, write_watch),
         AllocOp::Region { base: None, committed, write_watch, .. } => allocate_with_write_watch(as_, None, size, protection, committed, write_watch),
         AllocOp::Commit { base } => {
             let base = UserVirtAddr::new(base).ok_or(NtStatus::NotMapped)?;

@@ -50,3 +50,27 @@ pub fn allocate_below(as_: &AddressSpace, limit: u64, size: usize, protection: s
     }
     Err(NtStatus::NoMemory)
 }
+
+/// Place a region inside explicit address requirements. The search and claim
+/// are retried together so a concurrent mapping cannot violate the bounds or
+/// alignment after the hole was observed.
+pub fn allocate_with_requirements(as_: &AddressSpace, lowest: u64, highest: u64, alignment: u64,
+    size: usize, protection: super::PageProtection, committed: bool, write_watch: bool)
+    -> Result<NtAllocation, NtStatus> {
+    let lo = lowest.max(LOWEST_USER_ADDRESS);
+    let hi = if highest == 0 {
+        hal::USER_VA_END
+    } else {
+        highest.checked_add(1).unwrap_or(hal::USER_VA_END).min(hal::USER_VA_END)
+    };
+    for _ in 0..PLACEMENT_RETRIES {
+        let mapped: alloc::vec::Vec<(u64, u64)> = as_.snapshot_vmas().iter().map(|v| (v.start.as_u64(), v.end.as_u64())).collect();
+        let slot = free_slot(&mapped, size as u64, lo, hi, alignment, false).ok_or(NtStatus::NoMemory)?;
+        let base = UserVirtAddr::new(slot).ok_or(NtStatus::NoMemory)?;
+        match allocate_with_write_watch(as_, Some(base), size, protection, committed, write_watch) {
+            Err(NtStatus::ConflictingAddresses) => continue,
+            other => return other,
+        }
+    }
+    Err(NtStatus::NoMemory)
+}
