@@ -21,6 +21,7 @@ const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 const STATUS_OBJECT_PATH_NOT_FOUND: u64 = 0xc000_003a;
 const STATUS_OBJECT_PATH_SYNTAX_BAD: u64 = 0xc000_003b;
+const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 
 const SEPARATOR: u8 = b'\\';
 const NAMESPACE: &str = "registry";
@@ -43,13 +44,18 @@ pub fn classify_relative(path: &NameStr) -> Result<Name, u64> {
 /// # C: O(path.len())
 pub fn classify_absolute(path: &NameStr, own_sid: &str) -> Result<(u8, Name), u64> {
     if !path.starts_with_separator() { return Err(STATUS_OBJECT_PATH_SYNTAX_BAD); }
+    if path.as_bytes() == b"\\" { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
     // The registry root is an entry of the root directory, which refuses an
     // empty element; once inside the registry, runs of separators after an
     // element name the next element.
     let rest = path.tail(1);
     if rest.starts_with_separator() { return Err(STATUS_OBJECT_NAME_INVALID); }
     let (head, tail) = split_component(rest);
+    if head.eq_ignore_ascii_case("Device") { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
     if !head.eq_ignore_ascii_case(NAMESPACE) { return Err(missing(tail.filter(|tail| !tail.is_empty()))); }
+    if head.eq_ignore_ascii_case(NAMESPACE) && tail.is_none_or(|tail| tail.as_bytes().iter().all(|byte| *byte == SEPARATOR)) {
+        return Ok((ROOT_MACHINE, Name::new()));
+    }
     let Some(tail) = tail.filter(|tail| !tail.is_empty()) else { return Err(STATUS_OBJECT_NAME_NOT_FOUND); };
     // An empty element straight after the root is a name the root lacks.
     if tail.starts_with_separator() { return Err(STATUS_OBJECT_NAME_NOT_FOUND); }
@@ -77,6 +83,7 @@ pub fn classify_absolute(path: &NameStr, own_sid: &str) -> Result<(u8, Name), u6
         if selector.eq_ignore_ascii_case(DEFAULT_USER) { return Ok((ROOT_USERS, tail.to_owned())); }
         return Err(missing(within));
     }
+    if head.eq_ignore_ascii_case("Device") { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
     Err(missing(tail))
 }
 

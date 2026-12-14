@@ -3093,3 +3093,20 @@ become unexpected successes because Oxide reports a lower live-memory value;
 they are not missing NT thread contracts. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4286-nt-thread-v1` and
 `/home/nd/oxide/lane-scratch/B4290-nt-info-helper-visibility-v1`.
+
+## B4291/B4297 NT registry license values and namespace roots — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:reg baseline (B4291) | 71/0 | 0/0 | 4,108 / 3,826 |
+| ntdll:reg after batch (B4297) | 24/0 | 0/0 | 4,108 / 3,826 |
+
+`NtQueryLicenseValue` is now served with the Wine/Windows output ladder,
+including required type/length writes on undersized buffers and the expected
+MUI values. Registry root and device-namespace status classification was also
+corrected. The focused lane fell from 71 to 24 failures with no crash or
+timeout. Remaining failures are isolated to `NtQueryValueKey` alignment and
+length semantics (12), notifications (9), deleted-key query behavior (1),
+symlink query (1), and rename status (1). Raw evidence:
+`/home/nd/oxide/lane-scratch/B4291-nt-reg-current` and
+`/home/nd/oxide/lane-scratch/B4297-nt-reg-license-final`.

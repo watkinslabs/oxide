@@ -105,6 +105,7 @@ pub enum NtService {
     NtSetIoCompletionEx = 330,
     NtQueryEaFile = 331,
     NtSetEaFile = 332,
+    NtQueryLicenseValue = 333,
     GetWindowRect = 511,
     SetWindowRect = 512,
     CreateCompatibleDc = 513,
@@ -681,6 +682,7 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 329 { return Some(NtCall { service: NtService::NtYieldExecution, args }); }
     if service == 330 { return Some(NtCall { service: NtService::NtSetIoCompletionEx, args }); }
     if service == 332 { return Some(NtCall { service: NtService::NtSetEaFile, args }); }
+    if service == 333 { return Some(NtCall { service: NtService::NtQueryLicenseValue, args }); }
     if service == 543 { return Some(NtCall { service: NtService::NtMakePermanentObject, args }); }
     if service == 539 { return Some(NtCall { service: NtService::SetWindowTimer, args }); }
     if service == 540 { return Some(NtCall { service: NtService::KillWindowTimer, args }); }
@@ -897,7 +899,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         | NtService::SignalAndWait | NtService::OpenProcessToken | NtService::OpenThreadToken | NtService::QueryToken | NtService::QueryObject | NtService::QuerySecurityObject | NtService::NtQueryPerformanceCounter | NtService::NtQuerySystemInformationEx | NtService::RenameKey | NtService::SetSecurityObject => Err(Errno::Enosys),
         NtService::NtQueryEaFile | NtService::NtSetEaFile => Err(Errno::Enosys),
         NtService::NtMakePermanentObject => Err(Errno::Enosys),
-        NtService::NtQueryValueKey | NtService::NtQueryVolumeInformationFile | NtService::NtQueueApcThread | NtService::NtQueueApcThreadEx2 | NtService::NtRaiseException | NtService::NtReadFileScatter | NtService::NtReadVirtualMemory | NtService::NtRemoveIoCompletionEx | NtService::NtResetWriteWatch | NtService::NtResumeThread | NtService::NtSaveKey | NtService::NtSetContextThread | NtService::NtSetInformationObject | NtService::NtSetInformationToken | NtService::NtSetInformationVirtualMemory | NtService::NtSetSystemInformation | NtService::NtSetSystemTime | NtService::NtSetValueKey | NtService::NtSuspendThread | NtService::NtTestAlert | NtService::NtContinue | NtService::NtUnloadKey | NtService::NtWriteVirtualMemory | NtService::NtYieldExecution | NtService::NtSetIoCompletionEx => Err(Errno::Enosys),
+        NtService::NtQueryValueKey | NtService::NtQueryLicenseValue | NtService::NtQueryVolumeInformationFile | NtService::NtQueueApcThread | NtService::NtQueueApcThreadEx2 | NtService::NtRaiseException | NtService::NtReadFileScatter | NtService::NtReadVirtualMemory | NtService::NtRemoveIoCompletionEx | NtService::NtResetWriteWatch | NtService::NtResumeThread | NtService::NtSaveKey | NtService::NtSetContextThread | NtService::NtSetInformationObject | NtService::NtSetInformationToken | NtService::NtSetInformationVirtualMemory | NtService::NtSetSystemInformation | NtService::NtSetSystemTime | NtService::NtSetValueKey | NtService::NtSuspendThread | NtService::NtTestAlert | NtService::NtContinue | NtService::NtUnloadKey | NtService::NtWriteVirtualMemory | NtService::NtYieldExecution | NtService::NtSetIoCompletionEx => Err(Errno::Enosys),
         NtService::NtSystemDebugControl => Err(Errno::Enosys),
         NtService::BitBltGdiSurface => Err(Errno::Enosys),
         NtService::NtAccessCheck => Err(Errno::Enosys),
