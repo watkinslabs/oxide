@@ -116,6 +116,14 @@ fn a_trailing_separator_distinguishes_an_existing_object_from_a_missing_path() {
     assert_eq!(resolve_joined(absolute("\\BaseNamedObjects"), "b4263_missing\\", 0).err(), Some(STATUS_OBJECT_PATH_NOT_FOUND));
 }
 
+#[test]
+fn a_root_name_is_not_trimmed_as_a_trailing_separator() {
+    match resolve_joined(None, "\\", 0).unwrap() {
+        sched::nt_object::NsName::Absolute(path) => assert_eq!(path, "\\"),
+        sched::nt_object::NsName::Below(_, _) => panic!("root must resolve as an absolute namespace path"),
+    }
+}
+
 /// Open statuses in order: absent name, absent directory, other type, no
 /// right; `MAXIMUM_ALLOWED` grants every right of the type.
 #[test]
