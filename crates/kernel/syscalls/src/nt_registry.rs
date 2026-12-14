@@ -16,6 +16,7 @@ const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
+const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 use crate::nt_registry_reply::STATUS_NO_MORE_ENTRIES;
 const STATUS_PENDING: u64 = 0x0000_0103;
 const STATUS_CANCELLED: u64 = 0xc000_0120;
@@ -50,6 +51,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         NtService::OpenKey | NtService::NtOpenKeyEx => open_key,
         NtService::CreateKey => create_key,
         NtService::NtQueryValueKey => query_value_native,
+        NtService::NtQueryLicenseValue => query_license_value,
         NtService::NtEnumerateValueKey => enumerate_value_native,
         NtService::NtEnumerateKey => enumerate_key_native,
         NtService::NtSetValueKey => set_value_native,
@@ -344,6 +346,35 @@ fn child_facts(parent: &sched::nt_object::NtRegistryKey, name: &NameStr) -> Resu
 fn query_value_native(call: NtCall) -> u64 {
     query_value_parts(call.args.a0 as u32, call.args.a1, crate::nt_ulong::ulong(call.args.a2) as u64,
         call.args.a3, crate::nt_ulong::ulong(call.args.a4) as u64, call.args.a5)
+}
+
+/// `NtQueryLicenseValue` exposes the two license values Wine and the Windows
+/// runtime use for MUI setup. The values are policy constants here, while the
+/// native pointer and length ladder remains reference-compatible.
+fn query_license_value(call: NtCall) -> u64 {
+    let (name_at, type_at, data, length, result_at) =
+        (call.args.a0, call.args.a1, call.args.a2, crate::nt_ulong::ulong(call.args.a3), call.args.a4);
+    if name_at == 0 || result_at == 0 { return STATUS_INVALID_PARAMETER; }
+    let Some(units) = read_unicode_units(name_at) else { return STATUS_INVALID_PARAMETER; };
+    if units.is_empty() { return STATUS_INVALID_PARAMETER; }
+    let name = Name::from_utf16(&units);
+    let (kind, bytes): (u32, &[u8]) = if name.eq_ignore_ascii_case("Kernel-MUI-Language-Allowed") {
+        (1, b"E\0M\0P\0T\0Y\0\0\0")
+    } else if name.eq_ignore_ascii_case("Kernel-MUI-Number-Allowed") {
+        (4, &1000u32.to_le_bytes())
+    } else {
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    };
+    if type_at != 0 && uaccess::put_user_u32(type_at, kind).is_err() {
+        return STATUS_ACCESS_VIOLATION;
+    }
+    if uaccess::put_user_u32(result_at, bytes.len() as u32).is_err() {
+        return STATUS_ACCESS_VIOLATION;
+    }
+    if length < bytes.len() { return STATUS_BUFFER_TOO_SMALL; }
+    if type_at == 0 { return STATUS_INVALID_PARAMETER; }
+    if data == 0 || uaccess::copy_to_user(data, bytes).is_err() { return STATUS_ACCESS_VIOLATION; }
+    STATUS_SUCCESS
 }
 
 fn query_value_parts(key: u32, name_ptr: u64, class: u64, info: u64, length: u64, result: u64) -> u64 {
