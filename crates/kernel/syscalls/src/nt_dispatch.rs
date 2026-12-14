@@ -14,7 +14,8 @@ const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
 /// outside this bounded contract. The count is a `ULONG` in a frame word, so
 /// only its low half is the count the caller passed. # C: O(1)
 pub fn map_view_ex_parameters_admitted(parameters: u64, count: u64) -> bool {
-    crate::nt_memory_args::extended_parameters_admitted(parameters, count)
+    let count = crate::nt_ulong::ulong(count);
+    count == 0 || (count == 1 && parameters != 0)
 }
 
 /// NtCreateSectionEx forwards section creation without consuming its parameter
@@ -560,6 +561,14 @@ fn dispatch_service(call: NtCall) -> u64 {
         if let Some(status) = crate::nt_memory_args::map_view_allocation_type_refusal(raw, extended) { return status; }
         crate::nt_memory_args::allocation_type(raw)
     } else { 0 };
+    let map_requirements = if call.service == nt::NtService::NtMapViewOfSectionEx {
+        let count = stack_argument(crate::nt_memory_args::MAP_VIEW_EX_COUNT_ARG).unwrap_or(0);
+        let parameters = stack_argument(crate::nt_memory_args::MAP_VIEW_EX_PARAMETERS_ARG).unwrap_or(0);
+        match crate::nt_memory_args::extended_parameters_user(parameters, count) {
+            Ok(requirements) => requirements,
+            Err(()) => return STATUS_INVALID_PARAMETER,
+        }
+    } else { None };
     let replace_placeholder = map_view_type & elf_load::nt_memory::request::MEM_REPLACE_PLACEHOLDER != 0;
     let object_call = if matches!(call.service, nt::NtService::CreateSection | nt::NtService::NtCreateSectionEx | nt::NtService::MapViewOfSection | nt::NtService::NtMapViewOfSectionEx) {
         native_section_object(call)
@@ -658,7 +667,8 @@ fn dispatch_service(call: NtCall) -> u64 {
             | NtObjectCall::MapViewOfSectionNative { section, process, base, zero_bits, offset, size, protect } => {
                 // A view replacing a placeholder needs only page alignment.
                 let offset_admitted = if replace_placeholder { offset & (hal::PAGE_SIZE_BYTES - 1) == 0 } else { elf_load::nt_memory::section_offset_admitted(offset) };
-                if !offset_admitted || (zero_bits > 21 && zero_bits < 32) { return STATUS_INVALID_PARAMETER; }
+                if !offset_admitted { return crate::nt_memory_args::STATUS_MAPPED_ALIGNMENT; }
+                if zero_bits > 21 && zero_bits < 32 { return STATUS_INVALID_PARAMETER; }
                 // The view is placed in the process the handle names (`process_memory`).
                 let space = match crate::nt_process_handles::process_memory(process, &cur, crate::nt_process_policy::memory_service_access(false)) { Ok(space) => space, Err(status) => return status };
                 let mm = space.mm.clone();
@@ -676,6 +686,11 @@ fn dispatch_service(call: NtCall) -> u64 {
                 if elf_load::nt_memory::section_view_protection(section.protection(), access).is_err() { return STATUS_INVALID_PARAMETER; }
                 if offset >= section.size() as u64 { return STATUS_INVALID_PARAMETER; }
                 let requested = match uaccess::get_user_u64(base.as_u64()) { Ok(0) => None, Ok(raw) => hal::UserVirtAddr::new(raw), Err(_) => return STATUS_INVALID_PARAMETER };
+                if let Some((lowest, highest, alignment)) = map_requirements {
+                    if crate::nt_memory_args::address_requirements_base_refused(requested.map_or(0, |address| address.as_u64()), lowest, highest, alignment) {
+                        return STATUS_INVALID_PARAMETER;
+                    }
+                }
                 // An image view is laid out section by section, so it owns the
                 // whole image extent and cannot start part-way into it.
                 if let Some(image) = section.image() {
@@ -716,7 +731,25 @@ fn dispatch_service(call: NtCall) -> u64 {
                     }
                     Some(address) => vmm::MmapPlacement::FixedNoReplace(address),
                     None if replace_placeholder => return STATUS_INVALID_PARAMETER,
-                    None => vmm::MmapPlacement::AdvisoryAligned { hint: None, align: elf_load::nt_memory::ALLOCATION_GRANULARITY },
+                    None => {
+                        if let Some((lowest, highest, alignment)) = map_requirements {
+                            let alignment = if alignment == 0 { elf_load::nt_memory::ALLOCATION_GRANULARITY } else { alignment };
+                            let lowest = lowest.max(elf_load::nt_memory::request::LOWEST_USER_ADDRESS);
+                            let highest = if highest == 0 {
+                                hal::USER_VA_END
+                            } else {
+                                highest.checked_add(1).unwrap_or(hal::USER_VA_END).min(hal::USER_VA_END)
+                            };
+                            let mapped: alloc::vec::Vec<(u64, u64)> = mm.snapshot_vmas().iter().map(|v| (v.start.as_u64(), v.end.as_u64())).collect();
+                            let Some(slot) = elf_load::nt_memory::free_slot(&mapped, requested_size, lowest, highest, alignment, false) else {
+                                return STATUS_NO_MEMORY;
+                            };
+                            let Some(slot) = hal::UserVirtAddr::new(slot) else { return STATUS_NO_MEMORY; };
+                            vmm::MmapPlacement::FixedNoReplace(slot)
+                        } else {
+                            vmm::MmapPlacement::AdvisoryAligned { hint: None, align: elf_load::nt_memory::ALLOCATION_GRANULARITY }
+                        }
+                    }
                 };
                 let placeholder = if replace_placeholder { elf_load::nt_memory::placeholder::VIEW_PLACEHOLDER } else { vmm::VmaFlags::empty() };
                 let Some(source) = crate::nt_section_memory::view_source(&section, offset, page_protection.write_copy()) else { return STATUS_INVALID_PARAMETER; };

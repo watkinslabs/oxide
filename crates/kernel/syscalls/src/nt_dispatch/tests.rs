@@ -29,6 +29,7 @@ fn map_view_ex_allows_ignored_parameters_when_count_is_zero() {
     assert!(map_view_ex_parameters_admitted(0, 0));
     assert!(map_view_ex_parameters_admitted(0x1000, 0));
     assert!(!map_view_ex_parameters_admitted(0, 1));
+    assert!(map_view_ex_parameters_admitted(0x1000, 1));
 }
 #[test]
 fn the_extended_parameter_count_is_the_low_half_of_its_frame_word() {
@@ -37,8 +38,8 @@ fn the_extended_parameter_count_is_the_low_half_of_its_frame_word() {
     // word's upper half holding whatever the frame held before it.
     assert!(map_view_ex_parameters_admitted(0, 0x7fff_1234_0000_0000),
         "a zero count under a stale upper half is still no extended parameters");
-    assert!(!map_view_ex_parameters_admitted(0x2000, 0x7fff_1234_0000_0001),
-        "one real entry is still refused");
+    assert!(map_view_ex_parameters_admitted(0x2000, 0x7fff_1234_0000_0001),
+        "one real entry is admitted from the low count half");
 }
 #[test]
 fn create_section_ex_ignores_parameter_pointer_and_count() {

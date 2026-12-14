@@ -157,6 +157,7 @@ pub const STATUS_MEMORY_NOT_ALLOCATED: u64 = 0xc000_00a0;
 pub const STATUS_NOT_MAPPED_VIEW: u64 = 0xc000_0019;
 pub const STATUS_ALREADY_COMMITTED: u64 = 0xc000_0021;
 pub const STATUS_NO_MEMORY: u64 = 0xc000_0017;
+pub const STATUS_MAPPED_ALIGNMENT: u64 = 0xc000_0220;
 
 /// The status a refused virtual-memory allocation or commit answers with.
 /// # C: O(1)
