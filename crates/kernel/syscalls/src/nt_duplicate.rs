@@ -8,6 +8,7 @@ use sched::nt_object::NtObjectType;
 use crate::nt_duplicate_policy::{closes_source, duplicate, is_current_process, source, Duplicate, Source};
 
 const STATUS_SUCCESS: u64 = 0;
+const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 
@@ -33,7 +34,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         call.args.a3, access, attributes, options]);
     let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
-    if request.target != 0 && uaccess::put_user_u64(request.target, 0).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    if request.target != 0 && uaccess::put_user_u64(request.target, 0).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
     let src_task = match process(&cur, request.source_process) { Ok(task) => task, Err(status) => return Some(status) };
     let src = src_task.thread_group.nt_handles();
     let dst_task = process(&cur, request.target_process);
@@ -61,7 +62,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let duplicate = match result { Ok(handle) => handle, Err(status) => return Some(status) };
     if request.target != 0 && uaccess::put_user_u64(request.target, u64::from(duplicate.raw())).is_err() {
         if let Ok(dst) = &dst_task { let _ = dst.thread_group.nt_handles().close(duplicate); }
-        return Some(STATUS_INVALID_PARAMETER);
+        return Some(STATUS_ACCESS_VIOLATION);
     }
     Some(STATUS_SUCCESS)
 }
