@@ -1082,7 +1082,12 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
             all_size
         }
         FILE_NETWORK_OPEN_INFORMATION => { out.resize(NETWORK_OPEN_SIZE, 0); info.put_network_open(&mut out); NETWORK_OPEN_SIZE }
-        FILE_ATTRIBUTE_TAG_INFORMATION => { out.resize(8, 0); out[0..4].copy_from_slice(&info.attributes.to_ne_bytes()); 8 }
+        FILE_ATTRIBUTE_TAG_INFORMATION => {
+            out.resize(8, 0);
+            out[0..4].copy_from_slice(&info.attributes.to_ne_bytes());
+            out[4..8].copy_from_slice(&file.inode().reparse_tag().to_ne_bytes());
+            8
+        }
         _ => {
             write_io_status(io_status, STATUS_INVALID_INFO_CLASS, 0);
             return STATUS_INVALID_INFO_CLASS;

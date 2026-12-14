@@ -1,3 +1,16 @@
+## B4246 NT reparse tag information — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 96/2 | 54/2 | 2,942 / 2,940 |
+
+`FileAttributeTagInformation` now returns the inode's reparse tag alongside
+the reparse attribute bit. The focused lane reduced failures 100→96.
+This is an NT information-record encoding fix; no ext4 implementation files
+changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4246-nt-reparse-tag-info` and
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
 ## B4245 NT reparse delete contract — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
