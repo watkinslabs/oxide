@@ -234,7 +234,7 @@ fn processes() -> Vec<list::Process> {
             io.read_bytes += member.io_rchar.load(Ordering::Relaxed);
             io.write_bytes += member.io_wchar.load(Ordering::Relaxed);
             // A system thread is not listed among the process's threads (`31n§2`).
-            if member.nt_native_thread.lock().system_thread() { return None; }
+            if member.nt_native_thread.lock().system_thread() || member.nt_teb() == 0 { return None; }
             let nt = member.nt_sched_snapshot();
             let state = match member.state() {
                 sched::TaskState::Zombie => list::THREAD_STATE_TERMINATED,

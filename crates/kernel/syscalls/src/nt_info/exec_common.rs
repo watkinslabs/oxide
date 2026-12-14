@@ -103,6 +103,7 @@ pub fn counter_hz() -> u64 {
 /// Every live thread of one process, leader first. # C: O(tasks)
 pub fn threads_of(leader: &Task) -> alloc::vec::Vec<Arc<Task>> {
     sched::registry::thread_group(leader.tgid.load(core::sync::atomic::Ordering::Acquire))
+        .into_iter().filter(|task| task.nt_teb() != 0).collect()
 }
 
 /// The parent process id a process reports: the NT client id of the process
