@@ -213,7 +213,10 @@ pub(crate) struct DirectoryEnumeration {
 /// Decode the eleven `NtQueryDirectoryFile` arguments. # C: O(1)
 pub(crate) const fn directory_enumeration(args: [u64; 6], tail: [u64; 5])
     -> Option<DirectoryEnumeration> {
-    if args[4] == 0 || args[5] == 0 { return None; }
+    // A null output buffer is admitted here so the service can preserve NT's
+    // error ordering: length admission reports INFO_LENGTH_MISMATCH first,
+    // while a sufficient length with no buffer reports ACCESS_VIOLATION.
+    if args[4] == 0 { return None; }
     Some(DirectoryEnumeration { directory: handle(args[0]), event: args[1], io_status: args[4],
         buffer: args[5], length: ulong(tail[0]), class: ulong(tail[1]),
         single_entry: boolean(tail[2]), mask: tail[3], restart: boolean(tail[4]) })

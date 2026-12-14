@@ -172,6 +172,7 @@ fn a_directory_enumeration_reads_its_mask_as_a_pointer() {
     assert_eq!(decoded.mask, 0x8000);
     assert!(decoded.restart);
     assert_eq!(directory_enumeration([0x44, 0, 0, 0, 0, 0x5000], [0; 5]), None);
+    assert_eq!(directory_enumeration([0x44, 0, 0, 0, 0x4000, 0], [0; 5]).unwrap().buffer, 0);
 }
 
 #[test]
