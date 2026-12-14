@@ -150,6 +150,16 @@ pub(crate) fn render(status: &str, oxide: &Side, base: &Side) -> String {
         let reference = base.units.get(key).map_or("not-run", |r| r.outcome.label());
         s.push_str(&format!("| {module}:{unit} | {verdict} | {reference} | {} | {} |\n", result.counts.executed, result.counts.skipped));
     }
+    s.push_str("\n## Unit diagnostics\n\nEach cell shows ordinary failure lines / unexpected TODO successes / reported failures. Wine counts unexpected successes as failures. Logs can omit lines or end before a summary. Outcomes above still use Wine summaries and process status. A dash means the unit did not run.\n\n");
+    s.push_str("| Unit | Oxide | Stock Wine |\n|---|---:|---:|\n");
+    let diagnostics = |result: Option<&UnitResult>| match result {
+        Some(r) if r.outcome != Outcome::NotRun => format!("{} / {} / {}", r.failed_lines, r.todo_successes, r.counts.failures),
+        _ => "-".into(),
+    };
+    for key in &oxide.order {
+        s.push_str(&format!("| {}:{} | {} | {} |\n", key.0, key.1,
+            diagnostics(oxide.units.get(key)), diagnostics(base.units.get(key))));
+    }
     s
 }
 
