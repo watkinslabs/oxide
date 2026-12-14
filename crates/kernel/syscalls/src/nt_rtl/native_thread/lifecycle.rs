@@ -16,8 +16,12 @@ pub(super) fn prepare(task: &Task, creator: u64, generation: u64, output: u64) -
     };
     // SAFETY: current pthread owns this mm; the Arc pins its mappings during preparation.
     let Some(mm) = (unsafe { task.mm_ref() }).cloned() else { return abi::INVALID; };
-    let stack = match mm.mmap(None, request.stack_size as usize, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
-        vmm::VmaFlags::PRIVATE, vmm::VmaBacking::Anonymous, false) { Ok(stack) => stack, Err(_) => return abi::NO_MEMORY };
+    let stack = match mm.mmap_with_may(None, request.stack_size as usize,
+        vmm::VmaProt::READ | vmm::VmaProt::WRITE,
+        vmm::VmaProt::READ | vmm::VmaProt::WRITE,
+        vmm::VmaFlags::PRIVATE, vmm::VmaBacking::Anonymous, false) {
+        Ok(stack) => stack, Err(_) => return abi::NO_MEMORY
+    };
     let teb = match elf_load::process_env::build_thread_teb_with_stack(
         sched::nt_cid::process_id(&parent.thread_group), sched::nt_cid::thread_id(task), parent.nt_peb(), stack.as_u64(),
         stack.as_u64() + request.stack_size, &mm) {
