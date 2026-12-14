@@ -13,16 +13,25 @@ use crate::nt_thread_enum;
 /// The walk has passed the last thread of the process.
 const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 
-/// Identities of one process's threads, in the registry's order; system
-/// threads are not among them (`31n§2`). # C: O(N_tasks)
-fn thread_order(tgid: u32) -> alloc::vec::Vec<u32> {
-    let mut order: alloc::vec::Vec<u32> = sched::registry::thread_group(tgid).iter()
+/// Threads visible to the caller: live registry entries plus terminated thread
+/// objects still held by one of its handles. System threads are not among them
+/// (`31n§2`), and a task appears once even when both sources contain it.
+/// # C: O(N_tasks + N_handles)
+fn thread_order(tgid: u32, table: &sched::nt_object::NtHandleTable) -> alloc::vec::Vec<alloc::sync::Arc<sched::Task>> {
+    let mut order: alloc::vec::Vec<alloc::sync::Arc<sched::Task>> = sched::registry::thread_group(tgid).into_iter()
         .filter(|task| !task.reaped.load(core::sync::atomic::Ordering::Acquire)
             && !task.kernel_thread.load(core::sync::atomic::Ordering::Acquire)
             && !task.nt_native_thread.lock().system_thread())
-        .map(|task| task.tid)
         .collect();
-    order.sort_unstable();
+    for entry in table.snapshot() {
+        if entry.object.kind() != sched::nt_object::NtObjectType::Thread { continue; }
+        let Some(task) = entry.object.task() else { continue; };
+        if task.tgid.load(core::sync::atomic::Ordering::Acquire) != tgid
+            || task.kernel_thread.load(core::sync::atomic::Ordering::Acquire)
+            || task.nt_native_thread.lock().system_thread() { continue; }
+        if !order.iter().any(|held| held.tid == task.tid) { order.push(task); }
+    }
+    order.sort_unstable_by_key(|task| task.tid);
     order
 }
 
@@ -54,10 +63,11 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
         let Some(task) = object.task() else { return STATUS_INVALID_HANDLE; };
         Some(task.tid)
     };
-    let order = thread_order(tgid);
+    let order = thread_order(tgid, table);
+    let tids: alloc::vec::Vec<u32> = order.iter().map(|task| task.tid).collect();
     let backwards = nt_thread_enum::walks_backwards(flags);
-    let Some(tid) = nt_thread_enum::next_of(&order, last, backwards) else { return STATUS_NO_MORE_ENTRIES; };
-    let Some(task) = sched::registry::lookup(tid) else { return STATUS_NO_MORE_ENTRIES; };
+    let Some(tid) = nt_thread_enum::next_of(&tids, last, backwards) else { return STATUS_NO_MORE_ENTRIES; };
+    let Some(task) = order.into_iter().find(|task| task.tid == tid) else { return STATUS_NO_MORE_ENTRIES; };
     let object = sched::nt_object::thread_object(&task);
     // Rights are granted as any open: generics expand, the maximum is every
     // right the thread's descriptor allows.
