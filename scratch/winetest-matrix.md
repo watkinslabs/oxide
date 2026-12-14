@@ -2971,3 +2971,17 @@ and out-of-range rejection. The focused lane fell from 26 to 25 failures with
 no crash or timeout; `om.c:2163` is cleared. Hosted policy tests passed 20/20.
 No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4276-nt-open-process-client-id-v1`.
+
+## B4277 NT duplicate-object pointer status and object access masks — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 22/1 | 0/1 | 7,741 / 7,738 |
+
+`NtDuplicateObject` now reports `STATUS_ACCESS_VIOLATION` when its output
+handle pointer cannot be written, and the object-type table no longer reports
+registry WOW64 selector bits or synchronization as valid symbolic-link access
+bits. The focused lane fell from 25 to 22 failures with no crash or timeout;
+the next first failure is the independent `NtGetNextThread` null-output status
+case at `om.c:2456`. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4277-nt-duplicate-object-v3`.

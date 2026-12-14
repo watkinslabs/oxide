@@ -165,9 +165,8 @@ pub static DIRECTORY: ObjectAccess = ObjectAccess { implied: &[],
 pub use ntsec::access::KEY_ALL_ACCESS;
 /// Selects which view of the registry a request means rather than granting a
 /// right, so a request carrying it is admitted and it reaches the handle.
-pub const KEY_WOW64_RES: u32 = ntsec::access::KEY_WOW64_64KEY | ntsec::access::KEY_WOW64_32KEY;
 pub static KEY: ObjectAccess = ObjectAccess { implied: &[],
-    valid: KEY_ALL_ACCESS | SYNCHRONIZE | KEY_WOW64_RES,
+    valid: KEY_ALL_ACCESS | SYNCHRONIZE,
     read: ntsec::access::KEY.read, write: ntsec::access::KEY.write, exec: ntsec::access::KEY.execute, all: ntsec::access::KEY.all,
 };
 
@@ -231,7 +230,7 @@ pub static THREAD: ObjectAccess = ObjectAccess {
 pub const SYMBOLIC_LINK_QUERY: u32 = 0x0001;
 pub const SYMBOLIC_LINK_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYMBOLIC_LINK_QUERY;
 pub static SYMBOLIC_LINK: ObjectAccess = ObjectAccess { implied: &[],
-    valid: SYMBOLIC_LINK_ALL_ACCESS | SYNCHRONIZE,
+    valid: SYMBOLIC_LINK_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | SYMBOLIC_LINK_QUERY,
     write: STANDARD_RIGHTS_WRITE,
     exec: STANDARD_RIGHTS_EXECUTE | SYMBOLIC_LINK_QUERY,
