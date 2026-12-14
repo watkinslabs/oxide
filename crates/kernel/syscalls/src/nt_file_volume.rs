@@ -7,6 +7,7 @@
 use crate::nt_file_volume_abi::{attribute_information, encode, fs_type_of_magic, volume_information, FileDevice,
     FILE_FS_ATTRIBUTE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use crate::nt_mount_mgr::MOUNTMGR_FS_TYPE_NTFS;
+use sched::nt_object::NtFsDevice;
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
@@ -23,6 +24,24 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let object = match table.get_checked(native, None, crate::nt_file_volume_abi::VOLUME_QUERY_ACCESS) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.device_file().is_some() { return crate::nt_driver_io::volume(cur, &object, io_status, information, length, class); }
+    if let Some(NtFsDevice::Volume(index)) = object.fs_device() {
+        let roots = crate::nt_file_name_vfs::drive_roots();
+        let Some(volume) = crate::nt_mount_mgr::drive_volume(index, &roots) else {
+            return finish(io_status, STATUS_INVALID_HANDLE, 0);
+        };
+        let drive = crate::nt_mount_mgr::drive_info(
+            &volume,
+            |root, name, cap| crate::nt_device_io::read_root_file(cur, root, name, cap),
+        );
+        let (status, payload) = match class {
+            FILE_FS_VOLUME_INFORMATION => volume_information(length, || Some(drive.clone())),
+            FILE_FS_ATTRIBUTE_INFORMATION => attribute_information(length, || drive.fs_type),
+            _ => return u64::from(crate::nt_pipe_info::unanswered_status(class, length)),
+        };
+        if status != STATUS_SUCCESS { return finish(io_status, status, 0); }
+        if uaccess::copy_to_user(information, &payload).is_err() { return STATUS_ACCESS_VIOLATION; }
+        return finish(io_status, STATUS_SUCCESS, payload.len() as u64);
+    }
     if object.pipe_endpoint().is_some() {
         let record = match crate::nt_pipe_info::volume_information(class, length) { Ok(record) => record, Err(status) => return u64::from(status) };
         if uaccess::copy_to_user(information, &record).is_err() { return STATUS_ACCESS_VIOLATION; }

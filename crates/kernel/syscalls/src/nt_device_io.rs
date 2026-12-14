@@ -35,7 +35,9 @@ pub(crate) fn device_named(attrs: u64, path: &str, table: &sched::nt_object::NtH
 pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, sharing: u32, options: u32, rejects_existing: bool,
                               attrs: u64, root: u64, raw: &str) -> Option<u64> {
     use crate::nt_file_status::{dos_device_status, DosDeviceObject};
-    if root != 0 || !crate::nt_path::names_dos_device_object(raw) { return None; }
+    if root != 0 { return None; }
+    let drive = crate::nt_dos_drive::drive_device_index(raw);
+    if !crate::nt_path::names_dos_device_object(raw) && !crate::nt_dos_drive::names_physical_drive(raw) && drive.is_none() { return None; }
     // Volume links are DOS names for a filesystem volume, not object-manager
     // device handles. Let object_path_with_root() respell them on the owning
     // drive so the VFS filesystem remains the open owner; the generic object
@@ -49,6 +51,18 @@ pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, shar
         let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else {
             return Some(STATUS_INVALID_PARAMETER);
         };
+        if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
+            let _ = table.close(handle);
+            return Some(STATUS_INVALID_PARAMETER);
+        }
+        return Some(STATUS_SUCCESS);
+    }
+    if let Some(index) = drive {
+        if !crate::nt_file_name_vfs::drive_roots().iter().any(|root| root.index == index) { return Some(STATUS_OBJECT_NAME_NOT_FOUND); }
+        if rejects_existing { return Some(STATUS_OBJECT_NAME_COLLISION); }
+        let table = cur.thread_group.nt_handles();
+        let object = table.new_fs_device_file(sched::nt_object::NtFsDevice::Volume(index), options);
+        let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else { return Some(STATUS_INVALID_PARAMETER); };
         if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
             let _ = table.close(handle);
             return Some(STATUS_INVALID_PARAMETER);
@@ -140,7 +154,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let mount_manager = matches!(target, ControlOwner::FsDevice(sched::nt_object::NtFsDevice::MountManager))
         || sched::nt_object::object_name(&object).as_deref() == Some(sched::nt_object::MOUNT_MANAGER_DEVICE);
     let physical_drive = matches!(target, ControlOwner::FsDevice(sched::nt_object::NtFsDevice::PhysicalDrive));
-    if console.is_none() && !mount_manager && !physical_drive {
+    let volume = match target { ControlOwner::FsDevice(sched::nt_object::NtFsDevice::Volume(index)) => Some(index), _ => None };
+    if console.is_none() && !mount_manager && !physical_drive && volume.is_none() {
         return Some(STATUS_INVALID_DEVICE_REQUEST);
     }
     let (input_length, output_length) = (request.input_length as usize, request.output_length as usize);
@@ -162,6 +177,15 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if !reply.output.is_empty() && uaccess::copy_to_user(request.output, &reply.output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
         let status = u64::from(reply.status);
         crate::nt_file::write_io_status(request.io_status, status, reply.output.len() as u64);
+        crate::nt_file::signal_io_event(&cur, request.event);
+        return Some(status);
+    }
+    if volume.is_some() {
+        let Some(disk) = block::registry::snapshot().first().cloned() else { return Some(STATUS_OBJECT_NAME_NOT_FOUND); };
+        let reply = crate::nt_volume_device::ioctl(request.code, output_length, &disk);
+        if !reply.output.is_empty() && uaccess::copy_to_user(request.output, &reply.output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        let status = u64::from(reply.status);
+        if !reply.preserve_io_status { crate::nt_file::write_io_status(request.io_status, status, reply.information); }
         crate::nt_file::signal_io_event(&cur, request.event);
         return Some(status);
     }

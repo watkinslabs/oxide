@@ -42,6 +42,7 @@ pub fn normalize_path(raw: &str) -> Option<String> {
     if raw.chars().any(|c| c == '\0') { return None; }
     let path = raw.replace('\\', "/");
     let dos = path.strip_prefix("/??/").or_else(|| path.strip_prefix("/DosDevices/"));
+    let dos_namespace = dos.is_some();
     if let Some(unix) = dos.and_then(unix_namespace_path) { return lexical_normalize(&unix); }
     let path = dos.unwrap_or(&path);
     let path = if path.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC/")) {
@@ -52,6 +53,11 @@ pub fn normalize_path(raw: &str) -> Option<String> {
     } else { path };
     if path.starts_with("//") { return normalize_unc(&path[2..]); }
     let bytes = path.as_bytes();
+    if dos_namespace && bytes.len() == 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        let mut translated = String::from("/windows/");
+        translated.push((bytes[0] as char).to_ascii_lowercase());
+        return lexical_normalize(&translated);
+    }
     if bytes.len() >= 2 && bytes[1] == b':' {
         if !bytes[0].is_ascii_alphabetic() || bytes.get(2) != Some(&b'/') {
             return None;
@@ -372,6 +378,8 @@ mod tests {
         assert_eq!(normalize_absolute_path(r"\??\unixfoo\etc"), None);
         assert_eq!(normalize_absolute_path(r"\??\unix"), None);
         assert_eq!(normalize_path(r"\??\Z:\").as_deref(), Some("/windows/z"));
+        assert_eq!(normalize_path(r"\??\C:").as_deref(), Some("/windows/c"));
+        assert_eq!(normalize_path(r"\DosDevices\c:").as_deref(), Some("/windows/c"));
         assert_eq!(normalize_path(r"unix\etc").as_deref(), Some("unix/etc"));
     }
 }

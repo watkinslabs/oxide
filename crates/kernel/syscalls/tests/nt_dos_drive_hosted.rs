@@ -132,6 +132,14 @@ fn unix_root_drive_is_enumerated_and_browsable() {
 }
 
 #[test]
+fn bare_dos_drive_root_is_distinct_from_a_drive_relative_path() {
+    assert_eq!(nt_dos_drive::drive_device_index(r"\??\C:"), Some(2));
+    assert_eq!(nt_dos_drive::drive_device_index(r"\DosDevices\c:"), Some(2));
+    assert_eq!(nt_dos_drive::drive_device_index(r"\??\C:\windows"), None);
+    assert_eq!(nt_dos_drive::drive_device_index("C:relative"), None);
+}
+
+#[test]
 fn drive_names_are_single_letters() {
     assert_eq!(nt_dos_drive::drive_index("c"), Some(2));
     assert_eq!(nt_dos_drive::drive_index("Z"), Some(25));
