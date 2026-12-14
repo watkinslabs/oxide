@@ -874,20 +874,20 @@ fn dispatch_service(call: NtCall) -> u64 {
                 Ok(request) => request,
                 Err(refusal) => return crate::nt_memory_args::admission_refusal_status(refusal),
             };
+            if let Some((lowest, highest, alignment)) = allocate_requirements {
+                if crate::nt_memory_args::address_requirements_base_refused(requested_base, lowest, highest, alignment) {
+                    return STATUS_INVALID_PARAMETER;
+                }
+            }
             let request = if let Some((lowest, highest, alignment)) = allocate_requirements {
                 match request.op {
                     elf_load::nt_memory::request::AllocOp::Region { base: None, .. } =>
-                        elf_load::nt_memory::request::with_address_requirements(request, lowest, highest, alignment),
-                    elf_load::nt_memory::request::AllocOp::Region { base: Some(base), .. } => {
-                        let end = match base.checked_add(request.size).and_then(|end| end.checked_sub(1)) {
-                            Some(end) => end,
-                            None => return STATUS_INVALID_PARAMETER,
-                        };
-                        if (lowest != 0 && base < lowest) || (highest != 0 && end > highest) {
-                            return STATUS_INVALID_PARAMETER;
-                        }
-                        request
-                    }
+                        elf_load::nt_memory::request::with_address_requirements(request, lowest, highest,
+                            if alignment == 0 { crate::nt_memory_args::ALLOCATION_GRANULARITY } else { alignment }),
+                    // Address requirements select a placement window for a
+                    // new allocation; the native contract refuses a caller-
+                    // supplied base instead of treating it as another window.
+                    elf_load::nt_memory::request::AllocOp::Region { base: Some(_), .. } => request,
                     _ => return STATUS_INVALID_PARAMETER,
                 }
             } else { request };

@@ -3245,3 +3245,16 @@ the two downstream invalid-status failures; remaining early VM work is the
 single address-requirements case at `virtual.c:958`, followed by stack guard
 growth and section-map behavior.
 Raw evidence: `/home/nd/oxide/lane-scratch/B4330-nt-release-interior-size/`.
+
+## B4340–B4341 NT address-requirements base contract — 2026-12-14
+
+| run | oxide outcome | baseline | significance |
+|---|---|---|---|
+| B4340 | 3 failures; line 958 fixed, line 983 first | pass | clean-cache run verified the supplied-base refusal |
+| B4341 | 4 failures; line 983 remained first | pass | zero alignment preserved; stack guard failures follow |
+
+The dispatch now preserves `Alignment=0` as unspecified and rejects a
+non-NULL base only when low/high/alignment requirements are nonzero, matching
+the reference admission order. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4340-line958-gcc-vdso/` and
+`/home/nd/oxide/lane-scratch/B4341-line958-alignment-zero/`.

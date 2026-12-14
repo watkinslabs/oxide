@@ -17,6 +17,14 @@ fn a_zero_count_admits_the_call_whatever_the_frame_word_held() {
 }
 
 #[test]
+fn address_requirements_keep_zero_alignment_as_the_default_form() {
+    assert!(address_requirements_base_refused(0x10000, 0, 0x20000fff, 0));
+    assert!(address_requirements_base_refused(0x10000, 0, 0, 0x10000));
+    assert!(!address_requirements_base_refused(0x10000, 0, 0, 0));
+    assert!(!address_requirements_base_refused(0, 0, 0x20000fff, 0x10000));
+}
+
+#[test]
 fn an_allocation_type_is_the_low_half_of_its_frame_word() {
     assert_eq!(allocation_type(STALE_HIGH | 0x0010_0000), 0x0010_0000);
     assert_eq!(map_view_allocation_type_refusal(STALE_HIGH | 0x0010_0000, false), None,
