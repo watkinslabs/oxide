@@ -2,6 +2,7 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
+use alloc::string::String;
 use syscall::nt::{NtCall, NtService};
 use crate::nt_handle_flag_info as hfi;
 
@@ -124,7 +125,7 @@ fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, r
             return query_file_name(&name, output, length, return_length, false);
         }
     }
-    let name = sched::nt_object::object_name(object).unwrap_or_default();
+    let name = query_object_name(object);
     if name.is_empty() {
         if return_length != 0 && uaccess::put_user_u32(return_length, OBJECT_NAME_HEADER_BYTES as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
         if length < OBJECT_NAME_HEADER_BYTES { return Some(STATUS_INFO_LENGTH_MISMATCH); }
@@ -145,6 +146,20 @@ fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, r
     for (index, unit) in units.iter().enumerate() { buffer[OBJECT_NAME_HEADER_BYTES + index * 2..OBJECT_NAME_HEADER_BYTES + index * 2 + 2].copy_from_slice(&unit.to_ne_bytes()); }
     if uaccess::copy_to_user(output, &buffer).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     Some(STATUS_SUCCESS)
+}
+
+/// Window-station objects are globally named, while a desktop handle's
+/// `ObjectNameInformation` is the desktop-relative `\Name` in the native
+/// contract.  The namespace still owns the canonical full path for lookup;
+/// only this metadata presentation is relative for desktops.
+fn query_object_name(object: &sched::nt_object::NtObject) -> String {
+    let Some(path) = sched::nt_object::object_name(object) else { return String::new(); };
+    if object.kind() != sched::nt_object::NtObjectType::Desktop { return path; }
+    let Some(leaf) = path.rsplit('\\').next().filter(|leaf| !leaf.is_empty()) else { return String::new(); };
+    let mut name = String::new();
+    name.push('\\');
+    name.push_str(leaf);
+    name
 }
 
 /// File-object name reply: a buffer holding the header but not the whole
