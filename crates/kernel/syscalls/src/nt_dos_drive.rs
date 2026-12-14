@@ -156,6 +156,18 @@ fn strip_prefix_ignore_case<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
 /// behind `volume_drive_path` is worth running. # C: O(1)
 pub fn names_volume_device(raw: &str) -> bool {
     VOLUME_NAME_PREFIXES.iter().any(|prefix| strip_prefix_ignore_case(raw, prefix).is_some())
+        || strip_prefix_ignore_case(raw, r"\\.\Volume{").is_some()
+}
+
+/// Volume index named by a bare volume-device or volume-GUID link. # C: O(drives)
+pub fn volume_device_index(raw: &str, roots: &[DriveRoot]) -> Option<u8> {
+    crate::nt_mount_mgr::volumes(roots).into_iter().find_map(|volume| {
+        let guid = volume.guid_link.strip_prefix(crate::nt_mount_mgr::NT_LINK_PREFIX).unwrap_or(&volume.guid_link);
+        let dos_guid = format!("{}{}", crate::nt_mount_mgr::DOS_DEVICES_LINK_PREFIX, guid);
+        let win32_guid = format!(r"\\.\{guid}");
+        let names = [volume.device, volume.guid_link, dos_guid, win32_guid];
+        names.iter().any(|name| raw.eq_ignore_ascii_case(name)).then_some(volume.index)
+    })
 }
 
 /// Whether `raw` names the first physical disk in the DOS device namespace. # C: O(1)
@@ -180,9 +192,26 @@ pub fn drive_device_index(raw: &str) -> Option<u8> {
 pub fn volume_drive_path(raw: &str, roots: &[DriveRoot]) -> Option<String> {
     for volume in crate::nt_mount_mgr::volumes(roots) {
         let guid = volume.guid_link.strip_prefix(crate::nt_mount_mgr::NT_LINK_PREFIX).unwrap_or(&volume.guid_link);
-        let names = [volume.device.clone(), volume.guid_link.clone(), format!("{}{guid}", crate::nt_mount_mgr::DOS_DEVICES_LINK_PREFIX)];
+        let names = [volume.device.clone(), volume.guid_link.clone(), format!("{}{guid}", crate::nt_mount_mgr::DOS_DEVICES_LINK_PREFIX), format!(r"\\.\{guid}")];
         let rest = names.iter().find_map(|name| strip_prefix_ignore_case(raw, name).filter(|rest| rest.starts_with('\\')));
         if let Some(rest) = rest { return Some(format!("{}{}{rest}", crate::nt_mount_mgr::NT_LINK_PREFIX, drive_link_name(volume.index))); }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{volume_device_index, volume_drive_path, names_volume_device, DriveRoot};
+
+    fn roots() -> [DriveRoot; 1] { [DriveRoot { index: 2, path: "/windows/c".into() }] }
+
+    #[test]
+    fn bare_volume_aliases_resolve_to_their_volume_owner() {
+        let roots = roots();
+        assert!(names_volume_device(r"\\.\Volume{00000000-0000-0000-0000-000000000043}"));
+        assert_eq!(volume_device_index(r"\\.\Volume{00000000-0000-0000-0000-000000000043}", &roots), Some(2));
+        assert_eq!(volume_device_index(r"\??\Volume{00000000-0000-0000-0000-000000000043}", &roots), Some(2));
+        assert_eq!(volume_drive_path(r"\\.\Volume{00000000-0000-0000-0000-000000000043}\users", &roots),
+            Some(r"\??\C:\users".into()));
+    }
 }
