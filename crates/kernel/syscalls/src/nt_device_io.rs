@@ -36,6 +36,11 @@ pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, shar
                               attrs: u64, root: u64, raw: &str) -> Option<u64> {
     use crate::nt_file_status::{dos_device_status, DosDeviceObject};
     if root != 0 || !crate::nt_path::names_dos_device_object(raw) { return None; }
+    // Volume links are DOS names for a filesystem volume, not object-manager
+    // device handles. Let object_path_with_root() respell them on the owning
+    // drive so the VFS filesystem remains the open owner; the generic object
+    // walk would stop at the published symbolic link instead.
+    if crate::nt_dos_drive::names_volume_device(raw) { return None; }
     let table = cur.thread_group.nt_handles();
     let object = crate::nt_directory::resolve_object_path(attrs, &table).ok().and_then(|path| sched::nt_object::lookup_named(&path));
     let found = match &object {
