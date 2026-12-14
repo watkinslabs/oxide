@@ -2916,3 +2916,16 @@ ordering. The focused lane fell from 49 to 41 failures; the next first
 failure is the independent object-name status case at `om.c:1501`. Hosted
 pipe-name and registry request tests passed. No ext4 files changed. Raw
 evidence: `/home/nd/oxide/lane-scratch/B4272-nt-registry-name-contract-v1`.
+
+## B4273 NT object-device status propagation — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 40/1 | 0/1 | 7,741 / 7,738 |
+
+Object-manager file opens now preserve resolver errors when an object name is
+not a device, instead of discarding the error and falling through to the VFS.
+This restores `STATUS_OBJECT_NAME_INVALID` for an existing object named with a
+trailing separator at `om.c:1501`. The focused lane fell from 41 to 40
+failures with no crash or timeout. No ext4 files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4273-nt-object-file-status-v1`.
