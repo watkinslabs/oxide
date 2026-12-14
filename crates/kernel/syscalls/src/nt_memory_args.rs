@@ -48,6 +48,28 @@ pub const AT_ROUND_TO_PAGE: u32 = 0x4000_0000;
 /// # C: O(1)
 pub fn extended_parameters_admitted(_parameters: u64, count: u64) -> bool { ulong(count) == 0 }
 
+/// Validate the small extended-parameter subset the native VM owner can
+/// consume. Attribute-flags entries with no flags are a real no-op; duplicate
+/// types and every unowned type remain refused before allocation begins.
+#[cfg(target_os = "oxide-kernel")]
+pub fn extended_parameters_admitted_user(parameters: u64, count: u64) -> bool {
+    let count = ulong(count) as usize;
+    if count == 0 { return true; }
+    if parameters == 0 || count > 16 { return false; }
+    let mut seen = 0u32;
+    for index in 0..count {
+        let Some(offset) = (index as u64).checked_mul(16) else { return false; };
+        let Some(address) = parameters.checked_add(offset) else { return false; };
+        let Ok(header) = uaccess::get_user_u64(address) else { return false; };
+        let Some(value_address) = address.checked_add(8) else { return false; };
+        let Ok(value) = uaccess::get_user_u64(value_address) else { return false; };
+        let kind = (header & 0xff) as u32;
+        if kind != 5 || seen & (1 << kind) != 0 || value != 0 { return false; }
+        seen |= 1 << kind;
+    }
+    true
+}
+
 /// The allocation type a view is mapped with, from its frame word. # C: O(1)
 pub fn allocation_type(raw: u64) -> u32 { ulong(raw) as u32 }
 

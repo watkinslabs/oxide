@@ -245,6 +245,24 @@ fn the_basic_record_places_every_field_where_a_64_bit_query_reads_it() {
     assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 0x0100_0000, "a view of an image is an image region");
 }
 
+#[test]
+fn the_region_record_reports_extent_protection_and_commit_size() {
+    let info = NtMemoryInfo {
+        base: UserVirtAddr::new(0x4000_1000).unwrap(), allocation_base: UserVirtAddr::new(0x4000_0000).unwrap(),
+        size: 0x3000, protection: VmaProt::READ, may_protection: VmaProt::READ | VmaProt::WRITE,
+        committed: true, mapped_view: false, image_view: false, protect_word: 0x02, allocation_word: 0x04,
+    };
+    let bytes = encode_region_information(&info);
+    assert_eq!(bytes.len(), REGION_INFORMATION_BYTES);
+    assert_eq!(u64::from_le_bytes(bytes[0..8].try_into().unwrap()), 0x4000_0000);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0x04);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0);
+    assert_eq!(u64::from_le_bytes(bytes[16..24].try_into().unwrap()), 0x3000);
+    assert_eq!(u64::from_le_bytes(bytes[24..32].try_into().unwrap()), 0x3000);
+    let reserved = encode_region_information(&NtMemoryInfo { committed: false, ..info });
+    assert_eq!(u64::from_le_bytes(reserved[24..32].try_into().unwrap()), 0);
+}
+
 /// A mapped image, a mapped data section and a private allocation are
 /// three different kinds of region, and native code that walks modules
 /// selects on exactly that word.
