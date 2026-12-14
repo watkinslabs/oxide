@@ -118,7 +118,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             request.output, request.output_length as usize, report));
     }
     let console = object.condrv().cloned();
-    if console.is_none() && sched::nt_object::object_name(&object).as_deref() != Some(sched::nt_object::MOUNT_MANAGER_DEVICE) {
+    let mount_manager = matches!(target, ControlOwner::FsDevice(sched::nt_object::NtFsDevice::MountManager))
+        || sched::nt_object::object_name(&object).as_deref() == Some(sched::nt_object::MOUNT_MANAGER_DEVICE);
+    if console.is_none() && !mount_manager {
         return Some(STATUS_INVALID_DEVICE_REQUEST);
     }
     let (input_length, output_length) = (request.input_length as usize, request.output_length as usize);
@@ -138,7 +140,12 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         &crate::nt_file_name_vfs::drive_roots(), |root, name, cap| read_root_file(&cur, root, name, cap));
     if !reply.output.is_empty() && uaccess::copy_to_user(request.output, &reply.output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
     let status = u64::from(reply.status);
-    crate::nt_file::write_io_status(request.io_status, status, reply.output.len() as u64);
+    // Mount-manager request validation is a preflight: malformed input or an
+    // undersized output buffer returns before an IRP is accepted, preserving
+    // the caller's IO_STATUS_BLOCK exactly as the native device does.
+    if status != u64::from(crate::nt_mount_mgr::STATUS_INVALID_PARAMETER) {
+        crate::nt_file::write_io_status(request.io_status, status, reply.output.len() as u64);
+    }
     crate::nt_file::signal_io_event(&cur, request.event);
     Some(status)
 }
