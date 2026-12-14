@@ -2888,3 +2888,17 @@ fell from 57 to 56 failures; the next first failure is the independent handle
 clearing case at `om.c:197`. The namespace regression test passed. No ext4
 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4270-nt-om-casefold-v3`.
+
+## B4271 NT output-handle clearing and root object names — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 49/1 | 0/1 | 7,741 / 7,738 |
+
+Native file create/open now clears a caller's output handle before validation,
+and object-manager root names preserve the namespace root instead of trimming
+its only separator. The focused lane fell from 54 to 49 failures; the next
+first failure is the independent named-pipe name-validation case at `om.c:933`.
+The named-create regression and the required target checks are part of this
+batch. No ext4 files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4271-nt-file-clear-v6`.

@@ -351,6 +351,7 @@ fn native_create(call: NtCall) -> u64 {
     let Some(request) = crate::nt_file_args::native_create(args, share, disposition, options) else {
         return STATUS_INVALID_PARAMETER;
     };
+    if let Err(status) = crate::nt_named_object::clear_handle(request.handle_out) { return status; }
     let Some(disposition) = CreateDisposition::decode(request.disposition) else { return STATUS_INVALID_PARAMETER; };
     let status = open_path(cur, request.handle_out, request.desired, request.attributes,
         request.options, request.share, request.file_attributes, disposition, request.io_status);
@@ -366,6 +367,7 @@ fn native_open(call: NtCall) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
     let Some(request) = crate::nt_file_args::native_open(args) else { return STATUS_INVALID_PARAMETER; };
+    if let Err(status) = crate::nt_named_object::clear_handle(request.handle_out) { return status; }
     let status = open_path(cur, request.handle_out, request.desired, request.attributes,
         request.options, request.share, 0, CreateDisposition::Open, request.io_status);
     if request.io_status != 0 {

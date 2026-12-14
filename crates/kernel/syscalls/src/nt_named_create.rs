@@ -95,7 +95,7 @@ pub(crate) fn resolve_joined(root: Option<sched::nt_object::NsName>, name: &str,
     // the empty final element invalid, while a missing leaf makes the path
     // incomplete.
     let trailing_separator = name.ends_with('\\') && name != "\\";
-    let name = name.strip_suffix('\\').unwrap_or(name);
+    let name = if trailing_separator { name.strip_suffix('\\').unwrap_or(name) } else { name };
     use sched::nt_object::NsName;
     let joined = match root {
         None => NsName::Absolute(crate::nt_directory_abi::join_path(None, name)?),
