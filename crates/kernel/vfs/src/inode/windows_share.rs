@@ -15,6 +15,7 @@ pub const FILE_EXECUTE: u32 = 0x0020;
 pub const DELETE: u32 = 0x0001_0000;
 pub const GENERIC_READ: u32 = 0x8000_0000;
 pub const GENERIC_WRITE: u32 = 0x4000_0000;
+pub const GENERIC_EXECUTE: u32 = 0x2000_0000;
 pub const GENERIC_ALL: u32 = 0x1000_0000;
 pub const SHARE_READ: u32 = 0x1;
 pub const SHARE_WRITE: u32 = 0x2;
@@ -105,6 +106,7 @@ fn ordinary_access(access: u32) -> u32 {
     (access & (READ_ACCESS | WRITE_ACCESS | DELETE))
         | if access & GENERIC_READ != 0 { READ_ACCESS } else { 0 }
         | if access & GENERIC_WRITE != 0 { WRITE_ACCESS } else { 0 }
+        | if access & GENERIC_EXECUTE != 0 { READ_ACCESS } else { 0 }
         | if access & GENERIC_ALL != 0 { ALL_ACCESS } else { 0 }
 }
 
