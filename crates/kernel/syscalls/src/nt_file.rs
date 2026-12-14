@@ -678,6 +678,19 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         Some((Ok(syntax), _)) => syntax,
         None => Default::default(),
     };
+    // An empty name rooted at a reparse-point directory is not an open of the
+    // reparse target. Native NT rejects this form as invalid reparse data;
+    // accepting it would attach delete-on-close to the target and later remove
+    // the directory behind the link instead of the link itself.
+    if let Some((root, raw)) = object_name(attrs) {
+        if raw.is_empty() && root != 0 && options & crate::nt_reparse_path::FILE_OPEN_REPARSE_POINT == 0 {
+            if let Some(object) = cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0) {
+                if object.file().is_some_and(|file| file.inode().reparse_tag() != 0) {
+                    return STATUS_IO_REPARSE_DATA_INVALID;
+                }
+            }
+        }
+    }
     if let Some(status) = object_name(attrs).and_then(|(root, raw)| crate::nt_device_io::open_dos_device(cur, output,
         desired, sharing, options, disposition.rejects_existing(), attrs, root, &raw)) { return inherit_on_success(cur, status, output, attrs); }
     // Native object names do not have a VFS spelling. Resolve a device below
@@ -784,8 +797,9 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             }
             let mut parent_flags = crate::nt_path::windows_lookup_flags();
             parent_flags.parent = true;
-            let Ok(parent) = crate::pathresolve::resolve_parent_at_flags(crate::pathresolve::AT_FDCWD, &path, parent_flags) else {
-                return crate::nt_file_status::STATUS_OBJECT_PATH_NOT_FOUND;
+            let parent = match crate::pathresolve::resolve_parent_at_flags(crate::pathresolve::AT_FDCWD, &path, parent_flags) {
+                Ok(parent) => parent,
+                Err(_) => return crate::nt_file_status::STATUS_OBJECT_PATH_NOT_FOUND,
             };
             let Some(name) = parent.last_component.clone() else { return STATUS_INVALID_PARAMETER; };
             let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &crate::pathresolve::current_cred(), umask: cur.umask() as u16 };

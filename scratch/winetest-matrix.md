@@ -2861,3 +2861,17 @@ lane falls from 87 to 58 failures; custom-tag and symlink routing failures at
 No ext4 image files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4268-nt-reparse-symlink-v3`.
 
+## B4269 NT empty-name reparse-root lifecycle — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:file | 54/2 | 54/2 | 2,933 / 2,940 |
+
+An empty rooted NT name beneath a reparse-point directory now returns
+`STATUS_IO_REPARSE_DATA_INVALID` instead of opening the reparse target. This
+prevents delete-on-close from removing the target directory and restores the
+link-vs-target lifecycle cases that follow. The focused lane fell from 58 to
+the Wine-equivalent 54 failures, with no Oxide-only failure delta. Both target
+checks passed. No ext4 image files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4269-empty-reparse-fix-v2`.
+
