@@ -9,10 +9,11 @@ const NAME: [u16; 2] = [0x0041, 0x0042];
 
 #[test]
 fn every_documented_information_class_is_admitted_and_no_other() {
-    for (raw, class) in [(0, ValueClass::Basic), (1, ValueClass::Full), (2, ValueClass::Partial), (3, ValueClass::PartialAlign64)] {
+    for (raw, class) in [(0, ValueClass::Basic), (1, ValueClass::Full), (2, ValueClass::Partial), (4, ValueClass::PartialAlign64)] {
         assert_eq!(ValueClass::from_raw(raw), Some(class));
     }
-    assert_eq!(ValueClass::from_raw(4), None);
+    assert_eq!(ValueClass::from_raw(3), None);
+    assert_eq!(ValueClass::from_raw(5), None);
     for (raw, class) in [(0, KeyClass::Basic), (1, KeyClass::Node), (2, KeyClass::Full), (3, KeyClass::Name), (4, KeyClass::Cached)] {
         assert_eq!(KeyClass::from_raw(raw), Some(class));
     }
