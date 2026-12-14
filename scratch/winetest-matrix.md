@@ -2734,3 +2734,18 @@ bare `\\.\\c:` open at `volume.c:632` (error 87). Both x86_64 and aarch64
 target checks passed. No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/winetest/run`.
 
+## B4260 NT bare DOS-drive volume owner — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| kernel32:volume | 0/2 | 0/1 | 467 / 763 |
+
+Bare `\\.\C:` / `\??\C:` roots now open as the owning NT volume device,
+with volume information routed through the mount-manager drive record and
+volume disk extents through the canonical block registry. The missing-drive
+DOS namespace status also matches Wine (`ERROR_FILE_NOT_FOUND`). The focused
+lane is clean: 467 checks, 0 failures, 2 expected skips. Both x86_64 and
+aarch64 target checks and all three hosted DOS-drive tests passed. No ext4
+implementation files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/winetest/run`.
+

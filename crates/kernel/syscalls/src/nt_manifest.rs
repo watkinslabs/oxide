@@ -125,6 +125,8 @@ mod nt_device_control;
 mod nt_device_io;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_physical_drive;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_volume_device;
 // Windows socket server (`\Device\Afd` sockets): ABI ungated, server gated.
 mod nt_afd;
 mod nt_condrv_policy;

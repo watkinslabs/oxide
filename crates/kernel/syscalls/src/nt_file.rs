@@ -647,6 +647,13 @@ fn parent_resolves(path: &str) -> bool {
 /// missing path a search must keep walking past. # C: O(path length)
 pub(crate) fn lookup_failure_status(path: &str, rv: i64) -> u64 {
     if rv.unsigned_abs() as i32 == Errno::Enoent.as_i32() {
+        // A missing DOS drive link is a missing object, not a missing path
+        // component.  The distinction is observable after DefineDosDevice
+        // removes a temporary drive mapping.
+        if path.strip_prefix("/windows/").and_then(|rest| rest.split('/').next())
+            .is_some_and(|drive| drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic()) {
+            return crate::nt_file_status::STATUS_OBJECT_NAME_NOT_FOUND;
+        }
         return crate::nt_file_status::missing_status(parent_resolves(path));
     }
     crate::nt_file_policy::status_from_errno(rv)
