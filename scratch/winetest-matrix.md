@@ -3201,3 +3201,17 @@ the pre-existing stack/region-accounting failures. The harness still reports
 the unit as lost because the parent summary is absent; this is partial P0 VM
 progress, not completion. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4322-nt-virtual-address-requirements/report.md`.
+
+## B4324 NT native-thread stack maximum protection — 2026-12-14
+
+| unit | oxide outcome | baseline outcome | checks |
+|---|---:|---:|---:|
+| ntdll:virtual | crash/cascade; stack protection failures reduced | pass | 0 / 2,548 |
+
+The native-thread factory stack in `nt_rtl/native_thread/lifecycle.rs` now
+declares RW maximum protection instead of inheriting the generic RWX mmap
+default. The focused run removed the initial `AllocationProtect 0x40` versus
+`0x4` failures at `virtual.c:1152` and `1173`; remaining failures are stack
+reserved/committed growth and guard-region accounting, plus later mappings.
+Raw evidence:
+`/home/nd/oxide/lane-scratch/B4324-nt-native-stack-may/report.md`.
