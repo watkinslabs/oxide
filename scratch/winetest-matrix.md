@@ -3283,3 +3283,36 @@ Map-view extended parameters now admit the address-requirements entry, return
 the requested bounds/alignment, and refuse non-NULL bases with non-default
 requirements. Raw evidence: `/home/nd/oxide/lane-scratch/B4345-mapview-ex-requirements/`
 and `/home/nd/oxide/lane-scratch/B4346-mapview-base-admission/`.
+
+## B4348 Full Wine matrix — 2026-12-14
+
+The parallel B4347 attempt is excluded: the guest OOM killer terminated the
+shared user session. B4348 reran the same 233 units serially and completed
+without OOM; raw report and logs:
+`/home/nd/oxide/lane-scratch/B4348-full-wine-serial/`.
+
+| module | units | oxide pass/fail/crash/timeout | Wine pass/fail/crash/timeout |
+|---|---:|---:|---:|
+| ntdll | 27 | 16/8/3/0 | 22/4/1/0 |
+| kernel32 | 33 | 11/17/3/2 | 27/6/0/0 |
+| kernelbase | 6 | 5/1/0/0 | 6/0/0/0 |
+| advapi32 | 12 | 10/2/0/0 | 11/1/0/0 |
+| user32 | 24 | 6/12/3/3 | 20/4/0/0 |
+| gdi32 | 14 | 8/6/0/0 | 14/0/0/0 |
+| ole32 | 14 | 10/2/1/1 | 14/0/0/0 |
+| oleaut32 | 10 | 8/2/0/0 | 10/0/0/0 |
+| shell32 | 19 | 8/7/2/2 | 14/5/0/0 |
+| comctl32 | 29 | 12/12/1/4 | 29/0/0/0 |
+| comdlg32 | 5 | 3/0/0/2 | 5/0/0/0 |
+| rpcrt4 | 6 | 6/0/0/0 | 6/0/0/0 |
+| shlwapi | 11 | 11/0/0/0 | 10/1/0/0 |
+| msvcrt | 13 | 10/2/0/1 | 13/0/0/0 |
+| ucrtbase | 8 | 6/2/0/0 | 8/0/0/0 |
+| version | 2 | 1/1/0/0 | 2/0/0/0 |
+| **total** | **233** | **131/74/13/15** | **211/21/1/0** |
+
+The next foundational priority is filesystem/path state: `ntdll:file` (270
+excess checks), `ntdll:directory` (159), and the `kernel32` path/volume/
+directory failures that cascade into shell and UI tests. This full pass also
+confirms RPC and shlwapi are comparatively healthy; GDI is no longer the only
+active workstream.
