@@ -254,6 +254,7 @@ pub(crate) const fn set_information_access(class: u32) -> u32 {
         // A hard link needs no right on the linked file.
         SET_INFO_LINK | SET_INFO_LINK_EX => 0,
         SET_INFO_POSITION => 0,
+        SET_INFO_VALID_DATA_LENGTH => SET_ACCESS_WRITE_DATA,
         _ => SET_ACCESS_WRITE_DATA,
     }
 }
@@ -299,6 +300,7 @@ const SET_INFO_RENAME: u32 = 10;
 const SET_INFO_DISPOSITION: u32 = 13;
 const SET_INFO_POSITION: u32 = 14;
 const SET_INFO_PIPE: u32 = 23;
+const SET_INFO_VALID_DATA_LENGTH: u32 = 39;
 const SET_ACCESS_WRITE_DATA: u32 = 0x0002;
 const SET_ACCESS_WRITE_ATTRIBUTES: u32 = 0x0100;
 const SET_ACCESS_DELETE: u32 = 0x0001_0000;
@@ -418,6 +420,7 @@ mod tests {
         assert_eq!(set_information_access(13), 0x0001_0000, "disposition");
         assert_eq!(set_information_access(20), 0x0002, "end of file");
         assert_eq!(set_information_access(19), 0x0002, "allocation");
+        assert_eq!(set_information_access(39), 0x0002, "valid data length");
         assert_ne!(READ_ONLY & set_information_access(20), set_information_access(20));
     }
 
