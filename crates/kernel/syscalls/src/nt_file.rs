@@ -682,6 +682,10 @@ pub(crate) fn lookup_failure_status(path: &str, rv: i64) -> u64 {
 
 fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: u32,
              sharing: u32, file_attributes: u32, disposition: CreateDisposition, io_status: u64) -> u64 {
+    // An NT file open with no requested right is denied; the handle policy
+    // still records SYNCHRONIZE for internally-created file objects, but that
+    // is not an admission rule for a user open.
+    if desired == 0 { return STATUS_ACCESS_DENIED; }
     // A name the kernel cannot decode is itself a failing open and must say so;
     // reporting only decodable ones leaves the worst case silent.
     let owner = cur.thread_group.leader_pid().tid as u64;

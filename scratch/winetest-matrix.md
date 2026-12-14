@@ -3027,3 +3027,17 @@ The focused lane fell from 17 to 14 failures with no crash or timeout; the
 three GLOBALROOT target cases at `om.c:2587` are cleared. The next first
 failure is the independent window-station/object case at `om.c:3658`. Raw
 evidence: `/home/nd/oxide/lane-scratch/B4280-nt-globalroot-query-v1`.
+
+## B4281 NT zero-access open admission — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 11/1 | 0/1 | 7,741 / 7,738 |
+
+User file opens requesting no rights now return `STATUS_ACCESS_DENIED`, while
+internally-created file handles retain their synchronization bookkeeping. The
+next-thread walk likewise exhausts zero-right candidates as
+`STATUS_NO_MORE_ENTRIES`. The focused lane fell from 14 to 11 failures with
+no crash or timeout; the remaining failures are all window-station/desktop
+cases beginning at `om.c:3769`. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4281-nt-zero-access-admission-v1`.

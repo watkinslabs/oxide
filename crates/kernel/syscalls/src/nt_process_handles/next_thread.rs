@@ -54,6 +54,9 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
         let target = match super::process_task(process, table, PROCESS_QUERY_INFORMATION_ACCESS) { Ok(target) => target, Err(status) => return status };
         target.tgid.load(core::sync::atomic::Ordering::Acquire)
     };
+    // Zero requested rights cannot produce a thread handle. The native walk
+    // therefore exhausts the candidate set and reports no-more-entries.
+    if access == 0 { return STATUS_NO_MORE_ENTRIES; }
     // A supplied previous position must name a thread this process can see;
     // its identity, not its position, is what orders the rest of the walk.
     let last = if last == 0 { None } else {
