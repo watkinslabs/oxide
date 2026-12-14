@@ -93,13 +93,24 @@ impl<K: Ord + Copy> KeyedWaitQueues<K> {
     pub fn has_queue(&self, key: K) -> bool { self.queues.lock().contains_key(&key) }
 
     fn prune(&self, key: K, queue: &Arc<WaitList>) {
-        // Retire empty one-shot queues.  Holding the map lock makes removal
-        // atomic with a new registrar selecting its queue; that registrar's
-        // Arc keeps the queue alive until its publication completes.
+        self.prune_if_idle(key, queue, WaitList::has_waiters);
+    }
+
+    fn prune_if_idle(&self, key: K, queue: &Arc<WaitList>, occupied: impl FnOnce(&WaitList) -> bool) {
         let mut queues = self.queues.lock();
         let mapped = queues.get(&key).is_some_and(|mapped| Arc::ptr_eq(mapped, queue));
-        if mapped && !queue.has_waiters() && Arc::strong_count(queue) == 2 {
-            queues.remove(&key);
-        }
+        // The map lock excludes new lookups, but a registrar can already
+        // hold a clone. Check for just the map and our reference FIRST.
+        // Otherwise a registrar can publish after an empty scan, drop its
+        // clone before the count, and leave a sleeper on a detached list.
+        if !mapped || Arc::strong_count(queue) != 2 { return; }
+        // Pair the relaxed count load with the registrar's release drop
+        // before inspecting its publication (including on weakly ordered CPUs).
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        if !occupied(queue) { queues.remove(&key); }
     }
 }
+
+#[cfg(test)]
+#[path = "keyed_wait/tests.rs"]
+mod tests;
