@@ -282,12 +282,15 @@ pub fn query(as_: &AddressSpace, address: UserVirtAddr) -> Result<NtMemoryInfo, 
 }
 
 /// Describe the free region beginning at an unmapped address.
-/// # C: O(N_vmas)
+/// # C: O(log N_vmas)
 pub fn query_free(as_: &AddressSpace, address: UserVirtAddr) -> Result<NtMemoryInfo, NtStatus> {
     let base = UserVirtAddr::new(address.as_u64() & !(PAGE as u64 - 1)).ok_or(NtStatus::InvalidParameter)?;
-    let end = as_.snapshot_vmas().into_iter()
-        .filter_map(|vma| (vma.start.as_u64() > base.as_u64()).then_some(vma.start.as_u64()))
-        .min().unwrap_or(hal::USER_VA_END);
+    let mut end = hal::USER_VA_END;
+    as_.walk_vmas_in(base.as_u64(), end, |vma| {
+        if vma.start <= base { return true; }
+        end = vma.start.as_u64();
+        false
+    });
     if end <= base.as_u64() { return Err(NtStatus::InvalidParameter); }
     Ok(NtMemoryInfo { base, allocation_base: UserVirtAddr::new(0).unwrap(), size: (end - base.as_u64()) as usize, protection: VmaProt::empty(), may_protection: VmaProt::empty(), committed: false, mapped_view: false, image_view: false, protect_word: 0, allocation_word: 0 })
 }

@@ -749,8 +749,7 @@ fn dispatch_remaining(call: NtCall) -> u64 {
                             } else {
                                 highest.checked_add(1).unwrap_or(hal::USER_VA_END).min(hal::USER_VA_END)
                             };
-                            let mapped: alloc::vec::Vec<(u64, u64)> = mm.snapshot_vmas().iter().map(|v| (v.start.as_u64(), v.end.as_u64())).collect();
-                            let Some(slot) = elf_load::nt_memory::free_slot(&mapped, requested_size, lowest, highest, alignment, false) else {
+                            let Some(slot) = elf_load::nt_memory::free_slot(&mm, requested_size, lowest, highest, alignment, false) else {
                                 return STATUS_NO_MEMORY;
                             };
                             let Some(slot) = hal::UserVirtAddr::new(slot) else { return STATUS_NO_MEMORY; };

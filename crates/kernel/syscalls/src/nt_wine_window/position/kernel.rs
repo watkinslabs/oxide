@@ -9,9 +9,9 @@ pub(crate) fn plan_current(args:&[u64;7])->Result<Option<Request>,()> {
     let mut owner=Current {request:None};
     if policy::set(&mut owner,args)==0 {Err(())}else{Ok(owner.request)}
 }
-/// Raw NtUserSetWindowPos ordinal 0x15a7, argc=7, BOOL result. # C: O(canonical windows + publication)
 // Both MoveWindow and SetWindowPos enter here. Keep the positioning plan
 // off the shared ordinal router's desktop-launch stack.
+/// Raw NtUserSetWindowPos ordinal 0x15a7, argc=7, BOOL result. # C: O(canonical windows + publication)
 #[inline(never)]
 pub(crate) fn set(args: &[u64;7]) -> u64 {
     if let Some(result)=crate::nt_window::position::route_for_current(args){return result;}
