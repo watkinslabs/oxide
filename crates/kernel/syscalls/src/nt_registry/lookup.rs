@@ -49,7 +49,7 @@ pub(super) fn key_name(attributes: u64, current: &sched::Task) -> Result<KeyTarg
     if uaccess::copy_from_user(&mut bytes, attributes).is_err() { return Err(STATUS_ACCESS_VIOLATION); }
     let record = key_attributes(&bytes)?;
     let open_link = crate::nt_registry_request::create_options(0, record.attributes);
-    let Some(units) = read_unicode_units(record.object_name) else { return Err(STATUS_INVALID_PARAMETER); };
+    let units = read_key_name_units(record.object_name)?;
     let name = Name::from_utf16(&units);
     match key_start(record.root, &name, &own_sid(current))? {
         KeyStart::Hive { root, name } => Ok(KeyTarget { root, relative: None, name, transport: current_transport().ok_or(STATUS_UNSUCCESSFUL)?, open_link }),
