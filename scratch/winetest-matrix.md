@@ -3185,3 +3185,19 @@ later virtual-memory checks, but the harness still classifies the unit as
 lost because no parent summary was emitted. This is progress in the P0 VM
 lane, not virtual-memory completeness. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4316-nt-virtual-extended/report.md`.
+
+## B4322 NT address-requirements placement owner — 2026-12-14
+
+| unit | oxide outcome | baseline outcome | checks |
+|---|---:|---:|---:|
+| ntdll:virtual | crash/cascade after 2 address-requirement status mismatches | pass | 0 / 2,548 |
+
+`NtAllocateVirtualMemoryEx` now consumes `MEM_ADDRESS_REQUIREMENTS`: default
+alignment, explicit power-of-two alignment, lowest/highest bounds, page-end
+validation, and supplied-base range checks are enforced by the request and
+placement owners. The focused run moved from the prior address-requirements
+failure set to only `virtual.c:958` and `virtual.c:1045`, then continued into
+the pre-existing stack/region-accounting failures. The harness still reports
+the unit as lost because the parent summary is absent; this is partial P0 VM
+progress, not completion. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4322-nt-virtual-address-requirements/report.md`.
