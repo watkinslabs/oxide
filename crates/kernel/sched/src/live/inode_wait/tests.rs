@@ -53,6 +53,39 @@ fn user_task(tid: u32) -> Arc<Task> {
     task
 }
 
+#[test]
+fn debugger_freeze_cannot_consume_a_kernel_rwsem_handoff() {
+    let _g = crate::tests::common::hosted_global_test_lock();
+    for writer in [false, true] {
+        const KEY: usize = usize::MAX - 0x4f;
+        let task = user_task(0x72f7);
+        let idle = Arc::new(Task::new(0xffff_72f7, "idle", SchedClass::Idle));
+        // SAFETY: this hosted test owns CPU0 until uninstall.
+        unsafe { runqueue::install_global(Runqueue::new(0, idle)); }
+        let rq = runqueue::global().unwrap();
+        // SAFETY: no other switch on this isolated runqueue.
+        let _ = unsafe { rq.swap_current(task.clone()) };
+        park_rwsem(KEY, writer, 0);
+        let waker = user_task(0x72f8);
+        // SAFETY: the lock owner runs after the waiter has parked.
+        let _ = unsafe { rq.swap_current(waker) };
+        task.thread_group.nt_process_suspend.store(1, Ordering::Release);
+        assert!(task.nt_suspend_requested());
+        wake_rwsem(KEY, writer);
+        let after = task.state();
+        let pending = task.nt_wake_pending.load(Ordering::Acquire);
+        let suspended = task.nt_suspend_requested();
+        task.thread_group.nt_process_suspend.store(0, Ordering::Release);
+        task.set_state(TaskState::Runnable);
+        wake(KEY);
+        // SAFETY: paired with the isolated install above.
+        unsafe { runqueue::uninstall_global(); }
+        assert_eq!(after, TaskState::Runnable, "writer={writer}");
+        assert!(!pending, "resume must not replay the lock wake");
+        assert!(suspended, "the return to user mode still owes a checkpoint");
+    }
+}
+
 /// A writer roused by an unrelated wake (an NT APC, a signalfd notify) runs
 /// on, takes the lock and later sleeps elsewhere. Its rwsem registration must
 /// not outlive that wait: the lock's next writer handoff would otherwise pick
