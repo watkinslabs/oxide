@@ -3231,3 +3231,17 @@ committed high end, and writes distinct TEB `StackLimit` and
 page accounting; the focused run still reports the two unrelated early status
 divergences and later section-map failures. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4328-nt-stack-teb-reservation/`.
+
+## B4329–B4330 NT release size reporting — 2026-12-14
+
+| run | oxide outcome | baseline | change |
+|---|---|---|---|
+| B4329 | line 285 fixed; line 1045 fixed; line 958 remained | pass | exact-base `MEM_RELEASE` keeps zero size |
+| B4330 | same; no regression on interior release | pass | interior unaligned release reports rounded extent |
+
+`NtFreeVirtualMemory` now distinguishes an exact allocation-base release
+from an interior address rounded down to that base. The focused result removes
+the two downstream invalid-status failures; remaining early VM work is the
+single address-requirements case at `virtual.c:958`, followed by stack guard
+growth and section-map behavior.
+Raw evidence: `/home/nd/oxide/lane-scratch/B4330-nt-release-interior-size/`.
