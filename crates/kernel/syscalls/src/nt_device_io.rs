@@ -96,7 +96,12 @@ pub(crate) fn names_object(path: &str) -> bool {
 pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, sharing: u32, options: u32, rejects_existing: bool,
                    device: Arc<sched::nt_object::NtObject>) -> u64 {
     if rejects_existing { return STATUS_OBJECT_NAME_COLLISION; }
-    if let Some(path) = device.unix_device() { return crate::nt_file::open_unix_device(cur, output, desired, path, options, sharing); }
+    if let Some(path) = device.unix_device() {
+        // A native device is not a VFS directory. NT's directory hint is
+        // ignored by the device owner, rather than becoming O_DIRECTORY on
+        // the backing Unix node (which would reject NUL with EISDIR).
+        return crate::nt_file::open_unix_device(cur, output, desired, path, options & !crate::nt_file::FILE_DIRECTORY_FILE, sharing);
+    }
     if device.driver_device().is_some() { return crate::nt_driver_io::open(cur, output, desired, sharing, options, &device); }
     let table = cur.thread_group.nt_handles();
     // Every open of the socket device is a new, not yet created socket.

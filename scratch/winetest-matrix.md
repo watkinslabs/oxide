@@ -2791,3 +2791,16 @@ passed (17/17). The remaining first failure is the unrelated typed-open case
 at `om.c:124`. No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/winetest/run`.
 
+## B4264 NT native-device owner routing — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 57/1 | 0/1 | 7,741 / 7,738 |
+
+`NtOpenFile` now consults the NT object-device owner before VFS translation
+when the name is a native object path. Unix-backed devices ignore the VFS
+directory hint when opening their device node. This removes both NUL-device
+checks at `om.c:1461` and `om.c:1463`, reducing the focused lane from 59 to
+57 failures. No ext4 files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/winetest/run`.
+
