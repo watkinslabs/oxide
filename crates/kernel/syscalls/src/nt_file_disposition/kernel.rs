@@ -92,6 +92,12 @@ fn target_path(cur: &sched::Task, information: u64, length: u32) -> Result<Strin
 
 fn name(cur: &sched::Task, file: &vfs::File, link: bool, flags: u32, information: u64, length: u32) -> u64 {
     let target = match target_path(cur, information, length) { Ok(path) => path, Err(status) => return status };
+    // Wildcards are directory-query syntax, never a legal rename/link name.
+    // Reject them before the VFS sees the path; otherwise a case-sensitive
+    // backend turns the malformed target into ENOENT/ERROR_PATH_NOT_FOUND.
+    if target.split('/').any(|component| component.contains('*') || component.contains('?')) {
+        return crate::nt_file_name_syntax::STATUS_OBJECT_NAME_INVALID;
+    }
     let held = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &target, crate::nt_path::windows_lookup_flags()).ok();
     let facts = held.as_ref().map(|path| {
         let inode = path.inode();
@@ -119,6 +125,20 @@ fn name(cur: &sched::Task, file: &vfs::File, link: bool, flags: u32, information
         }).unwrap_or_else(|| target.clone());
         let rv = crate::s087_unlink::unlink_at(crate::pathresolve::AT_FDCWD, &unlink_target);
         if rv != 0 { return crate::nt_file_policy::status_from_errno(rv); }
+        if let Some(path) = held.as_ref() {
+            if let Some(parent) = path.dentry().parent() {
+                if let Some(parent_inode) = parent.inode() {
+                    crate::namei_common::drop_child_cache(&vfs::VfsPath::anonymous(
+                        parent.clone(), parent_inode), last_component(&target));
+                }
+            }
+        }
+    }
+    // The case-insensitive probe can leave a positive alias for the target
+    // name. Drop that alias before the ordinary rename walk: a case-only NT
+    // rename must reach the filesystem as a real spelling change, rather than
+    // being mistaken for the Linux same-dentry no-op.
+    if facts.is_some_and(|target| target.same_file) {
         if let Some(path) = held.as_ref() {
             if let Some(parent) = path.dentry().parent() {
                 if let Some(parent_inode) = parent.inode() {
