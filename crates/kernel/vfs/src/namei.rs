@@ -54,6 +54,13 @@ pub use group_list::GroupList;
 pub use types::{Cred, LastType, LinkTarget, LookupFlags, MountTarget, VfsPath, MAX_NESTED_LINKS, MAX_SYMLINK_DEPTH, MAY_EXEC, MAY_NOT_BLOCK, MAY_READ, MAY_WRITE, S_IALLUGO, S_ISGID, S_ISUID, S_IXGRP};
 pub use state::Nameidata;
 
+/// Return the stored spelling of a case-insensitive directory entry. NT
+/// namespace mutation callers use this after resolving a Windows path so a
+/// subsequent Linux-owned mutation can address the same on-disk name.
+pub fn stored_name_casefold(dir: &crate::Inode, wanted: &str) -> Option<alloc::string::String> {
+    casefold::stored_name(dir, wanted)
+}
+
 pub(super) use permission::may_lookup;
 pub(super) use traverse::{components, dotdot_step, follow_mount_down, neg_cache_ok,
                            neg_cache_recheck, WalkFrame};

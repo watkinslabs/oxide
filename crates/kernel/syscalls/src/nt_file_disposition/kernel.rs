@@ -3,6 +3,7 @@
 
 use alloc::{string::String, sync::Arc, vec};
 use super::*;
+use crate::namei_common::last_component;
 
 /// Mode bits that make a file writable for the read-only rule.
 const WRITE_MODE_BITS: u32 = 0o222;
@@ -103,8 +104,29 @@ fn name(cur: &sched::Task, file: &vfs::File, link: bool, flags: u32, information
         NameStep::Proceed { remove_target } => remove_target,
     };
     if remove_target {
-        let rv = crate::s087_unlink::unlink_at(crate::pathresolve::AT_FDCWD, &target);
+        // The NT probe above is case-insensitive, while the Unix unlink
+        // owner consumes the stored spelling. Recover that spelling from the
+        // resolved parent before removing a differently-cased target.
+        let unlink_target = held.as_ref().and_then(|path| {
+            let parent = path.dentry().parent()?;
+            let wanted = last_component(&target);
+            let parent_inode = parent.inode()?;
+            let stored = vfs::namei::stored_name_casefold(&parent_inode, wanted)?;
+            let mut bytes = parent.absolute_path();
+            if bytes.last().copied() != Some(b'/') { bytes.push(b'/'); }
+            bytes.extend_from_slice(stored.as_bytes());
+            String::from_utf8(bytes).ok()
+        }).unwrap_or_else(|| target.clone());
+        let rv = crate::s087_unlink::unlink_at(crate::pathresolve::AT_FDCWD, &unlink_target);
         if rv != 0 { return crate::nt_file_policy::status_from_errno(rv); }
+        if let Some(path) = held.as_ref() {
+            if let Some(parent) = path.dentry().parent() {
+                if let Some(parent_inode) = parent.inode() {
+                    crate::namei_common::drop_child_cache(&vfs::VfsPath::anonymous(
+                        parent.clone(), parent_inode), last_component(&target));
+                }
+            }
+        }
     }
     let rv = if link {
         crate::s086_link::link_path_at(&vfs::VfsPath::from_file(file), crate::pathresolve::AT_FDCWD, &target)
