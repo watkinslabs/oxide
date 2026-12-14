@@ -664,6 +664,17 @@ fn parent_resolves(path: &str) -> bool {
     crate::pathresolve::resolve_parent_at_flags(crate::pathresolve::AT_FDCWD, path, flags).is_ok()
 }
 
+/// Windows reports a missing path when an intermediate component has a
+/// trailing space or dot, even though the VFS lookup exposes the failure as
+/// an ordinary missing entry. # C: O(path length)
+fn has_nonfinal_trimmed_component(path: &str) -> bool {
+    let mut components = path.split('/').filter(|component| !component.is_empty()).peekable();
+    while let Some(component) = components.next() {
+        if components.peek().is_some() && (component.ends_with(' ') || component.ends_with('.')) { return true; }
+    }
+    false
+}
+
 /// The status for a failed lookup, distinguishing the missing name from the
 /// missing path a search must keep walking past. # C: O(path length)
 pub(crate) fn lookup_failure_status(path: &str, rv: i64) -> u64 {
@@ -671,10 +682,11 @@ pub(crate) fn lookup_failure_status(path: &str, rv: i64) -> u64 {
         // A missing DOS drive link is a missing object, not a missing path
         // component.  The distinction is observable after DefineDosDevice
         // removes a temporary drive mapping.
-        if path.strip_prefix("/windows/").and_then(|rest| rest.split('/').next())
-            .is_some_and(|drive| drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic()) {
+        if path.strip_prefix("/windows/")
+            .is_some_and(|rest| rest.len() == 1 && rest.as_bytes()[0].is_ascii_alphabetic()) {
             return crate::nt_file_status::STATUS_OBJECT_NAME_NOT_FOUND;
         }
+        if has_nonfinal_trimmed_component(path) { return crate::nt_file_status::STATUS_OBJECT_PATH_NOT_FOUND; }
         return crate::nt_file_status::missing_status(parent_resolves(path));
     }
     crate::nt_file_policy::status_from_errno(rv)
@@ -723,15 +735,27 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     // `\BaseNamedObjects\link\NUL` is reported as an undecodable path and
     // never reaches the device owner.
     if !by_id {
-        if let Some((_, raw)) = object_name(attrs) {
-            let device = match crate::nt_device_io::device_named(attrs, &raw, &cur.thread_group.nt_handles()) {
-                Ok(device) => device,
-                Err(status) => return inherit_on_success(cur, status, output, attrs),
-            };
-            if let Some(device) = device {
-                let status = crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device);
-                if status != STATUS_SUCCESS { report_open_failure(owner, &raw, status); }
-                return inherit_on_success(cur, status, output, attrs);
+        if let Some((root, raw)) = object_name(attrs) {
+            // DOS and UNC names are filesystem paths even though their NT
+            // spelling begins with an object-manager prefix.  Do not send
+            // them through the object namespace walk, which would reject
+            // `\\??\\C:\\dir\\file` before the VFS resolver sees it.
+            let volume_root = root != 0 && root <= u32::MAX as u64
+                && cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0)
+                    .is_some_and(|object| matches!(object.fs_device(), Some(sched::nt_object::NtFsDevice::Volume(_))));
+            let filesystem_root = root != 0 && root <= u32::MAX as u64
+                && cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0)
+                    .is_some_and(|object| object.file().is_some_and(|file| file.inode().file_type() == vfs::FileType::Directory));
+            if !volume_root && !filesystem_root && crate::nt_path::normalize_absolute_path(&raw).is_none() {
+                let device = match crate::nt_device_io::device_named(attrs, &raw, &cur.thread_group.nt_handles()) {
+                    Ok(device) => device,
+                    Err(status) => return inherit_on_success(cur, status, output, attrs),
+                };
+                if let Some(device) = device {
+                    let status = crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device);
+                    if status != STATUS_SUCCESS { report_open_failure(owner, &raw, status); }
+                    return inherit_on_success(cur, status, output, attrs);
+                }
             }
         }
     }
@@ -1340,6 +1364,17 @@ pub(crate) fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHand
     if root == 0 { return None; }
     if root > u32::MAX as u64 { return None; }
     let object = table.get(sched::nt_object::NtHandle::from_raw(root as u32), 0)?;
+    if !path.starts_with('/') {
+        if let Some(sched::nt_object::NtFsDevice::Volume(index)) = object.fs_device() {
+            let mut volume_root = String::from("/windows/");
+            volume_root.push((b'a' + index) as char);
+            if !path.is_empty() {
+                volume_root.push('/');
+                volume_root.push_str(&path);
+            }
+            return Some(volume_root);
+        }
+    }
     let file = object.file()?;
     let base = String::from_utf8(file.dentry().absolute_path()).ok()?;
     if file.inode().file_type() != vfs::FileType::Directory && !raw_is_empty { return None; }
