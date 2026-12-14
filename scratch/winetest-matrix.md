@@ -3110,3 +3110,17 @@ length semantics (12), notifications (9), deleted-key query behavior (1),
 symlink query (1), and rename status (1). Raw evidence:
 `/home/nd/oxide/lane-scratch/B4291-nt-reg-current` and
 `/home/nd/oxide/lane-scratch/B4297-nt-reg-license-final`.
+
+## B4298 NT partial-information Align64 class — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:reg before batch (B4297) | 24/0 | 0/0 | 4,108 / 3,826 |
+| ntdll:reg after batch (B4298) | 12/0 | 0/0 | 4,108 / 3,826 |
+
+`KeyValuePartialInformationAlign64` is class 4 in the Windows ABI; Oxide had
+incorrectly treated class 3 as that record and rejected the real class. The
+focused lane cleared all 12 value-query alignment/length failures, with no
+crash or timeout. The remaining 12 failures are the independent notification,
+deleted-key query, symlink query, and rename cases. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4298-nt-reg-align64`.

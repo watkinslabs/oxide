@@ -62,7 +62,9 @@ pub enum KeyClass { Basic, Node, Full, Name, Cached }
 impl ValueClass {
     /// # C: O(1)
     pub fn from_raw(raw: u64) -> Option<Self> {
-        match raw { 0 => Some(Self::Basic), 1 => Some(Self::Full), 2 => Some(Self::Partial), 3 => Some(Self::PartialAlign64), _ => None }
+        // Windows reserves class 3 for the full-information Align64 form;
+        // class 4 is the partial Align64 record this service serves.
+        match raw { 0 => Some(Self::Basic), 1 => Some(Self::Full), 2 => Some(Self::Partial), 4 => Some(Self::PartialAlign64), _ => None }
     }
     /// # C: O(1)
     pub fn header_bytes(self) -> usize {
