@@ -104,20 +104,25 @@ pub fn set_information(args: syscall::SyscallArgs) -> u64 {
 fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, return_length: u64) -> Option<u64> {
     let file = (object.kind() == sched::nt_object::NtObjectType::File).then(|| object.file()).flatten();
     if let Some(name) = file.as_ref().and_then(|file| crate::nt_file_name_vfs::object_name(file)) {
-        return query_file_name(&name, output, length, return_length);
+        return query_file_name(&name, output, length, return_length, true);
     }
     // Pipe and mailslot ends and the devices opened themselves are named
     // as their objects, with the file overflow ladder; an unpublished pipe
     // has no path.
     match crate::nt_pipe::file_object_name(object) {
-        Some(Ok(name)) => return query_file_name(&name, output, length, return_length),
+        Some(Ok(name)) => return query_file_name(&name, output, length, return_length, true),
         Some(Err(status)) => return Some(u64::from(status)),
         None => {}
     }
     // A file opened on a device is named by its device, with the overflow
     // ladder a file name answers with.
     if let Some(name) = object.device_file().and_then(|open| sched::nt_object::object_name(open.device())) {
-        return query_file_name(&name, output, length, return_length);
+        return query_file_name(&name, output, length, return_length, true);
+    }
+    if let Some(key) = object.registry_key() {
+        if let Some(name) = crate::nt_registry::object_name(&key) {
+            return query_file_name(&name, output, length, return_length, false);
+        }
     }
     let name = sched::nt_object::object_name(object).unwrap_or_default();
     if name.is_empty() {
@@ -145,14 +150,14 @@ fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, r
 /// File-object name reply: a buffer holding the header but not the whole
 /// name answers `STATUS_BUFFER_OVERFLOW` with the required size, so a caller
 /// can grow its buffer once. # C: O(name)
-fn query_file_name(name: &str, output: u64, length: usize, return_length: u64) -> Option<u64> {
+fn query_file_name(name: &str, output: u64, length: usize, return_length: u64, file_style: bool) -> Option<u64> {
     let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
     let bytes = units.len().checked_mul(2)?;
     let required = OBJECT_NAME_HEADER_BYTES.checked_add(bytes)?.checked_add(2)?;
     if return_length != 0 && uaccess::put_user_u32(return_length, required as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     match crate::nt_file_name::fit_name(length, OBJECT_NAME_HEADER_BYTES, OBJECT_NAME_HEADER_BYTES, bytes + 2) {
         crate::nt_file_name::NameFit::LengthMismatch => return Some(STATUS_INFO_LENGTH_MISMATCH),
-        crate::nt_file_name::NameFit::Overflow { .. } => return Some(STATUS_BUFFER_OVERFLOW),
+        crate::nt_file_name::NameFit::Overflow { .. } => return Some(if file_style { STATUS_BUFFER_OVERFLOW } else { STATUS_INFO_LENGTH_MISMATCH }),
         crate::nt_file_name::NameFit::Complete => {}
     }
     if output == 0 { return Some(STATUS_INVALID_PARAMETER); }

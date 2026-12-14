@@ -2749,3 +2749,17 @@ aarch64 target checks and all three hosted DOS-drive tests passed. No ext4
 implementation files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/winetest/run`.
 
+## B4261 NT registry-key object names — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 77/1 | 0/1 | 7,741 / 7,738 |
+
+`NtQueryObject(ObjectNameInformation)` now asks the registry owner for the
+canonical key path and uses the object-type buffer ladder expected for key
+objects. This reduces the fresh object-manager lane from 83 to 77 failures;
+the registry name/status probes at `om.c:3180-3183` and `1995` now pass. The
+remaining `om.c:3190-3205` failures are the separate embedded-NUL registry
+key contract. Both x86_64 and aarch64 target checks passed. No ext4 files
+changed. Raw evidence: `/home/nd/oxide/lane-scratch/winetest/run`.
+
