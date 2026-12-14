@@ -30,6 +30,19 @@ oxide_syscall_entry
 -> ext4::rootfs::inode::regular::build::build_file_inode
 end
 
+# NtCreateUserProcess replaces a process-environment reservation. The VMA
+# zap callback runs on the same 16 KiB stack as the interrupted caller.
+# Leave at least one page for preemption at the leaf walk (was 15144 B).
+chain nt-process-environment 12288
+oxide_syscall_entry
+-> syscalls::nt_dispatch::dispatch_service
+-> syscalls::nt_process_create::dispatch
+-> syscalls::nt_process_build::prepare::load_with_runtime
+-> elf_load::process_env::builder::build_with_loader_owner
+-> <vmm::address_space::AddressSpace>::zap_locked
+=> pmm::user_as::unmap::zap_vma_leaves
+end
+
 # KI-2346: the frames a synchronous NT user callback keeps on the waiting
 # stack while user code runs (and pins under every nested level). Pinned at
 # 424 B (was 912 B for `sync::call` alone, which took the #DF: the level's

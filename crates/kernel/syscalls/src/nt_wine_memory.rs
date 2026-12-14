@@ -65,12 +65,17 @@ fn register_user_module(info: u64, info_size: u64, return_length: Option<u64>) -
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
     let Some(table_end) = table.checked_add((entry_count as u64).checked_mul(8).unwrap_or(u64::MAX)) else { return STATUS_INVALID_PARAMETER; };
     if table < module_base || table_end > module_end { return STATUS_INVALID_PARAMETER; }
-    let executable_ranges = mm.snapshot_vmas().into_iter().filter_map(|vma| {
-        if !vma.prot.contains(vmm::VmaProt::EXEC) { return None; }
+    let mut executable_ranges = Vec::new();
+    let mut exhausted = false;
+    mm.walk_vmas_in(module_base, module_end, |vma| {
+        if !vma.prot.contains(vmm::VmaProt::EXEC) { return true; }
         let start = vma.start.as_u64().max(module_base);
         let end = vma.end.as_u64().min(module_end);
-        (start < end).then_some((start, end))
-    }).collect::<Vec<_>>();
+        if executable_ranges.try_reserve(1).is_err() { exhausted = true; return false; }
+        executable_ranges.push((start, end));
+        true
+    });
+    if exhausted { return crate::nt_dispatch::STATUS_NO_MEMORY; }
     if executable_ranges.is_empty() { return STATUS_INVALID_PARAMETER; }
     let mut entries = Vec::with_capacity(entry_count as usize);
     for index in 0..entry_count as u64 {

@@ -33,7 +33,9 @@ pub fn mem_status(task: &sched::Task) -> Option<MemStatus> {
         hugetlb_pages:     rss.hugetlb,
         ..MemStatus::default()
     };
-    for vma in mm.snapshot_vmas() {
+    // Only scalar accounting runs under the read lock. A full snapshot can
+    // require several contiguous MiB just to read stat on a fragmented mm.
+    mm.walk_vmas(|vma| {
         let bytes = vma.end.as_u64() - vma.start.as_u64();
         m.total_vm_bytes += bytes;
         let p = vma.prot;
@@ -48,7 +50,8 @@ pub fn mem_status(task: &sched::Task) -> Option<MemStatus> {
             VmClass::Data  => m.data_vm_bytes  += bytes,
             VmClass::Other => {}
         }
-    }
+        true
+    });
     Some(m)
 }
 

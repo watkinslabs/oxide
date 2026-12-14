@@ -19,6 +19,20 @@ const PARAM_STD_ERROR_OFF: u64 = 0x30;
 /// # Ctx: NT syscall work fn of the requester, no GUI lock held
 pub(crate) fn start_for_current() -> Option<Arc<sched::thread_group::ThreadGroup>> {
     let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
+    let request = desktop_request(&cur)?;
+    let (child, continuation) = crate::nt_process_build::child::build_child(&cur, request).ok()?;
+    sched::nt_object::place_new_process(&cur.thread_group, &child.thread_group,
+        sched::nt_cid::process_id(&child.thread_group), false, &[]).ok()?;
+    let _ = continuation.take();
+    sched::live::publish_new_task(&child);
+    sched::live::wake_new_task(&child);
+    Some(Arc::clone(&child.thread_group))
+}
+
+// Finish copying the requester's parameters before entering the image loader.
+// Only the owned request pointer remains live across the interpreter lookup.
+#[inline(never)]
+fn desktop_request(cur: &sched::Task) -> Option<alloc::boxed::Box<crate::nt_process_build::child::OwnedRequest>> {
     let params = uaccess::get_user_u64(cur.nt_peb().checked_add(PEB_PROCESS_PARAMETERS_OFF)?).ok()?;
     let environment = super::read_environment(uaccess::get_user_u64(params.checked_add(super::PARAM_ENVIRONMENT_OFF)?).ok()?)?;
     let std_error = uaccess::get_user_u64(params.checked_add(PARAM_STD_ERROR_OFF)?).ok()?;
@@ -27,12 +41,6 @@ pub(crate) fn start_for_current() -> Option<Arc<sched::thread_group::ThreadGroup
     let request = crate::nt_process_build::child::OwnedRequest { parent: None, image, image_path, command: String::from(policy::COMMAND_LINE), environment,
         current_directory: String::from(policy::SYSTEM_DIRECTORY), current_directory_handle: 0, image_key_missing: true,
         handles: super::handles::plan(cur.thread_group.nt_handles(), false, None, 0, [0, 0, std_error]), startup: None,
-        token: sched::nt_object::process_token(&cur) };
-    let (child, continuation) = crate::nt_process_build::child::build_child(&cur, request).ok()?;
-    sched::nt_object::place_new_process(&cur.thread_group, &child.thread_group,
-        sched::nt_cid::process_id(&child.thread_group), false, &[]).ok()?;
-    let _ = continuation.take();
-    sched::live::publish_new_task(&child);
-    sched::live::wake_new_task(&child);
-    Some(Arc::clone(&child.thread_group))
+        token: sched::nt_object::process_token(cur) };
+    Some(alloc::boxed::Box::new(request))
 }

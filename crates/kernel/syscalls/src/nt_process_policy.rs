@@ -24,6 +24,7 @@ pub struct ThreadStack { pub reserve: u64, pub commit: u64 }
 /// reservation or commit takes the process image's header value, the larger
 /// of the two is reserved, raised to the floor and rounded to the allocation
 /// granularity. # C: O(1)
+#[cfg(any(target_arch = "x86_64", test))]
 pub fn thread_stack_size(reserve: u64, commit: u64, image: ImageStack) -> Option<u64> {
     thread_stack_layout(reserve, commit, image).map(|stack| stack.reserve)
 }

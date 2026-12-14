@@ -288,6 +288,7 @@ fn report_memory_refusal(call: NtCall) {
 }
 
 #[cfg(target_os = "oxide-kernel")]
+#[inline(never)]
 fn dispatch_service(call: NtCall) -> u64 {
     if call.service == nt::NtService::BindCompositor {
         crate::nt_compositor::set_event_handler(crate::nt_window::compositor_event);
@@ -471,6 +472,14 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_window::dispatch(call) { return result; }
     if let Some(result) = crate::nt_gdi::dispatch(call) { return result; }
     if let Some(result) = crate::nt_vulkan::dispatch(call) { return result; }
+    dispatch_remaining(call)
+}
+
+// Keep section and memory-operation temporaries off the file-open and
+// process-creation stacks. These services run only after native routing.
+#[cfg(target_os = "oxide-kernel")]
+#[inline(never)]
+fn dispatch_remaining(call: NtCall) -> u64 {
     if call.service == nt::NtService::TerminateProcess {
         let (process, status) = match nt::decode_terminate(call) {
             Ok(values) => values,
@@ -740,8 +749,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                             } else {
                                 highest.checked_add(1).unwrap_or(hal::USER_VA_END).min(hal::USER_VA_END)
                             };
-                            let mapped: alloc::vec::Vec<(u64, u64)> = mm.snapshot_vmas().iter().map(|v| (v.start.as_u64(), v.end.as_u64())).collect();
-                            let Some(slot) = elf_load::nt_memory::free_slot(&mapped, requested_size, lowest, highest, alignment, false) else {
+                            let Some(slot) = elf_load::nt_memory::free_slot(&mm, requested_size, lowest, highest, alignment, false) else {
                                 return STATUS_NO_MEMORY;
                             };
                             let Some(slot) = hal::UserVirtAddr::new(slot) else { return STATUS_NO_MEMORY; };

@@ -63,6 +63,30 @@ fn threads_faults_signals_and_exit_signal() {
 }
 
 #[test]
+fn fragmented_memory_counts_extents_and_preserves_residency() {
+    let t = task(954);
+    let mm = t.clone_mm().unwrap();
+    let page = hal::PAGE_SIZE_BYTES as u64;
+    let groups = 256;
+    for i in 0..groups * 4 {
+        let (prot, flags) = match i % 4 {
+            0 => (VmaProt::READ | VmaProt::EXEC, VmaFlags::PRIVATE),
+            1 => (VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE),
+            2 => (VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE | VmaFlags::GROWSDOWN),
+            _ => (VmaProt::READ, VmaFlags::PRIVATE),
+        };
+        let addr = UserVirtAddr::new(REGION + i * 2 * page).unwrap();
+        mm.mmap(Some(addr), page as usize, prot, flags | VmaFlags::ANONYMOUS, VmaBacking::Anonymous, true).unwrap();
+    }
+    let m = crate::pid_mem::mem_status(&t).unwrap();
+    assert_eq!(m.total_vm_bytes, groups * 4 * page);
+    assert_eq!(m.exec_vm_bytes, groups * page);
+    assert_eq!(m.data_vm_bytes, groups * page);
+    assert_eq!(m.stack_vm_bytes, groups * page);
+    assert_eq!(m.rss_pages(), 0);
+}
+
+#[test]
 fn vsize_is_the_mapped_extent() {
     let _g = super::registry_guard();
     sched::registry::clear_for_tests();

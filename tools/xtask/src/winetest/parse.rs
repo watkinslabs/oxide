@@ -49,6 +49,9 @@ pub(crate) struct UnitResult {
     /// Sum over every summary line (parent + children).
     pub counts: Counts,
     pub exceptions: u32,
+    /// Observed diagnostics, independent of summary counts and exit status.
+    pub failed_lines: u64,
+    pub todo_successes: u64,
     /// Failure lines per source file of the test.
     pub fail_files: BTreeMap<String, u64>,
     pub first_failure: Option<String>,
@@ -57,7 +60,8 @@ pub(crate) struct UnitResult {
 impl UnitResult {
     /// # C: O(1)
     pub(crate) fn not_run() -> Self {
-        Self { outcome: Outcome::NotRun, counts: Counts::default(), exceptions: 0, fail_files: BTreeMap::new(), first_failure: None }
+        Self { outcome: Outcome::NotRun, counts: Counts::default(), exceptions: 0, failed_lines: 0,
+            todo_successes: 0, fail_files: BTreeMap::new(), first_failure: None }
     }
 }
 
@@ -90,6 +94,7 @@ pub(crate) fn classify(unit: &str, rc: i32, log: &str) -> UnitResult {
     let mut counts = Counts::default();
     let mut last: Option<Counts> = None;
     let mut exceptions = 0u32;
+    let (mut failed_lines, mut todo_successes) = (0, 0);
     let mut fail_files = BTreeMap::new();
     let mut first_failure = None;
     for line in log.lines() {
@@ -98,6 +103,7 @@ pub(crate) fn classify(unit: &str, rc: i32, log: &str) -> UnitResult {
             counts.failures += c.failures; counts.skipped += c.skipped;
             last = Some(c);
         } else if let Some(f) = failure_file(line) {
+            if line.contains(FAILED) { failed_lines += 1; } else { todo_successes += 1; }
             *fail_files.entry(f.to_string()).or_insert(0) += 1;
             if first_failure.is_none() { first_failure = Some(line.trim().to_string()); }
         } else if line.contains(EXCEPTION) {
@@ -113,7 +119,7 @@ pub(crate) fn classify(unit: &str, rc: i32, log: &str) -> UnitResult {
                 if counts.failures > 0 || exceptions > 0 { Outcome::Fail } else { Outcome::Pass },
             _ => Outcome::Crash,
         } };
-    UnitResult { outcome, counts, exceptions, fail_files, first_failure }
+    UnitResult { outcome, counts, exceptions, failed_lines, todo_successes, fail_files, first_failure }
 }
 
 /// One `results.tsv` row: `module\tunit\trc\tseconds`.

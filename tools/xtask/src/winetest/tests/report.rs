@@ -52,6 +52,18 @@ fn oxide() -> Side {
 }
 
 #[test]
+fn todo_successes_are_visible_without_changing_acceptance() {
+    let side = build_side(MANIFEST, "ntdll\tfile\t3\t1\n", |_, u| {
+        String::from("file.c:1: Test failed: wrong value\nfile.c:2: Test succeeded inside todo block\nfile.c:3: Test succeeded inside flaky todo block\n")
+            + &summary(u, 10, 3)
+    });
+    assert_eq!(side.units[&("ntdll".into(), "file".into())].outcome, Outcome::Fail);
+    let report = render("sample", &side, &base());
+    assert!(report.contains("| ntdll:file | 1 / 2 / 3 | 1 / 0 / 1 |"));
+    assert!(report.contains("| ntdll:atom | - | 0 / 0 / 0 |"));
+}
+
+#[test]
 fn unreached_units_are_not_run() {
     let o = oxide();
     assert_eq!(o.units[&("version".into(), "info".into())].outcome, Outcome::NotRun);
