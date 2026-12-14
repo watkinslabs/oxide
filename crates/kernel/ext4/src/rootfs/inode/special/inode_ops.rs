@@ -244,6 +244,17 @@ impl InodeOps for Ext4StatInodeOps {
         result
     }
 
+    /// Ask ext4's directory parser whether only `.` and `..` remain. The VFS
+    /// default is optimistic for inode-operation implementations that do not
+    /// own a directory format; ext4 must use its on-disk directory owner so
+    /// NT reparse admission and VFS rmdir observe the same namespace.
+    fn dir_is_empty(&self, inode: &Inode) -> bool {
+        let Ok(d) = Self::data(inode) else { return false };
+        if d.ft != FileType::Directory { return true; }
+        let Ok(raw) = d.st.mount.read_inode(d.ino) else { return false; };
+        crate::rootfs::inode::rename::ext4_empty_dir(&d.st.mount, &raw)
+    }
+
     /// `ext4_getattr` for the non-regular inodes (directories, symlinks, device
     /// nodes): the same on-disk attribute report as the regular-file path.
     /// # C: O(1) + one inode read
