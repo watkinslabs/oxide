@@ -2687,3 +2687,19 @@ excess from 136 to 134.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4223-nt-late-completion-bind/report.md`.
 
+## B4257 NT mount-manager owner and preflight — 2026-12-13
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| kernel32:volume | 14/2 | 0/1 | 433 / 763 |
+
+Mount-manager handles created as filesystem-device files now route through the
+filesystem-device owner, reducing the fresh main baseline from 47 to 22
+failures. Invalid mount-manager requests now preserve the caller's sentinel
+`IO_STATUS_BLOCK` during preflight, reducing 22 to 14. The remaining 14 are
+volume GUID opening, physical-drive exposure, and one existing todo-contract
+row; a tested GUID-prefix/bare-link resolver change produced no reduction and
+was rejected. Both x86_64 and aarch64 target checks passed. No ext4 files
+changed. Raw evidence: `/home/nd/oxide/lane-scratch/winetest/run`, builds
+`B4257-nt-mount-manager-owner-v2` and `B4257-nt-mount-manager-owner-v4`.
+

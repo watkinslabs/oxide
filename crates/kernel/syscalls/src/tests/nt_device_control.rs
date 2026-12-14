@@ -11,13 +11,15 @@ fn the_handle_decides_before_the_code() {
     assert_eq!(owner(Some(&table.new_object(NtObjectType::Key))), ControlOwner::Fail(STATUS_OBJECT_TYPE_MISMATCH));
 }
 
-/// Sockets, devices and files each reach their own owner; a file control
-/// no owner claims is not supported.
+/// Sockets, devices, filesystem devices and files each reach their own owner;
+/// a file control no owner claims is not supported.
 #[test]
 fn each_file_side_object_has_one_owner() {
     let table = NtHandleTable::new();
     assert_eq!(owner(Some(&table.new_socket(0))), ControlOwner::Socket);
     assert_eq!(owner(Some(&table.new_object(NtObjectType::Device))), ControlOwner::Device);
+    assert_eq!(owner(Some(&table.new_fs_device_file(sched::nt_object::NtFsDevice::MountManager, 0))),
+        ControlOwner::FsDevice(sched::nt_object::NtFsDevice::MountManager));
     assert_eq!(owner(Some(&table.new_object(NtObjectType::File))), ControlOwner::File);
     assert_eq!(unclaimed_file_control(), STATUS_NOT_SUPPORTED);
 }
