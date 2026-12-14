@@ -3142,3 +3142,16 @@ symlink, or rename failures. Nine notification delivery failures remain.
 Raw evidence:
 `/home/nd/oxide/lane-scratch/B4300-nt-reg-deleted-object-name` and
 `/home/nd/oxide/lane-scratch/B4301-nt-reg-openlink-rename`.
+## B4302 NT zero notification filter — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:reg | 9/0 | 0/0 | 4,108 / 3,826 |
+
+Zero `NtNotifyChangeKey` filters now mean “all change classes,” matching the
+Wine/Windows contract. The focused run retained 9 failures but removed the
+filter-zero failures at `reg.c:2187`, `2199`, `2215`, and `2217`; every
+remaining failure is confined to notifications registered through the second
+handle opened for the same key (`reg.c:2189`, `2191`, `2201`, `2203`, `2209`,
+`2219`, `2221`, `2237`, `2239`). No crash or timeout occurred.
+Raw evidence: `/home/nd/oxide/lane-scratch/B4302-nt-reg-zero-filter/report.md`.

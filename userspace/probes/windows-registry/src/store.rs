@@ -186,7 +186,11 @@ impl RegistryStore {
     /// # C: O(N_subscriptions)
     fn mark_changed(&mut self, changed: &NameStr, change: u64) {
         let registry = &self.registry;
-        let hit = |state: &Subscription| state.filter & change != 0 && registry.live_handle_path(state.key)
+        // Native callers use a zero filter to request every change class.
+        // Treating it as an empty mask silently leaves the one-shot watch
+        // pending, which differs from Wine/Windows and is especially visible
+        // to callers that omit REG_NOTIFY_CHANGE_* flags.
+        let hit = |state: &Subscription| (state.filter == 0 || state.filter & change != 0) && registry.live_handle_path(state.key)
             .is_ok_and(|watched| *watched == *changed || state.subtree && below(changed, &watched));
         let fired: Vec<u64> = self.subscriptions.iter().filter(|(_, state)| hit(state)).map(|(id, _)| *id).collect();
         for id in &fired { self.subscriptions.remove(id); }

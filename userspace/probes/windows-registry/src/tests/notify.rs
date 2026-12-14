@@ -53,6 +53,19 @@ fn notifications_are_one_shot_and_multiple_watchers_share_a_key() {
 }
 
 #[test]
+fn zero_filter_matches_every_change_class() {
+    let path = std::env::temp_dir().join(format!("oxide-registry-notify-zero-filter-{}", std::process::id())); let _ = fs::remove_file(&path);
+    let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
+    crate::tests::parents(&mut store, Root::CurrentUser, r"Software\ZeroFilter");
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\ZeroFilter".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let subscription = match store.execute(Request::Subscribe { key, filter: 0, subtree: false }) { Response::Subscription(id) => id, response => panic!("unexpected response: {response:?}") };
+    assert_eq!(store.execute(Request::Set { key, name: "Changed".into(), value: Value { kind: ValueType::Dword, data: vec![1, 0, 0, 0] } }), Response::Success);
+    assert_eq!(store.take_fired(), vec![subscription]);
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(std::env::temp_dir().join(format!("oxide-registry-notify-zero-filter-{}.oxide-registry.lock", std::process::id())));
+}
+
+#[test]
 fn explicit_unsubscribe_releases_a_pending_notification() {
     let path = std::env::temp_dir().join(format!("oxide-registry-unsubscribe-{}", std::process::id())); let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
