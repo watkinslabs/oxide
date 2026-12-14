@@ -2902,3 +2902,17 @@ first failure is the independent named-pipe name-validation case at `om.c:933`.
 The named-create regression and the required target checks are part of this
 batch. No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4271-nt-file-clear-v6`.
+
+## B4272 NT counted-name limits across pipe and registry adapters — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 41/1 | 0/1 | 7,741 / 7,738 |
+
+The named-pipe and registry adapters now use the native counted-name limit:
+65,532 bytes is accepted while 65,534 is rejected with the name-invalid
+status, and malformed key object-name pointers retain access-violation
+ordering. The focused lane fell from 49 to 41 failures; the next first
+failure is the independent object-name status case at `om.c:1501`. Hosted
+pipe-name and registry request tests passed. No ext4 files changed. Raw
+evidence: `/home/nd/oxide/lane-scratch/B4272-nt-registry-name-contract-v1`.

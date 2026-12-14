@@ -14,6 +14,7 @@ const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
+const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 use crate::nt_registry_reply::STATUS_NO_MORE_ENTRIES;
 const STATUS_PENDING: u64 = 0x0000_0103;
@@ -438,6 +439,24 @@ fn read_unicode_units(address: u64) -> Option<Vec<u16>> {
     let mut bytes = Vec::new(); bytes.try_reserve_exact(length).ok()?; bytes.resize(length, 0);
     if length != 0 { uaccess::copy_from_user(&mut bytes, buffer).ok()?; }
     Some(bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())
+}
+
+/// Read a key's counted object name with native name-limit and fault statuses.
+/// # C: O(name)
+pub(super) fn read_key_name_units(address: u64) -> Result<Vec<u16>, u64> {
+    if address == 0 { return Err(STATUS_ACCESS_VIOLATION); }
+    let mut descriptor = [0u8; 16];
+    uaccess::copy_from_user(&mut descriptor, address).map_err(|_| STATUS_ACCESS_VIOLATION)?;
+    let buffer = u64::from_le_bytes(descriptor[8..16].try_into().map_err(|_| STATUS_ACCESS_VIOLATION)?);
+    let length = u16::from_le_bytes([descriptor[0], descriptor[1]]);
+    if length & 1 != 0 { return Err(STATUS_INVALID_PARAMETER); }
+    if length > crate::nt_object_name::NAME_MAX_BYTES { return Err(STATUS_OBJECT_NAME_INVALID); }
+    if length != 0 && buffer == 0 { return Err(STATUS_ACCESS_VIOLATION); }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::from(length)).map_err(|_| STATUS_NO_MEMORY)?;
+    bytes.resize(usize::from(length), 0);
+    if length != 0 { uaccess::copy_from_user(&mut bytes, buffer).map_err(|_| STATUS_ACCESS_VIOLATION)?; }
+    Ok(bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())
 }
 
 /// Report one completed reply record to the caller: the length it needed, the

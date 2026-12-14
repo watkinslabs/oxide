@@ -61,7 +61,7 @@ pub(crate) fn read_name(pointer: u64) -> Option<alloc::string::String> {
     if pointer == 0 { return None; }
     let length = uaccess::get_user_u32(pointer).ok()? as usize & 0xffff;
     let buffer = uaccess::get_user_u64(pointer + 8).ok()?;
-    if length == 0 || length > 32 * 1024 || length & 1 != 0 || buffer == 0 { return None; }
+    if crate::nt_object_name::name_bytes(length as u16).is_none() || buffer == 0 { return None; }
     let mut bytes = alloc::vec![0u8; length];
     uaccess::copy_from_user(&mut bytes, buffer).ok()?;
     let units: alloc::vec::Vec<u16> = bytes.chunks_exact(2)

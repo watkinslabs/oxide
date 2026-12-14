@@ -39,6 +39,13 @@ fn file_names_are_not_pipe_targets() {
     assert_eq!(classify(None, "\\BaseNamedObjects\\x", resolve), None);
 }
 
+#[test]
+fn maximum_counted_pipe_name_reaches_the_pipe_device() {
+    let name: String = core::iter::repeat('a').take(32_766).collect();
+    let path = alloc::format!("\\Device\\NamedPipe\\{name}");
+    assert_eq!(classify(None, &path, resolve), Some(PipeTarget::Pipe(path)));
+}
+
 fn wait_buffer(timeout: i64, specified: bool, name: &str) -> alloc::vec::Vec<u8> {
     let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
     let mut bytes = alloc::vec::Vec::new();
