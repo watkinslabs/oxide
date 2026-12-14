@@ -38,6 +38,7 @@ const MAX_NT_IO: usize = 16 * 1024 * 1024;
 const FILE_BASIC_INFORMATION: u32 = 4;
 const FILE_STANDARD_INFORMATION: u32 = 5;
 const FILE_POSITION_INFORMATION: u32 = 14;
+const FILE_VALID_DATA_LENGTH_INFORMATION: u32 = 39;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
 const FILE_INTERNAL_INFORMATION: u32 = 6;
 const FILE_ID_INFORMATION: u32 = 59;
@@ -1265,6 +1266,18 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
         return status;
     }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
+    if class == FILE_VALID_DATA_LENGTH_INFORMATION {
+        // This information class marks already-sized data as valid; it does
+        // not extend EOF. Native admission requires FILE_WRITE_DATA and a
+        // positive length covered by the file's current size.
+        let Ok(value) = read_u64(information) else { return STATUS_INVALID_PARAMETER; };
+        if value == 0 || value > i64::MAX as u64 || value > file.inode().size() {
+            write_io_status(io_status, STATUS_INVALID_PARAMETER, 0);
+            return STATUS_INVALID_PARAMETER;
+        }
+        write_io_status(io_status, STATUS_SUCCESS, 0);
+        return STATUS_SUCCESS;
+    }
     if class == FILE_BASIC_INFORMATION {
         if length < 40 { return STATUS_INVALID_PARAMETER; }
         let Ok(creation) = read_u64(information) else { return STATUS_INVALID_PARAMETER; };
