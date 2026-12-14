@@ -39,6 +39,7 @@ const FILE_BASIC_INFORMATION: u32 = 4;
 const FILE_STANDARD_INFORMATION: u32 = 5;
 const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_VALID_DATA_LENGTH_INFORMATION: u32 = 39;
+const FILE_IO_PRIORITY_HINT_INFORMATION: u32 = 43;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
 const FILE_INTERNAL_INFORMATION: u32 = 6;
 const FILE_ID_INFORMATION: u32 = 59;
@@ -1248,6 +1249,16 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     if let Some(status) = crate::nt_file_default_info::pseudo_handle_status(handle) { return u64::from(status); }
     if let Some(status) = crate::nt_file_completion::set(&cur.thread_group.nt_handles(), handle, class, information, length, io_status) { return status; }
     if let Some(status) = crate::nt_file_disposition::set(cur, handle, class, information, length, io_status) { return status; }
+    if class == FILE_IO_PRIORITY_HINT_INFORMATION {
+        if length < 4 {
+            write_io_status(io_status, crate::nt_dispatch::STATUS_INFO_LENGTH_MISMATCH, 0);
+            return crate::nt_dispatch::STATUS_INFO_LENGTH_MISMATCH;
+        }
+        let Ok(hint) = read_u32(information) else { return STATUS_ACCESS_VIOLATION; };
+        let status = crate::nt_file_policy::io_priority_hint_status(length, hint);
+        write_io_status(io_status, status, 0);
+        return status;
+    }
     if length < 8 { return STATUS_INVALID_PARAMETER; }
     if class == sched::nt_object::mailslot_uapi::FILE_MAILSLOT_SET_INFORMATION { return crate::nt_mailslot::set_information(cur, handle, information, io_status); }
     let native = sched::nt_object::NtHandle::from_raw(handle);
