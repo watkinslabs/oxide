@@ -2929,3 +2929,16 @@ This restores `STATUS_OBJECT_NAME_INVALID` for an existing object named with a
 trailing separator at `om.c:1501`. The focused lane fell from 41 to 40
 failures with no crash or timeout. No ext4 files changed. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4273-nt-object-file-status-v1`.
+## B4274 NT desktop object-name presentation — 2026-12-14
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| ntdll:om | 39/1 | 0/1 | 7,741 / 7,738 |
+
+`NtQueryObject(ObjectNameInformation)` now presents desktop handles as the
+desktop-relative `\\Default`, while retaining the canonical session path for
+window-station handles and namespace lookup. The focused lane fell from 40 to
+39 failures with no crash or timeout; `om.c:1898` is cleared. The next first
+failure is the independent `\\Device\\Null` file-object contract at
+`om.c:2018`. No ext4 files changed. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4274-nt-desktop-object-name-v1`.
