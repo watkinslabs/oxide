@@ -20,9 +20,12 @@ impl Task {
         loop {
             if TaskState::from_u8(seen) != Some(TaskState::Sleeping) { return false; }
             if user_apc && seen & WaitState::NT_ALERTABLE_BIT == 0 { return false; }
-            // An NT-suspended sleeper stays asleep, except for a fatal
-            // signal: Linux wakes a stopped task to be killed.
-            if self.nt_suspend_requested() && !self.nt_fatal_signal_pending() {
+            // rwsem unlock dequeues the waiter before handing it the wake.
+            // A debug freeze must let that kernel acquisition finish. The
+            // task still stops at its NT checkpoint before returning to PE.
+            if self.nt_suspend_requested() && self.rwsem_blocker.get().is_none()
+                && !self.nt_fatal_signal_pending()
+            {
                 self.nt_wake_pending.store(true, core::sync::atomic::Ordering::Release);
                 return false;
             }
