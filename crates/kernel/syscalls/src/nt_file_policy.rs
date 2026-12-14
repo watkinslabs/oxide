@@ -203,7 +203,10 @@ pub(crate) const fn open_mode(desired: u32, options: u32, is_directory: bool) ->
     let wants_write = access & NT_WRITE_ACCESS != 0
         && options & FILE_DIRECTORY_FILE == 0 && !is_directory;
     if !wants_write { return NtOpenMode::ReadOnly; }
-    if access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0 { return NtOpenMode::Append; }
+    // Append-only is a write descriptor shape. A handle that also carries
+    // FILE_READ_DATA must remain readable while its writes seek to EOF.
+    if access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0
+        && access & NT_READ_ACCESS == 0 { return NtOpenMode::Append; }
     if access & NT_READ_ACCESS != 0 { NtOpenMode::ReadWrite } else { NtOpenMode::WriteOnly }
 }
 
@@ -551,6 +554,7 @@ mod tests {
         assert_eq!(open_mode(FILE_WRITE_DATA, 0, false), NtOpenMode::WriteOnly);
         assert_eq!(open_mode(FILE_READ_DATA | FILE_WRITE_DATA, 0, false), NtOpenMode::ReadWrite);
         assert_eq!(open_mode(FILE_APPEND_DATA, 0, false), NtOpenMode::Append);
+        assert_eq!(open_mode(FILE_READ_DATA | FILE_APPEND_DATA, 0, false), NtOpenMode::ReadWrite);
         assert_eq!(open_mode(FILE_APPEND_DATA | FILE_WRITE_DATA, 0, false), NtOpenMode::WriteOnly);
         // Attribute and extended-attribute writes need a writable descriptor.
         assert_eq!(open_mode(FILE_WRITE_ATTRIBUTES, 0, false), NtOpenMode::WriteOnly);
