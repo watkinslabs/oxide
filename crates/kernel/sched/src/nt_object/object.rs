@@ -383,7 +383,7 @@ impl NtObject {
 /// trailing separator opens its root directory, which `FSCTL_PIPE_WAIT`
 /// is issued on.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum NtFsDevice { NamedPipe, NamedPipeRoot, Mailslot, MountManager }
+pub enum NtFsDevice { NamedPipe, NamedPipeRoot, Mailslot, MountManager, PhysicalDrive }
 
 impl NtFsDevice {
     /// The device's object path. # C: O(1)
@@ -392,6 +392,7 @@ impl NtFsDevice {
             Self::NamedPipe | Self::NamedPipeRoot => super::pipe::uapi::NAMED_PIPE_DEVICE,
             Self::Mailslot => super::mailslot::uapi::MAILSLOT_DEVICE,
             Self::MountManager => super::namespace::MOUNT_MANAGER_DEVICE,
+            Self::PhysicalDrive => "\\Device\\Harddisk0",
         }
     }
 }

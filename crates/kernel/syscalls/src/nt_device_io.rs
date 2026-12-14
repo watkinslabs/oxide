@@ -41,6 +41,20 @@ pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, shar
     // drive so the VFS filesystem remains the open owner; the generic object
     // walk would stop at the published symbolic link instead.
     if crate::nt_dos_drive::names_volume_device(raw) { return None; }
+    if crate::nt_dos_drive::names_physical_drive(raw) {
+        if block::registry::snapshot().is_empty() { return Some(STATUS_OBJECT_NAME_NOT_FOUND); }
+        if rejects_existing { return Some(STATUS_OBJECT_NAME_COLLISION); }
+        let table = cur.thread_group.nt_handles();
+        let object = table.new_fs_device_file(sched::nt_object::NtFsDevice::PhysicalDrive, options);
+        let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else {
+            return Some(STATUS_INVALID_PARAMETER);
+        };
+        if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
+            let _ = table.close(handle);
+            return Some(STATUS_INVALID_PARAMETER);
+        }
+        return Some(STATUS_SUCCESS);
+    }
     let table = cur.thread_group.nt_handles();
     let object = crate::nt_directory::resolve_object_path(attrs, &table).ok().and_then(|path| sched::nt_object::lookup_named(&path));
     let found = match &object {
@@ -125,7 +139,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let console = object.condrv().cloned();
     let mount_manager = matches!(target, ControlOwner::FsDevice(sched::nt_object::NtFsDevice::MountManager))
         || sched::nt_object::object_name(&object).as_deref() == Some(sched::nt_object::MOUNT_MANAGER_DEVICE);
-    if console.is_none() && !mount_manager {
+    let physical_drive = matches!(target, ControlOwner::FsDevice(sched::nt_object::NtFsDevice::PhysicalDrive));
+    if console.is_none() && !mount_manager && !physical_drive {
         return Some(STATUS_INVALID_DEVICE_REQUEST);
     }
     let (input_length, output_length) = (request.input_length as usize, request.output_length as usize);
@@ -138,6 +153,15 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if !output.is_empty() && uaccess::copy_to_user(request.output, output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
         let status = u64::from(reply.status);
         crate::nt_file::write_io_status(request.io_status, status, reply.information);
+        crate::nt_file::signal_io_event(&cur, request.event);
+        return Some(status);
+    }
+    if physical_drive {
+        let Some(disk) = block::registry::snapshot().first().cloned() else { return Some(STATUS_OBJECT_NAME_NOT_FOUND); };
+        let reply = crate::nt_physical_drive::ioctl(request.code, &input, output_length, &disk);
+        if !reply.output.is_empty() && uaccess::copy_to_user(request.output, &reply.output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        let status = u64::from(reply.status);
+        crate::nt_file::write_io_status(request.io_status, status, reply.output.len() as u64);
         crate::nt_file::signal_io_event(&cur, request.event);
         return Some(status);
     }

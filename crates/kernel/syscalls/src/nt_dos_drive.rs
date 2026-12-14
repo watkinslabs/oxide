@@ -144,6 +144,7 @@ where D: FnMut(&str) -> Option<u64> {
 /// Object-name prefixes that can reach a volume device: the volume device
 /// names and the volume-GUID links.
 const VOLUME_NAME_PREFIXES: [&str; 4] = ["\\Device\\HarddiskVolume", "\\Device\\Floppy", "\\??\\Volume{", "\\DosDevices\\Volume{"];
+const PHYSICAL_DRIVE_NAMES: [&str; 2] = ["\\??\\PhysicalDrive0", "\\DosDevices\\PhysicalDrive0"];
 
 /// `raw` after `prefix`, matched without ASCII case. # C: O(prefix)
 fn strip_prefix_ignore_case<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
@@ -154,6 +155,11 @@ fn strip_prefix_ignore_case<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
 /// behind `volume_drive_path` is worth running. # C: O(1)
 pub fn names_volume_device(raw: &str) -> bool {
     VOLUME_NAME_PREFIXES.iter().any(|prefix| strip_prefix_ignore_case(raw, prefix).is_some())
+}
+
+/// Whether `raw` names the first physical disk in the DOS device namespace. # C: O(1)
+pub fn names_physical_drive(raw: &str) -> bool {
+    PHYSICAL_DRIVE_NAMES.iter().any(|name| raw.eq_ignore_ascii_case(name))
 }
 
 /// Drive spelling (`\??\X:\rest`) of an object name that continues below a
