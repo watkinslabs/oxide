@@ -169,6 +169,13 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if let Some(socket) = object.socket().cloned() { return Some(crate::nt_afd::dispatch(&cur, object, socket, &request, call.args.a2)); }
     let access = crate::nt_file_policy::ioctl_access(request.code);
     if let Err(error) = table.get_checked(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), None, access) { return Some(u64::from(error.status())); }
+    // Wine sends filesystem reparse/object controls through
+    // NtDeviceIoControlFile as well as NtFsControlFile. Keep the filesystem
+    // owner shared; treating these as unclaimed file controls returns
+    // STATUS_NOT_SUPPORTED before the reparse contract gets a chance to run.
+    if target == ControlOwner::File && crate::nt_file::owns_filesystem_control(request.code) {
+        return Some(crate::nt_file::filesystem_control(call));
+    }
     if target == ControlOwner::File {
         let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2, apc_context: request.apc_context,
             io_status: request.io_status, buffer: 0 };
