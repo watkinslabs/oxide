@@ -333,6 +333,13 @@ fn dispatch_service(call: NtCall) -> u64 {
         // successful no-op for every process handle, the caller's or another's.
         return STATUS_SUCCESS;
     }
+    if call.service == syscall::nt::NtService::NtFlushProcessWriteBuffers {
+        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+        // A sequential fence is the native boundary's cross-thread write publication.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        return STATUS_SUCCESS;
+    }
     if call.service == syscall::nt::NtService::NtGetContextThread {
         #[cfg(target_arch = "x86_64")]
         { return crate::nt_thread_context::get(call); }

@@ -37,4 +37,5 @@ fn published_services_select_their_service() {
         assert_eq!(service_for_export(name), Some(service), "{}", core::str::from_utf8(name).unwrap());
     }
     assert_eq!(service_for_export(b"NtFlushBuffersFileEx"), Some(S::NtFlushBuffersFileEx));
+    assert_eq!(service_for_export(b"NtFlushProcessWriteBuffers"), Some(S::NtFlushProcessWriteBuffers));
 }
