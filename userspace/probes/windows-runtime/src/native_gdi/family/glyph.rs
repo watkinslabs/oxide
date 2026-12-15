@@ -73,9 +73,12 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
     let raster = match font.glyph_raster(glyph) {
         Ok(raster) => raster,
         Err(_) if format == GGO_METRICS => {
-            let abc = font.glyph_abc(glyph).ok()?;
-            GlyphRaster { left: abc[0], bottom: 0, width: 1, height: 1,
-                advance: abc.into_iter().sum(), coverage: vec![0] }
+            let (left, advance) = font.glyph_abc(glyph).map(|abc| (abc[0], abc.into_iter().sum()))
+                .unwrap_or_else(|_| (0, char::from_u32(request.first)
+                    .map(|character| i32::from(font.scaled_advance(character, 1)))
+                    .unwrap_or(0)));
+            GlyphRaster { left, bottom: 0, width: 1, height: 1,
+                advance, coverage: vec![0] }
         }
         Err(_) => return None,
     };

@@ -36,6 +36,19 @@ fn glyph_metrics_describe_the_bitmap_the_renderer_produces() {
 }
 
 #[test]
+fn an_empty_outline_glyph_still_reports_metrics() {
+    native::prepare_fonts().unwrap();
+    let font = native::selected_font_with_width(16, 0, 400, 0).unwrap();
+    let glyph = font.glyph_for(' ' as u32);
+    let abc = font.glyph_abc(glyph).unwrap();
+    let (result, metrics) = outline(GGO_METRICS, ' ' as u32, 0, 0, IDENTITY).unwrap();
+    assert_eq!(result, 1);
+    assert_eq!((dword(&metrics, 0), dword(&metrics, 4)), (1, 1));
+    assert_eq!(dword(&metrics, 8) as i32, abc[0]);
+    assert_eq!(short(&metrics, 16) as i16 as i32, abc.into_iter().sum());
+}
+
+#[test]
 fn the_glyph_index_form_selects_the_same_glyph_as_its_character() {
     native::prepare_fonts().unwrap();
     let font = native::selected_font_with_width(16, 0, 400, 0).unwrap();
