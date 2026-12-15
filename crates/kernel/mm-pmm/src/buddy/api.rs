@@ -172,11 +172,42 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
         match crate::oom_entry::run_slowpath(order.0, allowed,
             || self.alloc_inner_zoned(order, hi, wmark, mt).ok(),
             crate::oom_entry::reclaim_once,
-            crate::oom_entry::invoke_oom)
+            || {
+                #[cfg(feature = "debug-pmm")]
+                self.log_oom_snapshot();
+                crate::oom_entry::invoke_oom()
+            })
         {
             Some(pfn) => Ok(pfn),
             None => Err(Error::NoMem),
         }
+    }
+
+    /// Emit one ownership snapshot immediately before global OOM selection.
+    /// This is diagnostic-only: the PMM counters are authoritative for the
+    /// physical domain, while the LRU and page-table counters identify the
+    /// reclaimable and permanently pinned portions of that domain.
+    #[cfg(feature = "debug-pmm")]
+    fn log_oom_snapshot(&self) {
+        let p = self.snapshot();
+        let pt = crate::setup::page_table_snapshot();
+        let pc = crate::setup::percpu_snapshot();
+        let lru = crate::setup::reclaim_snapshot().unwrap_or_default();
+        klog::write_raw(b"[PMM-OOM] managed="); klog::write_dec_u64(p.managed_pages);
+        klog::write_raw(b" free="); klog::write_dec_u64(p.free_pages);
+        klog::write_raw(b" allocated="); klog::write_dec_u64(p.allocated_pages);
+        klog::write_raw(b" reserved="); klog::write_dec_u64(p.reserved_pages);
+        klog::write_raw(b" alloc_pages="); klog::write_dec_u64(p.alloc_event_pages);
+        klog::write_raw(b" free_pages="); klog::write_dec_u64(p.free_event_pages);
+        klog::write_raw(b" pt_frames="); klog::write_dec_u64(pt.frames);
+        klog::write_raw(b" percpu_pages="); klog::write_dec_u64(pc.pages);
+        klog::write_raw(b" lru_ia="); klog::write_dec_u64(lru.inactive_anon);
+        klog::write_raw(b" lru_aa="); klog::write_dec_u64(lru.active_anon);
+        klog::write_raw(b" lru_if="); klog::write_dec_u64(lru.inactive_file);
+        klog::write_raw(b" lru_af="); klog::write_dec_u64(lru.active_file);
+        klog::write_raw(b" lru_u="); klog::write_dec_u64(lru.unevictable);
+        klog::write_raw(b" lru_iso="); klog::write_dec_u64(lru.isolated);
+        klog::write_raw(b"\n");
     }
 
     /// Walk the fallback order from the highest permitted zone downward and
