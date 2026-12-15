@@ -3488,5 +3488,15 @@ per-address-space page-table lock.
 Raw evidence: `/home/nd/oxide/lane-scratch/B4381-ptretry/report.md` and
 `/home/nd/oxide/lane-scratch/B4381-ptretry/run/boot/uart.log`.
 
+## B4382 mapped file reclaim candidate — reverted — 2026-12-15
+
+B4382 attempted to reuse the truncate file-rmap teardown path to evict clean
+mapped file pages before removing their cache entry. The guest entered a
+deadlock at 243.5s: many writers waited on the ext4 invalidate rw-semaphore,
+whose recorded owner TID no longer existed. The candidate was reverted before
+any compatibility result was accepted; it is not part of the current branch.
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4382-file-reclaim/run/boot/uart.log`.
+
 Raw evidence: `/tmp/B4373-gdb-full.txt` and
 `/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.
