@@ -130,7 +130,7 @@ fn a_bitmap_face_answers_metrics_and_bitmaps_but_no_polygons() {
         let mut request = abi::QueryRequest { first: u32::from(b'A'), flags: format, count: abi::MAT2_WORDS, input: 1,
             aux: 0x30000, capacity, output, ..request(abi::QUERY_GLYPH_OUTLINE) };
         request.aux_bytes = abi::aux_prefix(&request);
-        super::super::glyph::execute(&font, &[], &request, &IDENTITY)
+        super::super::glyph::execute(&font, &[], &request, &IDENTITY, false)
     };
     let (result, metrics) = ask(GGO_METRICS, 0, 0).expect("bitmap metrics");
     assert_eq!((result, dword(&metrics, 0), dword(&metrics, 4), dword(&metrics, 12) as i32, short(&metrics, 16)), (1, 7, 16, 13, 7));

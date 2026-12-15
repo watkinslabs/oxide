@@ -26,19 +26,41 @@ fn max_level(format: u32) -> u32 {
 /// Glyph metrics in the Windows record order. GDI clips the black box to the
 /// realized cell's ascent/descent even when the source outline exceeds it.
 /// # C: O(1)
-fn metrics(font: &RasterFont, raster: &windows_gdi::GlyphRaster) -> Vec<u8> {
+fn vertical_tsb(font: &RasterFont, bytes: &[u8], glyph: u16) -> Option<i32> {
+    let vhea = super::super::native::font_height::table(bytes, b"vhea")?;
+    let vmtx = super::super::native::font_height::table(bytes, b"vmtx")?;
+    let long = usize::from(super::super::native::font_height::word(vhea, 34)?);
+    let glyph = usize::from(glyph);
+    let offset = if glyph < long { glyph.checked_mul(4)?.checked_add(2)? } else {
+        long.checked_mul(4)?.checked_add(glyph.checked_sub(long)?.checked_mul(2)?)?
+    };
+    let tsb = i32::from(super::super::native::font_height::word(vmtx, offset)? as i16);
+    Some(font.scale_design_units(tsb, false))
+}
+
+pub(super) fn vertical_abc(font: &RasterFont, bytes: &[u8], glyph: u16) -> Option<[i32; 3]> {
+    let raster = font.glyph_raster(glyph).ok()?;
+    let a = vertical_tsb(font, bytes, glyph).unwrap_or(raster.bottom + raster.height as i32);
+    let b = raster.height as i32;
+    Some([a, b.max(1), raster.advance - a - b.max(1)])
+}
+
+fn metrics(font: &RasterFont, bytes: &[u8], raster: &windows_gdi::GlyphRaster, vertical: bool, glyph: u16) -> Vec<u8> {
     let text_metrics = font.text_metrics_w().ok();
     let ascent = text_metrics.as_ref().map(|bytes| i32::from_le_bytes(bytes[4..8].try_into().unwrap())).unwrap_or(i32::MAX);
     let descent = text_metrics.as_ref().map(|bytes| i32::from_le_bytes(bytes[8..12].try_into().unwrap())).unwrap_or(i32::MAX);
     let top = (raster.bottom + raster.height as i32).min(ascent);
     let bottom = raster.bottom.max(-descent);
-    let mut bytes = vec![0u8; abi::GLYPH_METRICS_BYTES as usize];
-    put(&mut bytes, 0, raster.width.max(1) as i32);
-    put(&mut bytes, 4, (top - bottom).max(1));
-    put(&mut bytes, 8, raster.left);
-    put(&mut bytes, 12, top);
-    put16(&mut bytes, 16, raster.advance as i16 as u16);
-    bytes
+    let mut out = vec![0u8; abi::GLYPH_METRICS_BYTES as usize];
+    let (width, height, left, top) = if vertical {
+        (raster.height.max(1), raster.width.max(1), vertical_tsb(font, bytes, glyph).unwrap_or(top), raster.left + raster.width as i32 - descent)
+    } else { (raster.width.max(1), (top - bottom).max(1) as usize, raster.left, top) };
+    put(&mut out, 0, width as i32);
+    put(&mut out, 4, height as i32);
+    put(&mut out, 8, left);
+    put(&mut out, 12, top);
+    put16(&mut out, 16, raster.advance as i16 as u16);
+    out
 }
 
 fn mono(raster: &windows_gdi::GlyphRaster) -> (usize, Vec<u8>) {
@@ -70,16 +92,17 @@ fn gray(raster: &windows_gdi::GlyphRaster, format: u32) -> (usize, Vec<u8>) {
 /// Answer one glyph-outline request; the caller's transform must be the
 /// identity because this realization rasterizes no transformed outline.
 /// # C: O(glyph pixels or glyph points)
-pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryRequest, input: &[u16]) -> Option<(u32, Vec<u8>)> {
+pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryRequest, input: &[u16], vertical: bool) -> Option<(u32, Vec<u8>)> {
     if input.len() != abi::MAT2_WORDS as usize { return None; }
     let identity = input == IDENTITY;
     let format = request.flags & !GGO_UNHINTED;
-    let glyph = if format & GGO_GLYPH_INDEX != 0 { u16::try_from(request.first).ok()? }
-        else { font.glyph_for(request.first) };
+    let glyph_index = format & GGO_GLYPH_INDEX != 0;
+    let glyph = if glyph_index { u16::try_from(request.first).ok()? }
+        else { font.vertical_glyph(font.glyph_for(request.first)) };
     let format = format & !GGO_GLYPH_INDEX;
     // A caller-supplied glyph index is an index into this face, not an
     // arbitrary value that can fall through to the .notdef metric fallback.
-    if request.flags & GGO_GLYPH_INDEX != 0 && glyph >= font.glyph_count() { return None; }
+    if glyph_index && glyph >= font.glyph_count() { return None; }
     let raster = match font.glyph_raster(glyph) {
         Ok(raster) => raster,
         Err(_) if format == GGO_METRICS => {
@@ -92,7 +115,7 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
         }
         Err(_) => return None,
     };
-    let mut data = if request.aux == 0 { Vec::new() } else { metrics(font, &raster) };
+    let mut data = if request.aux == 0 { Vec::new() } else { metrics(font, bytes, &raster, vertical, glyph) };
     if format == GGO_METRICS { return Some((1, data)); }
     if !identity { return None; }
     let (needed, produced) = match format {

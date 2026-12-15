@@ -10,6 +10,7 @@ impl Outline {
             else { char::from_u32(default as u32).map(|c| self.font.lookup_glyph_index(c)).unwrap_or(0) };
         text.iter().map(|unit| {
             let glyph = char::from_u32(*unit as u32).map(|c| self.font.lookup_glyph_index(c)).unwrap_or(0);
+            let glyph = if self.vertical { self.sfnt.as_deref().map_or(glyph, |sfnt| sfnt.vertical_glyph(glyph)) } else { glyph };
             if glyph == 0 { default } else { glyph }
         }).collect()
     }

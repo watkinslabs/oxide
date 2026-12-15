@@ -70,7 +70,7 @@ pub struct Identity { pub charset: u8, pub pitch_and_family: u8, pub underline: 
 /// size selection it came from (absent for a bare em size), `width` the
 /// logical average width it was asked for (0 for the natural width).
 struct Outline { font: Arc<TrueTypeFont>, sfnt: Option<Arc<Sfnt>>, size: f32, sized: Option<sfnt::Size>,
-    width_scale: f32, width: i32, simulations: Simulations }
+    width_scale: f32, width: i32, simulations: Simulations, vertical: bool }
 
 pub struct RasterSurface<T = u32> { pub width: u32, pub height: u32, pub pixels: Vec<T> }
 
@@ -104,7 +104,7 @@ impl RasterFont {
 
     fn outline(face: &OutlineFace, size: f32, sized: Option<sfnt::Size>) -> Self {
         let outline = Outline { font: Arc::clone(&face.font), sfnt: face.sfnt.clone(), size, sized, width_scale: 1.0, width: 0,
-            simulations: Simulations::default() };
+            simulations: Simulations::default(), vertical: false };
         Self { kind: Kind::Outline(outline), identity: Identity::default(), metrics: OnceLock::new() }
     }
 
@@ -112,6 +112,11 @@ impl RasterFont {
     pub fn with_simulations(mut self, simulations: Simulations) -> Self {
         if let Kind::Outline(outline) = &mut self.kind { outline.simulations = simulations; }
         self.metrics = OnceLock::new();
+        self
+    }
+
+    pub fn with_vertical(mut self, vertical: bool) -> Self {
+        if let Kind::Outline(outline) = &mut self.kind { outline.vertical = vertical; }
         self
     }
 
