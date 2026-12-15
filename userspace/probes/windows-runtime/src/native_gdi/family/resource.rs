@@ -41,6 +41,7 @@ pub(super) fn execute(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32
 fn resolve(input: &[u16]) -> Option<String> {
     let units: Vec<u16> = input.iter().copied().take_while(|unit| *unit != 0).collect();
     let name = String::from_utf16(&units).ok()?;
+    let name = name.strip_prefix("\\??\\").or_else(|| name.strip_prefix("\\\\?\\")).unwrap_or(&name);
     if name.len() >= 3 && name.as_bytes()[1] == b':' && matches!(name.as_bytes()[2], b'\\' | b'/') {
         let relative = name[3..].replace('\\', "/");
         return Some(std::path::Path::new(winlayout::DOS_DRIVE_C).join(relative).to_string_lossy().into_owned());
