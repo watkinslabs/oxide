@@ -308,9 +308,8 @@ pub fn architectures(native: u16, process_machine: u16) -> Vec<u8> {
         if machine == process_machine { word |= PROCESS; }
         if machine != native && (machine == MACHINE_I386 || machine == MACHINE_ARMNT) { word |= 1 << 20; }
         out.extend_from_slice(&word.to_le_bytes());
-        out.extend_from_slice(&[0u8; 4]);
     }
-    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(&[0u8; 4]);
     out
 }
 

@@ -167,11 +167,11 @@ fn extended_query_inputs_and_buffer_rules() {
 #[test]
 fn amd64_architecture_query_advertises_the_i386_guest() {
     let bytes = s::architectures(s::MACHINE_AMD64, s::MACHINE_AMD64);
-    assert_eq!(bytes.len(), 24);
+    assert_eq!(bytes.len(), 12);
     assert_eq!(u32_at(&bytes, 0) & 0xffff, s::MACHINE_AMD64 as u32);
-    assert_eq!(u32_at(&bytes, 8) & 0xffff, s::MACHINE_I386 as u32);
-    assert_ne!(u32_at(&bytes, 8) & (1 << 20), 0);
-    assert_eq!(u32_at(&bytes, 16), 0);
+    assert_eq!(u32_at(&bytes, 4) & 0xffff, s::MACHINE_I386 as u32);
+    assert_ne!(u32_at(&bytes, 4) & (1 << 20), 0);
+    assert_eq!(u32_at(&bytes, 8), 0);
 }
 
 #[test]
