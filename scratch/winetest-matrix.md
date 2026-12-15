@@ -3335,3 +3335,10 @@ The ordinary-failure batch is led by `kernel32:locale` (2,732 checks),
 the report also distinguishes Wine TODO unexpected-success counts from real
 behavior mismatches. Full report and raw logs:
 `/home/nd/oxide/lane-scratch/B4355-main-controlled/report.md`.
+
+## B4359 focused GDI path verification — 2026-12-14
+
+The ArcTo path-join fix in commit `252adf00e` was verified against the exact
+Wine `gdi32:path` unit: Oxide and stock Wine both passed all 2,152 checks with
+zero failures. The local IPC path suite also passed 42/42 tests. Raw report:
+`/home/nd/oxide/lane-scratch/B4359-gdi-path-join/report.md`.
