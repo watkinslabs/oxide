@@ -15,6 +15,7 @@ struct Request { pending: bool }
 static REQUEST: Spinlock<Request, Reclaim> = Spinlock::new(Request { pending: false });
 static WAIT: WaitList = WaitList::new();
 const HIBERNATE_AGING_PASSES: usize = 3;
+const DIRECT_RECLAIM_ANON_BATCH: usize = 4;
 
 /// Run one direct reclaim pass inside the running task's reclaim context.
 /// Answers whether it freed a page — the allocation slowpath reads it to
@@ -33,7 +34,7 @@ pub(crate) fn direct_reclaim_once() -> bool {
     // Linux-shaped bounded cluster, but let the LRU advance past refused
     // candidates; each pageout transaction still drops all guards before I/O.
     let mut progress = false;
-    for _ in 0..SWAP_CLUSTER_MAX {
+    for _ in 0..DIRECT_RECLAIM_ANON_BATCH {
         if reclaim_one_anon_page_in(&context) { progress = true; }
     }
     progress
