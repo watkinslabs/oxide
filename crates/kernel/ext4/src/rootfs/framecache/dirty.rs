@@ -27,10 +27,6 @@ fn scan_clean_pages(target: usize) -> usize {
             Ok(None) | Err(_) => break,
         };
         let pa = isolated.pfn().0 * hal::PAGE_SIZE_BYTES;
-        if !pmm::setup::try_lock_page(pa) {
-            let _ = pmm::setup::putback_isolated_lru(isolated);
-            continue;
-        }
         let owner = pmm::setup::file_owner_and_index_for_pa(pa);
         let cgid = pmm::setup::memcg_for_pa(pa);
         if owner.is_some_and(|(owner, idx)| owner.reclaim_clean_page(pa, idx)) {
@@ -38,7 +34,6 @@ fn scan_clean_pages(target: usize) -> usize {
             // the cloned owner above keeps callback storage alive across detach.
             unsafe { pmm::setup::clear_file_rmap_for_pa(pa); }
             pmm::kassert!(pmm::setup::release_isolated_lru(isolated).is_ok(), "file reclaim release lru invariant");
-            let _ = pmm::setup::unlock_page(pa);
             // SAFETY: cache entry and its sole object reference were removed;
             // mapcount was proven zero under the page lock.
             unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
@@ -46,7 +41,6 @@ fn scan_clean_pages(target: usize) -> usize {
             released += 1;
         } else {
             let _ = pmm::setup::putback_isolated_lru(isolated);
-            let _ = pmm::setup::unlock_page(pa);
         }
     }
     released
@@ -54,7 +48,25 @@ fn scan_clean_pages(target: usize) -> usize {
 
 impl vmm::FileCacheOwner for Ext4FrameStore {
     fn reclaim_clean_page(&self, pa: u64, idx: u64) -> bool {
-        if pmm::setup::frame_mapcount(pa) != 0 { return false; }
+        // Filesystem mutation takes invalidate_lock before it takes a page
+        // lock.  Reclaim must use the same order before it asks the file-rmap
+        // layer to tear down mapped PTEs; taking the page lock first creates a
+        // page-lock -> mmap-lock inversion against truncate/writeback.
+        let _invalidate = unsafe { self.invalidate_lock.read() };
+        if !pmm::setup::try_lock_page(pa) { return false; }
+        let result = self.reclaim_clean_page_locked(pa, idx);
+        let _ = pmm::setup::unlock_page(pa);
+        result
+    }
+}
+
+impl Ext4FrameStore {
+    fn reclaim_clean_page_locked(&self, pa: u64, idx: u64) -> bool {
+        if pmm::setup::frame_mapcount(pa) != 0 {
+            let Some(rmap) = self.rmap.lock().upgrade() else { return false; };
+            rmap.unmap_truncate_range(idx, idx.saturating_add(1));
+            if pmm::setup::frame_mapcount(pa) != 0 { return false; }
+        }
         let mut pages = self.pages.lock();
         if pages.get(&idx).map(|page| page.pa) != Some(pa)
             || self.dirty.lock().contains_key(&idx)
