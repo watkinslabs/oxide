@@ -9,6 +9,17 @@ const PAGE_MASK: u64 = PAGE_BYTES - 1;
 const FIRST_RECLAIM_MAPPING: usize = 1;
 const NO_RECLAIMED_MAPPINGS: usize = 0;
 
+#[cfg(feature = "debug-pmm")]
+static PAGEOUT_NO_SWAP: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "debug-pmm")]
+static PAGEOUT_NO_ISOLATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "debug-pmm")]
+static PAGEOUT_LOCKED: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "debug-pmm")]
+static PAGEOUT_NO_MAPPING: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "debug-pmm")]
+static PAGEOUT_SUCCESS_PAGES: AtomicU64 = AtomicU64::new(0);
+
 mod window;
 use window::{with_frozen_page, ReclaimPte};
 
@@ -54,10 +65,18 @@ impl Drop for ReclaimContext {
 /// retry from observing a partially reclaimed page. The caller's reclaim pass
 /// holds `_context`. # C: O(rmap mappings + one page I/O)
 pub(crate) fn reclaim_one_anon_page_in(_context: &ReclaimContext) -> bool {
-    if !crate::swap::has_writable_area() { return false; }
+    if !crate::swap::has_writable_area() {
+        #[cfg(feature = "debug-pmm")]
+        PAGEOUT_NO_SWAP.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
     let isolated = match crate::setup::isolate_inactive_anon_lru() {
         Ok(Some(isolated)) => isolated,
-        Ok(None) | Err(_) => return false,
+        Ok(None) | Err(_) => {
+            #[cfg(feature = "debug-pmm")]
+            PAGEOUT_NO_ISOLATION.fetch_add(1, Ordering::Relaxed);
+            return false;
+        },
     };
     reclaim_isolated_anon_page(isolated)
 }
@@ -83,11 +102,15 @@ fn reclaim_isolated_anon_page(isolated: crate::reclaim::Isolation) -> bool {
     let pa = isolated.pfn().0 * PAGE_BYTES;
     let _pin = IsolationPin(pa);
     if !crate::setup::try_lock_page(pa) {
+        #[cfg(feature = "debug-pmm")]
+        PAGEOUT_LOCKED.fetch_add(1, Ordering::Relaxed);
         let _ = crate::setup::putback_isolated_lru(isolated);
         return false;
     }
     let reclaimed = reclaim_locked_anon_page(pa);
     if reclaimed == NO_RECLAIMED_MAPPINGS {
+        #[cfg(feature = "debug-pmm")]
+        PAGEOUT_NO_MAPPING.fetch_add(1, Ordering::Relaxed);
         crate::kassert!(crate::setup::putback_isolated_lru(isolated).is_ok(), "reclaim putback lru invariant");
         let _ = crate::setup::unlock_page(pa);
         return false;
@@ -103,7 +126,23 @@ fn reclaim_isolated_anon_page(isolated: crate::reclaim::Isolation) -> bool {
         // SAFETY: one exact source PTE was replaced by a swap PTE per loop.
         unsafe { crate::setup::rmap_aware_dec_and_maybe_free(pa); }
     }
+    #[cfg(feature = "debug-pmm")]
+    PAGEOUT_SUCCESS_PAGES.fetch_add(reclaimed as u64, Ordering::Relaxed);
     true
+}
+
+/// Pageout outcome counters used by the PMM OOM snapshot.  They are
+/// diagnostic-only and deliberately lock-free so the OOM path cannot recurse
+/// through allocation while explaining a failed reclaim.
+#[cfg(feature = "debug-pmm")]
+pub(crate) fn debug_pageout_snapshot() -> [u64; 5] {
+    [
+        PAGEOUT_NO_SWAP.load(Ordering::Relaxed),
+        PAGEOUT_NO_ISOLATION.load(Ordering::Relaxed),
+        PAGEOUT_LOCKED.load(Ordering::Relaxed),
+        PAGEOUT_NO_MAPPING.load(Ordering::Relaxed),
+        PAGEOUT_SUCCESS_PAGES.load(Ordering::Relaxed),
+    ]
 }
 
 /// Apply Linux `MADV_PAGEOUT` to the anonymous resident pages in one VMA

@@ -207,6 +207,14 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
         klog::write_raw(b" lru_af="); klog::write_dec_u64(lru.active_file);
         klog::write_raw(b" lru_u="); klog::write_dec_u64(lru.unevictable);
         klog::write_raw(b" lru_iso="); klog::write_dec_u64(lru.isolated);
+        klog::write_raw(b" scanned="); klog::write_dec_u64(lru.scanned);
+        klog::write_raw(b" stolen="); klog::write_dec_u64(lru.stolen);
+        let po = crate::user_as::pageout::debug_pageout_snapshot();
+        klog::write_raw(b" noswap="); klog::write_dec_u64(po[0]);
+        klog::write_raw(b" noiso="); klog::write_dec_u64(po[1]);
+        klog::write_raw(b" locked="); klog::write_dec_u64(po[2]);
+        klog::write_raw(b" nomap="); klog::write_dec_u64(po[3]);
+        klog::write_raw(b" success="); klog::write_dec_u64(po[4]);
         klog::write_raw(b"\n");
     }
 
