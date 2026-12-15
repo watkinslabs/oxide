@@ -851,6 +851,32 @@ The explicit device-space recording attempt regressed the path suite and was rev
 
 ## Current full matrix snapshot
 
+# B663 GDI realization-cache invalidation — 2026-12-15
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| gdi32:font | 28/76 | 0/107 | 112,971 / 116,640 |
+
+After #8454, font-resource add/remove invalidates cached logical
+realizations. The VDMX mutation sequence now passes; the focused lane dropped
+270→28 failed checks. The next failure is the simulation-flags assertion at
+`font.c:4422`. The 6 GiB guest completed the unit without a crash or timeout;
+one OOM kill and one invalid Windows PE diagnostic remain. Raw evidence:
+`/home/nd/oxide/lane-scratch/B663-gdi-font-cache-invalidation-6g`.
+
+## B661 GDI canonical font-resource path — 2026-12-15
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| gdi32:font | 270/76 | 0/107 | 112,971 / 116,640 |
+
+The canonical-path change was merged as #8453. It enabled temporary-font
+coverage but did not change the VDMX failures, confirming that the remaining
+problem was realization-cache lifetime rather than path spelling. The 6 GiB
+guest completed the unit without a crash or timeout; one OOM kill and one
+invalid Windows PE diagnostic were logged. Raw evidence:
+`/home/nd/oxide/lane-scratch/B661-gdi-font-resource-canonical-6g`.
+
 # Wine conformance matrix
 
 Status: MEASURED 2026-12-13. Suite: Wine conformance tests (Wine version 11.16), x86_64 PE, per-unit timeout 180s, 1 modules in parallel. oxide = one headless gnome boot, native PE start; baseline = same build on host Linux (Xvfb). Raw logs: /home/nd/oxide/lane-scratch/B4166-gdi-path-page-sync.
