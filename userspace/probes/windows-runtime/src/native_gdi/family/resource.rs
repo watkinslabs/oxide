@@ -42,14 +42,16 @@ fn resolve(input: &[u16]) -> Option<String> {
     let units: Vec<u16> = input.iter().copied().take_while(|unit| *unit != 0).collect();
     let name = String::from_utf16(&units).ok()?;
     let name = name.strip_prefix("\\??\\").or_else(|| name.strip_prefix("\\\\?\\")).unwrap_or(&name);
+    let normalize = |path: String| std::fs::canonicalize(&path).map(|path| path.to_string_lossy().into_owned()).unwrap_or(path);
     if name.len() >= 3 && name.as_bytes()[1] == b':' && matches!(name.as_bytes()[2], b'\\' | b'/') {
         let relative = name[3..].replace('\\', "/");
-        return Some(std::path::Path::new(winlayout::DOS_DRIVE_C).join(relative).to_string_lossy().into_owned());
+        return Some(normalize(std::path::Path::new(winlayout::DOS_DRIVE_C).join(relative).to_string_lossy().into_owned()));
     }
-    if name.starts_with('\\') || name.starts_with('/') { return Some(name.replace('\\', "/")); }
+    if name.starts_with('\\') || name.starts_with('/') { return Some(normalize(name.replace('\\', "/"))); }
     if name.contains('\\') || name.contains('/') { return None; }
     let folders = super::super::font_init::Folders::installed();
-    super::super::font_init::system_file_paths(&folders, &name).into_iter().next().map(|path| path.to_string_lossy().into_owned())
+    super::super::font_init::system_file_paths(&folders, &name).into_iter().next()
+        .map(|path| normalize(path.to_string_lossy().into_owned()))
 }
 
 fn load(path: &str) -> Option<Vec<u8>> {
