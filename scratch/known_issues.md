@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1088** — 1069 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 1087** — 1069 `OPEN`, 18 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1531,4 +1531,3 @@ representation, including every subauthority.
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |
 | KI-2395 | OPEN | DEFECT | med | DescribePixelFormat cannot enumerate formats on a compatible DC | B4154 vm2 reduced gdi32:dc from 14 to two ordinary failures (dc.c 729 and 744) and two todo successes. GDI32 delegates to wglDescribePixelFormat. Resolve with the WGL drawable driver under KI-1478, then verify count and descriptor. | win32u |
 | KI-2398 | OPEN | DEFECT | med | Private DC paint clipping is stale after resize or offset ScrollWindow | B4154 vm3 user32:dce 2 failures in 212 checks, down from 23. dce.c 482 retains 50x50 instead of new 200x200 client during BeginPaint. Line 603 returns (-5,5)-(20,30) after viewport origin (30,20) and ScrollWindow. Compare the ScrollWindowEx device-coordinate case. | win32u |
-| KI-2400 | IN-PROGRESS B4359-static-etched-parent-paint | DEFECT | med | [CLAIMED B4359-static-etched-parent-paint 2026-12-14] Static etched controls do not deliver WM_CTLCOLORSTATIC during parent invalidation/update | B4358 focused Wine user32:static: wrapper extra-data failures fell from 20 to 0 after the FNID private-prefix fix; only SS_ETCHEDHORZ and SS_ETCHEDVERT remain, both static.c:124 expected 2 got 0. Reference static.c:102-124 sends WM_CTLCOLORSTATIC on parent invalidation; remaining behavior is isolated to etched controls with empty client rectangles. | user32 |
