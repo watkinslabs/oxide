@@ -3441,3 +3441,20 @@ refcount or zram defect is indicated by this pass. Raw reports:
 `/home/nd/oxide/lane-scratch/B4370-windowdiag/report.md`,
 `/home/nd/oxide/lane-scratch/B4371-vma-read/report.md`, and
 `/home/nd/oxide/lane-scratch/B4372-vma-reasons/report.md`.
+
+## B4373-B4374 reclaim/OOM follow-up — 2026-12-14
+
+B4373 used the QEMU GDB stub to capture the 6 GiB failure. Two concurrent
+`execve` CPUs were in `vfs::namei::root::read_abs_flags` allocating the whole
+dynamic-linker file with an infallible `vec![0; size]`; both entered the global
+allocation-error panic while another CPU was in reclaim/TLB shootdown. B4374
+made that buffer reservation fallible, so the same pressure returns `ENOMEM`
+to exec instead of panicking the guest.
+
+| Lane | Change | Result | PMM evidence |
+|---|---|---|---|
+| B4373-gdb | diagnostic GDB capture | guest kernel fault/panic | two exec allocation-error panics; reclaim active |
+| B4374-vfs-enomem | fallible interpreter-file allocation | 117 failures, 111271 checks; no kernel panic | OOM kill at 37.4s; pageout success 2870; swap errors 0 |
+
+Raw evidence: `/tmp/B4373-gdb-full.txt` and
+`/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.
