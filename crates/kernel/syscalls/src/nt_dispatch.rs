@@ -653,6 +653,13 @@ fn dispatch_remaining(call: NtCall) -> u64 {
                 let objects = match crate::nt_wait::resolve(&cur, &raws) { Ok(objects) => objects, Err(status) => return status };
                 crate::nt_wait::wait(&cur, objects, crate::nt_wait_handles::select_op(wait_type), crate::nt_wait_handles::alertable(alertable as u64), timeout)
             }
+            NtObjectCall::WaitMultiple32 { count, handles, wait_type, alertable, timeout } => {
+                if let Some(status) = crate::nt_wait_handles::count_status(count) { return status; }
+                let raws = match crate::nt_wait::read_handles32(handles.as_u64(), count) { Ok(raws) => raws, Err(status) => return status };
+                if raws.iter().any(|&raw| crate::nt_wait_handles::is_pseudo_handle(raw as u64)) { return crate::nt_wait_handles::STATUS_INVALID_HANDLE; }
+                let objects = match crate::nt_wait::resolve(&cur, &raws) { Ok(objects) => objects, Err(status) => return status };
+                crate::nt_wait::wait(&cur, objects, crate::nt_wait_handles::select_op(wait_type), crate::nt_wait_handles::alertable(alertable as u64), timeout)
+            }
             NtObjectCall::CreateSection { handle, desired_access, size, protect, attributes, allocation_attributes, file }
             | NtObjectCall::CreateSectionNative { handle, desired_access, size, protect, attributes, allocation_attributes, file } => {
                 // The handle is cleared, then the file rights the protection

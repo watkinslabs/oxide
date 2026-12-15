@@ -38,4 +38,5 @@ fn published_services_select_their_service() {
     }
     assert_eq!(service_for_export(b"NtFlushBuffersFileEx"), Some(S::NtFlushBuffersFileEx));
     assert_eq!(service_for_export(b"NtFlushProcessWriteBuffers"), Some(S::NtFlushProcessWriteBuffers));
+    assert_eq!(service_for_export(b"NtWaitForMultipleObjects32"), Some(S::NtWaitForMultipleObjects32));
 }

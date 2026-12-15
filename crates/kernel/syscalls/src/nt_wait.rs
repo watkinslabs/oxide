@@ -29,6 +29,14 @@ pub(crate) fn read_handles(handles: u64, count: u32) -> Result<Vec<u32>, u64> {
     }).collect()
 }
 
+/// Read the legacy 32-bit handle array without applying the pointer-sized slot stride. # C: O(count)
+pub(crate) fn read_handles32(handles: u64, count: u32) -> Result<Vec<u32>, u64> {
+    (0..count).map(|index| {
+        let address = handles.checked_add((index as u64).checked_mul(4).ok_or(crate::nt_dispatch::STATUS_INVALID_PARAMETER)?).ok_or(crate::nt_dispatch::STATUS_INVALID_PARAMETER)?;
+        uaccess::get_user_u32(address).map_err(|_| crate::nt_dispatch::STATUS_INVALID_PARAMETER)
+    }).collect()
+}
+
 /// The absolute deadline a wait's timeout argument names, resumed from the
 /// restart record when this call re-enters an interrupted wait. # C: O(1)
 pub(crate) fn deadline(cur: &sched::Task, timeout: Option<syscall::UserPtr<i64>>) -> Result<u64, u64> {

@@ -306,6 +306,8 @@ pub enum NtService {
     NtFlushBuffersFileEx = 642,
     /// Publish the caller's writes to all threads before returning.
     NtFlushProcessWriteBuffers = 643,
+    /// Wait on a 32-bit handle array using the native multiple-wait contract.
+    NtWaitForMultipleObjects32 = 644,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -404,6 +406,7 @@ pub enum NtObjectCall {
     PulseEvent { handle: u32, previous: Option<UserPtr<i32>> },
     WaitEvent { handle: u32, alertable: u32, timeout: Option<UserPtr<i64>> },
     WaitMultiple { count: u32, handles: UserPtr<u32>, wait_type: u32, alertable: u32, timeout: Option<UserPtr<i64>> },
+    WaitMultiple32 { count: u32, handles: UserPtr<u32>, wait_type: u32, alertable: u32, timeout: Option<UserPtr<i64>> },
     CreateSection { handle: UserPtr<u32>, desired_access: u32, size: u64, protect: u32, attributes: u64, allocation_attributes: u32, file: u32 },
     CreateSectionNative { handle: UserPtr<u32>, desired_access: u32, size: u64, protect: u32, attributes: u64, allocation_attributes: u32, file: u32 },
     MapViewOfSection { section: u32, process: u64, base: UserPtr<u64>, zero_bits: u64, offset: u64, size: UserPtr<u64>, protect: u32 },
@@ -748,6 +751,7 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 641 { return Some(NtCall { service: NtService::NtDeleteFile, args }); }
     if service == 642 { return Some(NtCall { service: NtService::NtFlushBuffersFileEx, args }); }
     if service == 643 { return Some(NtCall { service: NtService::NtFlushProcessWriteBuffers, args }); }
+    if service == 644 { return Some(NtCall { service: NtService::NtWaitForMultipleObjects32, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -914,7 +918,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         NtService::NtAdjustPrivilegesToken => Err(Errno::Enosys),
         NtService::NtAllocateLocallyUniqueId => Err(Errno::Enosys),
         NtService::NtCancelIoFile | NtService::NtCancelIoFileEx => Err(Errno::Enosys),
-        NtService::NtCancelSynchronousIoFile | NtService::NtCompareObjects | NtService::NtConvertBetweenAuxiliaryCounterAndPerformanceCounter | NtService::NtCreateNamedPipeFile | NtService::NtCreateSectionEx | NtService::NtCreateSymbolicLinkObject | NtService::NtCreateUserProcess | NtService::NtDelayExecution | NtService::NtDeleteFile | NtService::NtDeleteKey | NtService::NtDeleteValueKey | NtService::NtDuplicateToken | NtService::NtEnumerateKey | NtService::NtEnumerateValueKey | NtService::NtFilterToken | NtService::NtFlushBuffersFile | NtService::NtFlushBuffersFileEx | NtService::NtFlushInstructionCache | NtService::NtFlushKey | NtService::NtFlushProcessWriteBuffers | NtService::NtMakeTemporaryObject | NtService::NtMapViewOfSectionEx | NtService::NtNotifyChangeDirectoryFile | NtService::NtNotifyChangeKey | NtService::NtOpenEvent | NtService::NtOpenKeyEx | NtService::NtOpenMutant | NtService::NtOpenProcess | NtService::NtOpenSection | NtService::NtOpenSemaphore | NtService::NtOpenSymbolicLinkObject | NtService::NtOpenThread | NtService::NtOpenTimer | NtService::NtPrivilegeCheck | NtService::NtPulseEvent | NtService::NtQueryAttributesFile | NtService::NtQueryDefaultLocale | NtService::NtQueryDefaultUILanguage | NtService::NtQueryDirectoryObject | NtService::NtQueryFullAttributesFile | NtService::NtQueryInstallUILanguage | NtService::NtQueryKey | NtService::NtQuerySymbolicLinkObject | NtService::NtUnmapViewOfSectionEx | NtService::NtWriteFileGather | NtService::SetWindowText | NtService::SetWindowTimer | NtService::KillWindowTimer | NtService::GetWindowRect | NtService::SetWindowRect | NtService::CreateCompatibleDc | NtService::DeleteGdiObject | NtService::CreateFontIndirect | NtService::SelectGdiFont | NtService::GetGdiTextMetrics | NtService::GetGdiTextExtent | NtService::GetWindowText | NtService::ShowWindow | NtService::InvalidateWindow | NtService::BeginWindowPaint | NtService::EndWindowPaint | NtService::FillGdiRect | NtService::BlitGdiSurface | NtService::PresentGdiSurface | NtService::PresentGdiWindow | NtService::PresentGdiWindowRegion | NtService::PostQuitMessage | NtService::GetParent | NtService::WineSyscall | NtService::WineUnixCall | NtService::QueryVulkanCapability => Err(Errno::Enosys),
+        NtService::NtCancelSynchronousIoFile | NtService::NtCompareObjects | NtService::NtConvertBetweenAuxiliaryCounterAndPerformanceCounter | NtService::NtCreateNamedPipeFile | NtService::NtCreateSectionEx | NtService::NtCreateSymbolicLinkObject | NtService::NtCreateUserProcess | NtService::NtDelayExecution | NtService::NtDeleteFile | NtService::NtDeleteKey | NtService::NtDeleteValueKey | NtService::NtDuplicateToken | NtService::NtEnumerateKey | NtService::NtEnumerateValueKey | NtService::NtFilterToken | NtService::NtFlushBuffersFile | NtService::NtFlushBuffersFileEx | NtService::NtFlushInstructionCache | NtService::NtFlushKey | NtService::NtFlushProcessWriteBuffers | NtService::NtMakeTemporaryObject | NtService::NtMapViewOfSectionEx | NtService::NtNotifyChangeDirectoryFile | NtService::NtNotifyChangeKey | NtService::NtOpenEvent | NtService::NtOpenKeyEx | NtService::NtOpenMutant | NtService::NtOpenProcess | NtService::NtOpenSection | NtService::NtOpenSemaphore | NtService::NtOpenSymbolicLinkObject | NtService::NtOpenThread | NtService::NtOpenTimer | NtService::NtPrivilegeCheck | NtService::NtPulseEvent | NtService::NtQueryAttributesFile | NtService::NtQueryDefaultLocale | NtService::NtQueryDefaultUILanguage | NtService::NtQueryDirectoryObject | NtService::NtQueryFullAttributesFile | NtService::NtQueryInstallUILanguage | NtService::NtQueryKey | NtService::NtQuerySymbolicLinkObject | NtService::NtUnmapViewOfSectionEx | NtService::NtWaitForMultipleObjects32 | NtService::NtWriteFileGather | NtService::SetWindowText | NtService::SetWindowTimer | NtService::KillWindowTimer | NtService::GetWindowRect | NtService::SetWindowRect | NtService::CreateCompatibleDc | NtService::DeleteGdiObject | NtService::CreateFontIndirect | NtService::SelectGdiFont | NtService::GetGdiTextMetrics | NtService::GetGdiTextExtent | NtService::GetWindowText | NtService::ShowWindow | NtService::InvalidateWindow | NtService::BeginWindowPaint | NtService::EndWindowPaint | NtService::FillGdiRect | NtService::BlitGdiSurface | NtService::PresentGdiSurface | NtService::PresentGdiWindow | NtService::PresentGdiWindowRegion | NtService::PostQuitMessage | NtService::GetParent | NtService::WineSyscall | NtService::WineUnixCall | NtService::QueryVulkanCapability => Err(Errno::Enosys),
         NtService::GetClientRect | NtService::SetFocusWindow | NtService::InjectKey => Err(Errno::Enosys),
     }
 }
@@ -1074,6 +1078,10 @@ pub fn decode_object(call: NtCall) -> Result<NtObjectCall, Errno> {
             handle: a.a0 as u32, alertable: a.a1 as u32, timeout: optional_ptr(a.a2)?,
         }),
         NtService::WaitForMultipleObjects => Ok(NtObjectCall::WaitMultiple {
+            count: a.a0 as u32, handles: UserPtr::new(a.a1)?, wait_type: a.a2 as u32,
+            alertable: a.a3 as u32, timeout: optional_ptr(a.a4)?,
+        }),
+        NtService::NtWaitForMultipleObjects32 => Ok(NtObjectCall::WaitMultiple32 {
             count: a.a0 as u32, handles: UserPtr::new(a.a1)?, wait_type: a.a2 as u32,
             alertable: a.a3 as u32, timeout: optional_ptr(a.a4)?,
         }),
