@@ -3384,3 +3384,20 @@ remaining count is an existing `todo_wine` unexpected success at `dce.c:428`
 where Oxide returns the expected `(0,0)-(200,200)` clip box. Hosted syscall
 coverage compiled cleanly. Raw report:
 `/home/nd/oxide/lane-scratch/B4360-user32-dce-final/report.md`.
+
+## B4362 focused gdi32 font memory control — 2026-12-14
+
+The Wine guest runner now records `VmPeak`, `VmRSS`, `RssAnon`, `RssFile`,
+and `RssShmem` for every Windows-image process during each unit. This closes
+the observability gap in KI-2368 without changing kernel behavior.
+
+| run | guest memory | workers | result | checks | observed RSS |
+|---|---:|---:|---|---:|---|
+| B4362-font-rss | 12 GiB | 1 | no OOM; gdi32:font failed 151 checks | 111,329 | gdi32_test 929,140 kB; conhost 852,936 kB |
+| B4362-font-rss-6g | 6 GiB | 1 | OOM killed PID 1391 at 27.5 s; shutdown then hung | 111,271 | gdi32_test 929,404 kB; conhost 852,964 kB |
+
+The same unit therefore OOMs at 6 GiB even without parallel test modules, but
+completes at 12 GiB. The measured Windows processes account for roughly 1.78
+GiB RSS before the kill; the remaining cause is still a guest allocation,
+reclaim, or accounting defect, not a test-harness concurrency artifact. Raw
+reports are under `/home/nd/oxide/lane-scratch/B4362-font-rss*`.

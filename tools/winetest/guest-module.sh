@@ -18,6 +18,7 @@ snapshot() {
     for d in /proc/[0-9]*; do
         { tr '\0' ' ' < "$d/cmdline"; cat "$d/comm"; } 2>/dev/null | grep -qi '\.exe' || continue
         echo "== pid ${d#/proc/} $(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+        grep -E '^(VmPeak|VmRSS|RssAnon|RssFile|RssShmem):' "$d/status" 2>/dev/null | sed 's/^/  /'
         for t in "$d"/task/*; do
             echo "  tid ${t##*/} $(cut -d' ' -f3 "$t/stat" 2>/dev/null) wchan=$(cat "$t/wchan" 2>/dev/null) syscall=$(cat "$t/syscall" 2>/dev/null)"
             echo "    stack $(head -12 "$t/stack" 2>/dev/null | sed 's/^\[<0>\] //' | tr '\n' ' ')"
@@ -42,6 +43,14 @@ snapshot() {
     # Hung-task and lock reports the kernel printed meanwhile.
     dmesg 2>/dev/null | tail -150 | sed 's/^/  dmesg /'
 }
+rss_sample() {
+    for d in /proc/[0-9]*; do
+        { tr '\0' ' ' < "$d/cmdline"; cat "$d/comm"; } 2>/dev/null | grep -qi '\.exe' || continue
+        printf 'pid=%s cmd=%s ' "${d#/proc/}" "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+        grep -E '^(VmPeak|VmRSS|RssAnon|RssFile|RssShmem):' "$d/status" 2>/dev/null | tr '\n' ' '
+        echo
+    done
+}
 rm -f "$O/logs/$m"/*.snap "$O/logs/$m"/*.snap2 "$O/logs/$m"/*.progress "$O/logs/$m"/*.survivor
 grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
     t0=$(date +%s)
@@ -62,7 +71,10 @@ grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
     snap=$!
     # Progress: seconds, log lines and last line every 5 s, so a timeout
     # separates a unit still advancing (slow) from one that stopped (hang).
-    ( while sleep 5; do echo "$(( $(date +%s) - t0 )) $(wc -l < "$log" 2>/dev/null) $(tail -n 1 "$log" 2>/dev/null | cut -c1-160)"; done > "$O/logs/$m/$unit.progress" 2>&1 ) &
+    ( while sleep 5; do
+        echo "$(( $(date +%s) - t0 )) $(wc -l < "$log" 2>/dev/null) $(tail -n 1 "$log" 2>/dev/null | cut -c1-160)"
+        rss_sample >> "$O/logs/$m/$unit.rss"
+      done ) > "$O/logs/$m/$unit.progress" 2>&1 &
     progress=$!
     $RUNAS sh -c "cd '$W' && WINEDEBUG=$D WINETEST_INTERACTIVE=0 WINETEST_REPORT_SUCCESS=$rs timeout --verbose -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
     rc=$?
