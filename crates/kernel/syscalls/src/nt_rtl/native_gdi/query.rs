@@ -2,6 +2,13 @@ use alloc::vec::Vec;
 use ipc::win32_gdi::FontSpace;
 use syscall::nt_native_gdi as abi;
 
+const ERROR_INVALID_PARAMETER: u64 = 87;
+const ERROR_INSUFFICIENT_BUFFER: u64 = 122;
+
+fn report_file_info_error(error: u64) {
+    let _ = crate::nt_rtl::set_last_win32_error(error);
+}
+
 /// Snapshot inputs and preserve the query's DWORD failure domain, for a
 /// font realized in `space`: the request already carries device sizes and
 /// the answer returns to logical units.
@@ -46,8 +53,24 @@ fn run_in(mut request: abi::QueryRequest, bytes: &mut [u8], head: usize, space: 
     });
     let Some(output) = output else { super::query_trace::refused(&caller, b"enter"); return None; };
     Some(match output {
-        0 => { super::query_trace::refused(&caller, b"backend"); caller.failure() }
-        at => finish(&caller, at, space).unwrap_or_else(|| { super::query_trace::refused(&caller, b"finish"); caller.failure() }),
+        0 => {
+            super::query_trace::refused(&caller, b"backend");
+            if caller.kind == abi::QUERY_FONT_FILE_INFO { report_file_info_error(ERROR_INVALID_PARAMETER); }
+            caller.failure()
+        }
+        at => match finish(&caller, at, space) {
+            Some(result) => {
+                if caller.kind == abi::QUERY_FONT_FILE_INFO && result == 0 {
+                    report_file_info_error(ERROR_INSUFFICIENT_BUFFER);
+                }
+                result
+            }
+            None => {
+                super::query_trace::refused(&caller, b"finish");
+                if caller.kind == abi::QUERY_FONT_FILE_INFO { report_file_info_error(ERROR_INVALID_PARAMETER); }
+                caller.failure()
+            }
+        },
     })
 }
 
