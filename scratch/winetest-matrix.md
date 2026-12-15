@@ -3498,5 +3498,19 @@ any compatibility result was accepted; it is not part of the current branch.
 
 Raw evidence: `/home/nd/oxide/lane-scratch/B4382-file-reclaim/run/boot/uart.log`.
 
+## B4383-B4384 mapped reclaim follow-up — invalid — 2026-12-15
+
+B4383 changed the shrinker to acquire the ext4 mapping read lock before the
+page lock, then allowed mapped-page PTE teardown. It never produced a unit
+result: the desktop bridge retired at 51.1s after `gdi32:font` had only
+written five progress checks. B4384 changed that admission to the exclusive
+mapping lock to block concurrent file faults during teardown. It likewise
+retired the desktop bridge at 49.9s, left `gdi32:font` at five checks, and
+produced no summary or OOM snapshot. Neither run is a compatibility result;
+both mapped-reclaim commits were reverted in `341d0d206a`.
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4383-file-reclaim-order/boot/uart.log`
+and `/home/nd/oxide/lane-scratch/B4384-file-reclaim-exclusive/boot/uart.log`.
+
 Raw evidence: `/tmp/B4373-gdb-full.txt` and
 `/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.
