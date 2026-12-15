@@ -38,6 +38,13 @@ fn vertical_tsb(font: &RasterFont, bytes: &[u8], glyph: u16) -> Option<i32> {
     Some(font.scale_design_units(tsb, false))
 }
 
+fn vertical_descent(font: &RasterFont, bytes: &[u8], fallback: i32) -> i32 {
+    super::super::native::font_height::table(bytes, b"OS/2")
+        .and_then(|os2| super::super::native::font_height::word(os2, 70))
+        .map(|value| font.scale_design_units(i32::from(value as i16), false))
+        .unwrap_or(-fallback)
+}
+
 pub(super) fn vertical_abc(font: &RasterFont, bytes: &[u8], glyph: u16) -> Option<[i32; 3]> {
     let raster = font.glyph_raster(glyph).ok()?;
     let a = vertical_tsb(font, bytes, glyph).unwrap_or(raster.bottom + raster.height as i32);
@@ -55,7 +62,7 @@ fn metrics(font: &RasterFont, bytes: &[u8], raster: &windows_gdi::GlyphRaster, v
     let (width, height, left, top) = if vertical {
         let abc = font.glyph_abc(glyph).ok();
         (raster.width.max(1), raster.height.max(1), vertical_tsb(font, bytes, glyph).unwrap_or(top),
-            abc.map(|values| values[0] + values[1] - descent).unwrap_or(raster.left + raster.width as i32 - descent))
+            abc.map(|values| values[0] + values[1] + vertical_descent(font, bytes, descent)).unwrap_or(raster.left + raster.width as i32 - descent))
     } else { (raster.width.max(1), (top - bottom).max(1) as usize, raster.left, top) };
     put(&mut out, 0, width as i32);
     put(&mut out, 4, height as i32);
