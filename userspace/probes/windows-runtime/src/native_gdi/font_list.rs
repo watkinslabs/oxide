@@ -31,6 +31,8 @@ pub(super) struct Face {
     pub refs: u32,
     /// Non-zero for a face installed from caller memory rather than a file.
     pub memory: u32,
+    /// AddFontResourceEx flags for a file-backed resource.
+    pub resource_flags: u32,
     pub meta: Arc<FaceMeta>,
     /// The family the face is listed under: its own, or `@` and its own for
     /// the vertical copy of a double-byte face.
@@ -144,7 +146,7 @@ impl FontList {
     /// Add every face one file holds. Returns the faces counted the way the
     /// reference counts an added resource (a vertical copy counts again).
     /// # C: O(faces * file faces)
-    pub fn add(&mut self, metas: Vec<FaceMeta>, bytes: Arc<FaceBytes>, path: &[u16], writetime: u64, memory: u32) -> u32 {
+    pub fn add(&mut self, metas: Vec<FaceMeta>, bytes: Arc<FaceBytes>, path: &[u16], writetime: u64, memory: u32, resource_flags: u32) -> u32 {
         let mut added = 0;
         for meta in metas {
             let meta = Arc::new(meta);
@@ -154,7 +156,7 @@ impl FontList {
                 if copy && !vertical { continue; }
                 let family = if copy { [&[VERTICAL][..], &meta.family].concat() } else { meta.family.clone() };
                 let face = Face { handle: 0, bytes: Arc::clone(&bytes), path: path.to_vec(), writetime, weight: meta.weight,
-                    italic: meta.italic(), refs: 1, memory, meta: Arc::clone(&meta), family, vertical: copy, cache: Arc::clone(&cache) };
+                    italic: meta.italic(), refs: 1, memory, resource_flags, meta: Arc::clone(&meta), family, vertical: copy, cache: Arc::clone(&cache) };
                 self.insert(face);
                 added += 1;
             }
@@ -164,7 +166,7 @@ impl FontList {
 
     fn insert(&mut self, mut face: Face) {
         let same_family = |other: &Face| name_cmp(&other.family, &face.family, FACE_COMPARE_UNITS).is_eq();
-        if let Some(index) = self.faces.iter().position(|other| same_family(other) && faces_equal(&face, other)) {
+        if let Some(index) = self.faces.iter().position(|other| same_family(other) && face.resource_flags == other.resource_flags && faces_equal(&face, other)) {
             let existing = &mut self.faces[index];
             if !face.path.is_empty() && name_eq(&face.path, &existing.path) { existing.refs = existing.refs.saturating_add(1); return; }
             if face.meta.version <= existing.meta.version { return; }
@@ -187,10 +189,10 @@ impl FontList {
     }
 
     /// Drop one reference to every face of a file; the last reference removes it. # C: O(faces)
-    pub fn remove_path(&mut self, path: &[u16]) -> bool {
+    pub fn remove_path(&mut self, path: &[u16], resource_flags: u32) -> bool {
         let mut found = false;
         self.faces.retain_mut(|face| {
-            if face.memory != 0 || !name_eq(&face.path, path) { return true; }
+            if face.memory != 0 || face.resource_flags != resource_flags || !name_eq(&face.path, path) { return true; }
             found = true;
             face.refs -= 1;
             face.refs != 0

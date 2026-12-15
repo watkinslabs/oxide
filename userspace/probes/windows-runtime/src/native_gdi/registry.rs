@@ -53,8 +53,8 @@ pub(super) fn face_name(bytes: &[u8], id: u16) -> Option<Vec<u16>> {
 
 /// Add a font resource file; the faces added, 0 when it holds none. A file
 /// already listed takes another reference. # C: O(faces * file faces)
-pub(super) fn install_file(path: &std::path::Path) -> u32 {
-    let added = super::font_init::add_file(&mut list(), path, true);
+pub(super) fn install_file(path: &std::path::Path, resource_flags: u32) -> u32 {
+    let added = super::font_init::add_file(&mut list(), path, true, resource_flags);
     if added != 0 { super::select::invalidate_cache(); }
     added
 }
@@ -66,15 +66,15 @@ pub(super) fn install_memory(bytes: Vec<u8>) -> Option<(u32, u32)> {
     if metas.is_empty() { return None; }
     let mut list = list();
     let token = list.next_realization();
-    let added = list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &[], 0, token);
+    let added = list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &[], 0, token, 0);
     drop(list);
     super::select::invalidate_cache();
     Some((token, added))
 }
 
 /// Drop one reference to a file's faces; the last reference removes them. # C: O(faces)
-pub(super) fn uninstall_path(path: &str) -> bool {
-    let removed = list().remove_path(&path.encode_utf16().collect::<Vec<u16>>());
+pub(super) fn uninstall_path(path: &str, resource_flags: u32) -> bool {
+    let removed = list().remove_path(&path.encode_utf16().collect::<Vec<u16>>(), resource_flags);
     if removed { super::select::invalidate_cache(); }
     removed
 }

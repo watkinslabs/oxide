@@ -9,7 +9,7 @@ fn utf16(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
 
 fn add(list: &mut FontList, bytes: Vec<u8>, path: &str) {
     let metas = face_meta::parse(&bytes, true);
-    list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &utf16(path), 0, 0);
+    list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &utf16(path), 0, 0, 0);
 }
 
 /// The installed shape the reference lists: the system bitmap face, a
