@@ -2,7 +2,7 @@
 
 use super::contract::{query, Class, Contract, Length::*, Null::*, Target::*};
 use super::handle::{THREAD_QUERY_INFORMATION as QI, THREAD_QUERY_LIMITED_INFORMATION as QL};
-use super::status::{ACCESS_DENIED, ACCESS_VIOLATION as AV, INVALID_INFO_CLASS, NOT_IMPLEMENTED};
+use super::status::{ACCESS_DENIED, ACCESS_VIOLATION as AV, INVALID_INFO_CLASS, NOT_IMPLEMENTED, UNSUCCESSFUL};
 
 /// Status for a class the reference switch does not name.
 pub const DEFAULT_STATUS: u64 = NOT_IMPLEMENTED;
@@ -83,7 +83,7 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         #[cfg(target_arch = "aarch64")]
         DESCRIPTOR_TABLE_ENTRY => Some(Class::Refused(NOT_IMPLEMENTED)),
         #[cfg(not(target_arch = "aarch64"))]
-        DESCRIPTOR_TABLE_ENTRY => Some(Class::Unsupported(NOT_IMPLEMENTED)),
+        DESCRIPTOR_TABLE_ENTRY => Some(Class::Unsupported(UNSUCCESSFUL)),
         _ => None,
     }
 }
