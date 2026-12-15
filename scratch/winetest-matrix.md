@@ -1,3 +1,17 @@
+## B652 GDI DC_ATTR code page — 2026-12-15
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| gdi32:font | 97/119 | 0/107 | 111,271 / 116,640 |
+
+The CP1252 projection for `GdiGetCodePage` is live after #8448. The focused
+run reduced failures 99→97; the two prior code-page assertions now pass. The
+remaining failures are concentrated in font-resource installation, font
+enumeration, file-info, and outline/resource APIs. The 6 GiB guest completed
+the unit without a crash or timeout; one background OOM kill and one Windows
+PE fault were logged during the run. Raw evidence:
+`/home/nd/oxide/lane-scratch/B652-gdi-codepage-6g`.
+
 ## B646 GDI empty-outline ABC width — 2026-12-15
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
