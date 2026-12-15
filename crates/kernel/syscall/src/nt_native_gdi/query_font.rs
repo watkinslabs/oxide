@@ -80,7 +80,10 @@ pub fn aux_prefix(request: &QueryRequest) -> u32 {
 pub fn failure(kind: u32) -> u64 {
     match kind {
         QUERY_GLYPH_OUTLINE => GDI_ERROR as u64,
-        QUERY_ADD_FONT_RESOURCE | QUERY_REMOVE_FONT_RESOURCE | QUERY_REMOVE_MEM_FONT => 1,
+        // AddFontResource* returns the number of faces added, so an
+        // unresolvable or invalid file is a normal zero result. Removal and
+        // memory-resource teardown are BOOL APIs and fail as nonzero.
+        QUERY_REMOVE_FONT_RESOURCE | QUERY_REMOVE_MEM_FONT => 1,
         _ => 0,
     }
 }
