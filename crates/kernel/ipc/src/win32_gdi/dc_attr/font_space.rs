@@ -35,7 +35,7 @@ impl DcAttr {
         if !self.vport_to_world_valid { return None; }
         let xform = self.world_to_vport;
         let device = if self.page.graphics_mode == GM_ADVANCED {
-            if xform.m12 != 0.0 || xform.m21 != 0.0 || xform.m11 != xform.m22 { return None; }
+            if xform.m12 != 0.0 || xform.m21 != 0.0 || xform.m11.abs() != xform.m22.abs() { return None; }
             f64::from(xform.m11).abs()
         } else {
             f64::from(xform.m22).abs()

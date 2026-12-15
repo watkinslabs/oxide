@@ -28,6 +28,13 @@ fn a_mirrored_page_keeps_the_font_size_in_both_modes() {
 }
 
 #[test]
+fn an_x_only_mirror_keeps_the_font_space_in_advanced_mode() {
+    let mut attr = anisotropic((-1, 1), (1, 1));
+    attr.page.graphics_mode = GM_ADVANCED;
+    assert_eq!(attr.font_space(), Some(FontSpace::IDENTITY));
+}
+
+#[test]
 fn a_two_to_one_window_realizes_at_half_size_and_doubles_widths_back() {
     let mut attr = anisotropic((2, 2), (1, 1));
     attr.page.map_mode = MM_ISOTROPIC;
