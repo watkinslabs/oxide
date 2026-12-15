@@ -63,8 +63,13 @@ fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
     let font = match &face.meta.bitmap {
         None => {
             let identity = Identity { charset: choice.charset, pitch_and_family: face.meta.pitch_and_family, underline, strike_out };
-            // A logical width counts only beside a logical height.
-            let width = if key.height == 0 { 0 } else { key.width };
+            // Wine ignores an outline width once it exceeds 100 times the
+            // realized cell height; this prevents pathological aspect ratios.
+            let width = if key.height == 0 || key.width == 0 { 0 } else {
+                let height = key.height.saturating_abs();
+                let ratio = key.width.saturating_abs().saturating_add(height - 1) / height;
+                if ratio > MAX_WIDTH_RATIO { 0 } else { key.width }
+            };
             RasterFont::from_outline_height(&face.outline()?, key.height).ok()?
                 .with_simulations(Simulations { bold: fake_bold, italic: fake_italic })
                 .with_logical_width(width).ok()?.with_identity(identity)
