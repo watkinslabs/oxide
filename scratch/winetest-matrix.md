@@ -3316,3 +3316,22 @@ excess checks), `ntdll:directory` (159), and the `kernel32` path/volume/
 directory failures that cascade into shell and UI tests. This full pass also
 confirms RPC and shlwapi are comparatively healthy; GDI is no longer the only
 active workstream.
+## B4355 merged-main controlled full pass — 2026-12-14
+
+The first full pass after the NT launch-stack and keyed-wait merges completed
+all 233 x86_64 Wine 11.16 units with a 12 GiB guest and two modules in
+parallel. Oxide completed 139/233 units (60%): 55 ordinary failures, 10
+crashes, 29 timeouts, and no not-run units. Stock Wine completed 210/233
+units (90%): 22 ordinary failures, one crash, and no timeouts. Oxide executed
+21,568,017 checks versus 21,054,565 for the baseline. The 6 GiB/four-way
+run is excluded from compatibility scoring because the guest OOM-killed test
+processes; this controlled run had no OOM, kernel panic, or scheduler-stall
+marker.
+
+The largest remaining non-passing module groups are `comctl32` (19 units),
+`kernel32` (17), `user32` (16), `shell32` (9), `ntdll` (9), and `gdi32` (6).
+The ordinary-failure batch is led by `kernel32:locale` (2,732 checks),
+`user32:input` (1,713), `user32:sysparams` (1,097), and `gdi32:font` (151);
+the report also distinguishes Wine TODO unexpected-success counts from real
+behavior mismatches. Full report and raw logs:
+`/home/nd/oxide/lane-scratch/B4355-main-controlled/report.md`.
