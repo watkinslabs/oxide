@@ -22,7 +22,9 @@ pub(super) fn execute(realized: &Realized, request: &abi::QueryRequest, input: &
             let values = if request.input == 0 { (0..request.count).map(|i| (request.first + i) as u16).collect::<Vec<_>>() } else { input.to_vec() };
             let mut output = Vec::with_capacity(values.len() * 12);
             for value in values {
-                let glyph = if request.flags & abi::ABC_INDICES != 0 { value } else { font.glyph_indices(&[value], 0, false)[0] };
+                let glyph = if request.flags & abi::ABC_INDICES != 0 { value } else if realized.face.vertical {
+                    font.glyph_for(u32::from(value))
+                } else { font.glyph_indices(&[value], 0, false)[0] };
                 let abc = if realized.face.vertical { super::family::vertical_abc(font, bytes, glyph)? } else { font.glyph_abc(glyph).ok()? };
                 for value in abc {
                     if request.flags & abi::ABC_INTEGER != 0 { output.extend_from_slice(&value.to_le_bytes()); }

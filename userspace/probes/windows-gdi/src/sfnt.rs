@@ -107,10 +107,10 @@ fn vertical_substitutions(bytes: &[u8], index: u32) -> Vec<(u16, u16)> {
     }
     let Some(feature) = feature else { return Vec::new(); };
     let lookup_count = usize::from(u16_at(gsub, lookup_list).unwrap_or(0));
-    let count = usize::from(u16_at(gsub, feature).unwrap_or(0));
+    let count = usize::from(u16_at(gsub, feature + 2).unwrap_or(0));
     let mut result = Vec::new();
     for i in 0..count {
-        let lookup_index = usize::from(u16_at(gsub, feature + 2 + i * 2).unwrap_or(0));
+        let lookup_index = usize::from(u16_at(gsub, feature + 4 + i * 2).unwrap_or(0));
         if lookup_index >= lookup_count { continue; }
         let lookup = lookup_list + usize::from(u16_at(gsub, lookup_list + 2 + lookup_index * 2).unwrap_or(0));
         if u16_at(gsub, lookup) != Some(1) { continue; }
