@@ -119,7 +119,7 @@ pub fn capacity_limit(request: &QueryRequest) -> Option<u32> {
             request.capacity
         }
         QUERY_FONT_FILE_INFO => {
-            if request.aux == 0 || request.capacity > MAX_QUERY_BYTES { return None; }
+            if request.capacity > MAX_QUERY_BYTES { return None; }
             request.capacity
         }
         QUERY_MAKE_FONT_DIR => {

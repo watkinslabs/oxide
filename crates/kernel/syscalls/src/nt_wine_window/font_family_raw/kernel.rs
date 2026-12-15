@@ -3,6 +3,11 @@ use super::{Prefetch, Request};
 
 /// Route one raw win32u font-family ordinal. # C: O(1) plus canonical owner cost
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
+    if ordinal == super::ADD_FONT_MEM_RESOURCE_EX && args.first() == Some(&0) {
+        const ERROR_INVALID_PARAMETER: u64 = 87;
+        let _ = crate::nt_rtl::set_last_win32_error(ERROR_INVALID_PARAMETER);
+        return Some(0);
+    }
     super::route(ordinal, args, prefetch, snapshot, crate::nt_native_gdi::begin_query_in, immediate)
 }
 
