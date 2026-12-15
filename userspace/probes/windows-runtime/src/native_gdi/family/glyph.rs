@@ -23,13 +23,20 @@ fn max_level(format: u32) -> u32 {
     match format { GGO_GRAY2_BITMAP => 4, GGO_GRAY4_BITMAP => 16, GGO_GRAY8_BITMAP => 64, _ => 255 }
 }
 
-/// Glyph metrics in the Windows record order. # C: O(1)
-fn metrics(raster: &windows_gdi::GlyphRaster) -> Vec<u8> {
+/// Glyph metrics in the Windows record order. GDI clips the black box to the
+/// realized cell's ascent/descent even when the source outline exceeds it.
+/// # C: O(1)
+fn metrics(font: &RasterFont, raster: &windows_gdi::GlyphRaster) -> Vec<u8> {
+    let text_metrics = font.text_metrics_w().ok();
+    let ascent = text_metrics.as_ref().map(|bytes| i32::from_le_bytes(bytes[4..8].try_into().unwrap())).unwrap_or(i32::MAX);
+    let descent = text_metrics.as_ref().map(|bytes| i32::from_le_bytes(bytes[8..12].try_into().unwrap())).unwrap_or(i32::MAX);
+    let top = (raster.bottom + raster.height as i32).min(ascent);
+    let bottom = raster.bottom.max(-descent);
     let mut bytes = vec![0u8; abi::GLYPH_METRICS_BYTES as usize];
     put(&mut bytes, 0, raster.width.max(1) as i32);
-    put(&mut bytes, 4, raster.height.max(1) as i32);
+    put(&mut bytes, 4, (top - bottom).max(1));
     put(&mut bytes, 8, raster.left);
-    put(&mut bytes, 12, raster.bottom + raster.height as i32);
+    put(&mut bytes, 12, top);
     put16(&mut bytes, 16, raster.advance as i16 as u16);
     bytes
 }
@@ -85,7 +92,7 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
         }
         Err(_) => return None,
     };
-    let mut data = if request.aux == 0 { Vec::new() } else { metrics(&raster) };
+    let mut data = if request.aux == 0 { Vec::new() } else { metrics(font, &raster) };
     if format == GGO_METRICS { return Some((1, data)); }
     if !identity { return None; }
     let (needed, produced) = match format {
