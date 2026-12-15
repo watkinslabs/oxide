@@ -130,6 +130,7 @@ fn continue_service_is_in_the_native_nt_namespace() {
         assert_eq!(decode(268, input).unwrap().service, NtService::NtFlushBuffersFile);
         assert_eq!(decode(642, input).unwrap().service, NtService::NtFlushBuffersFileEx);
         assert_eq!(decode(643, input).unwrap().service, NtService::NtFlushProcessWriteBuffers);
+        assert_eq!(decode(644, input).unwrap().service, NtService::NtWaitForMultipleObjects32);
         assert_eq!(decode(269, input).unwrap().service, NtService::NtFlushInstructionCache);
         assert_eq!(decode(270, input).unwrap().service, NtService::NtFlushKey);
     assert_eq!(decode(271, input).unwrap().service, NtService::NtFlushVirtualMemory);
@@ -323,6 +324,7 @@ fn continue_service_is_in_the_native_nt_namespace() {
         assert_eq!(decode_object(decode(294, op_args).unwrap()), Ok(NtObjectCall::PulseEvent { handle: u64::MAX as u32, previous: None }));
         assert!(matches!(decode_object(decode(9, SyscallArgs { a0: 7, a1: 1, a2: 0, ..args() }).unwrap()), Ok(NtObjectCall::WaitEvent { handle: 7, alertable: 1, timeout: None })));
         assert!(matches!(decode_object(decode(17, SyscallArgs { a0: 2, a1: 0x1000, a2: 1, a3: 1, a4: 0, ..args() }).unwrap()), Ok(NtObjectCall::WaitMultiple { count: 2, wait_type: 1, alertable: 1, timeout: None, .. })));
+        assert!(matches!(decode_object(decode(644, SyscallArgs { a0: 2, a1: 0x1000, a2: 1, a3: 1, a4: 0, ..args() }).unwrap()), Ok(NtObjectCall::WaitMultiple32 { count: 2, wait_type: 1, alertable: 1, timeout: None, .. })));
         assert_eq!(decode_object(decode(18, SyscallArgs { a0: 0x1000, a1: 4, a2: 0x2000, a3: 4, a4: 0x1_0000_0000, a5: 9 }).unwrap()), Ok(NtObjectCall::CreateSection {
             handle: UserPtr::new(0x1000).unwrap(), desired_access: 4, size: 0x2000,
             protect: 4, attributes: 0x1_0000_0000, allocation_attributes: 0, file: 9,
