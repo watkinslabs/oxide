@@ -3369,3 +3369,18 @@ client area has no drawable pixels. Direct invalidation of an empty child
 continues to produce no paint. Hosted paint-damage coverage passed 33/33.
 Raw report:
 `/home/nd/oxide/lane-scratch/B4359-user32-static-etched/report.md`.
+
+## B4361 focused user32 DCE follow-up — 2026-12-14
+
+| unit | before B4361 | after B4361 | baseline | checks after |
+|---|---:|---:|---:|---:|
+| user32:dce | 2 failed | 1 failed | 0 failed | 212 / 212 |
+
+`SW_NODCCACHE` was defined as `0x0008`, but Wine passes `0x8000`. Correcting
+the flag selects the own-DC path; the remaining logical update region is then
+converted through the current page transform before it is stored as paint
+coverage. The real transformed-DC failure at `dce.c:603` is gone. The sole
+remaining count is an existing `todo_wine` unexpected success at `dce.c:428`
+where Oxide returns the expected `(0,0)-(200,200)` clip box. Hosted syscall
+coverage compiled cleanly. Raw report:
+`/home/nd/oxide/lane-scratch/B4360-user32-dce-final/report.md`.

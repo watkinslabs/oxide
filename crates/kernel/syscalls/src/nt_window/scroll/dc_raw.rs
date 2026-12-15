@@ -8,7 +8,7 @@ pub(crate) const SCROLL_WINDOW_EX: u64 = 0x152b;
 pub(crate) const SW_SCROLLCHILDREN: u32 = 0x0001;
 pub(crate) const SW_INVALIDATE: u32 = 0x0002;
 pub(crate) const SW_ERASE: u32 = 0x0004;
-pub(crate) const SW_NODCCACHE: u32 = 0x0008;
+pub(crate) const SW_NODCCACHE: u32 = 0x8000;
 
 /// Redraw flags the scroll performs on the region it could not move.
 /// # C: O(1)
