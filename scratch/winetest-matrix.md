@@ -3456,5 +3456,20 @@ to exec instead of panicking the guest.
 | B4373-gdb | diagnostic GDB capture | guest kernel fault/panic | two exec allocation-error panics; reclaim active |
 | B4374-vfs-enomem | fallible interpreter-file allocation | 117 failures, 111271 checks; no kernel panic | OOM kill at 37.4s; pageout success 2870; swap errors 0 |
 
+## B4377 file-backed ELF interpreter follow-up — 2026-12-14
+
+B4377 replaced the retained whole-interpreter copy with a bounded ELF prefix
+and a file-backed PT_LOAD mapping. The loader now reads only the small bytes
+needed for segment padding and preserves `.eh_frame` metadata without retaining
+the full dynamic linker image. The focused 6 GiB run completed without the
+B4373 allocation panic, but still reached physical OOM.
+
+| Run | Change | Result | OOM/reclaim evidence |
+|---|---|---|---|
+| B4377-elf-filebacked | bounded interpreter prefix + file-backed PT_LOAD | `gdi32:font` fail; 111 failed checks, 111271 checks; no kernel panic | OOM kill at 33.5s; pageout success 1481; swap errors 0; `WINDOWS-PE-FAULT` after kill |
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4377-elf-filebacked/report.md` and
+`/home/nd/oxide/lane-scratch/B4377-elf-filebacked/run/boot/uart.log`.
+
 Raw evidence: `/tmp/B4373-gdb-full.txt` and
 `/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.
