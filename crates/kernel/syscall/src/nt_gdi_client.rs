@@ -3,6 +3,10 @@
 mod size;
 pub const ENTRY_SIZE: usize = 24;
 pub const DC_ATTR_SIZE: usize = 192;
+/// The shipped Windows profile uses the Western ANSI code page.  Keep the
+/// client record's GdiGetCodePage field live from DC creation; zero means an
+/// uninitialized record to the native GDI façade, not CP_ACP.
+const DEFAULT_ANSI_CODE_PAGE: u32 = 1252;
 pub const HANDLE_COUNT: u32 = 65536;
 pub const TABLE_BYTES: usize = HANDLE_COUNT as usize * ENTRY_SIZE;
 pub const DC_ATTR_BYTES: usize = HANDLE_COUNT as usize * DC_ATTR_SIZE;
@@ -183,6 +187,7 @@ pub fn encode_dc_attr(handle: u32, width: i32, height: i32, text: DcText) -> Res
         (dc::POLY_FILL_MODE, 1), (dc::ROP_MODE, 13), (dc::REL_ABS_MODE, 1), (dc::STRETCH_BLT_MODE, 1)] { put16(&mut out, offset, value); }
     put32(&mut out, dc::VIS_RECT + 8, width as u32); put32(&mut out, dc::VIS_RECT + 12, height as u32);
     put32(&mut out, dc::MITER_LIMIT, 10.0f32.to_bits());
+    put32(&mut out, dc::FONT_CODE_PAGE, DEFAULT_ANSI_CODE_PAGE);
     Ok(out)
 }
 

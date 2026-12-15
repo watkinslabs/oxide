@@ -43,6 +43,7 @@ fn dc_defaults_fill_complete_record_without_client_pointer_payloads() {
     assert_eq!(&bytes[48..60], &[0,0,2,0,1,0,13,0,1,0,1,0]);
     assert_eq!(&bytes[72..88], &[0,0,0,0,0,0,0,0,0x80,2,0,0,0xe0,1,0,0]);
     assert_eq!(get32(&bytes, 88), 10.0f32.to_bits());
+    assert_eq!(get32(&bytes, dc::FONT_CODE_PAGE), 1252);
     assert_eq!(&bytes[168..192], &[0;24]);
     assert_eq!(decode_text(&bytes, TYPE_DC | 64), Ok(DcText::default()));
 }
