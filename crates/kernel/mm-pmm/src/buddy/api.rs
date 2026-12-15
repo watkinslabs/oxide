@@ -229,6 +229,12 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
         klog::write_raw(b" swaperr_nomem="); klog::write_dec_u64(se[3]);
         klog::write_raw(b" swaperr_nospace="); klog::write_dec_u64(se[4]);
         klog::write_raw(b" swaperr_noarea="); klog::write_dec_u64(se[5]);
+        let wr = crate::user_as::pageout::debug_window_reasons();
+        klog::write_raw(b" winreason=");
+        for (index, value) in wr.into_iter().enumerate() {
+            if index != 0 { klog::write_raw(b","); }
+            klog::write_dec_u64(value);
+        }
         klog::write_raw(b"\n");
     }
 

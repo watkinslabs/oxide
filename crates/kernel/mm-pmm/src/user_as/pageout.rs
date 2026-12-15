@@ -177,6 +177,9 @@ pub(crate) fn debug_pageout_swap_errors() -> [u64; 6] {
     core::array::from_fn(|index| PAGEOUT_SWAP_ERROR[index].load(Ordering::Relaxed))
 }
 
+#[cfg(feature = "debug-pmm")]
+pub(crate) fn debug_window_reasons() -> [u64; 10] { window::debug_reasons() }
+
 /// Apply Linux `MADV_PAGEOUT` to the anonymous resident pages in one VMA
 /// range. Each candidate enters the exact same rmap-verified transaction as
 /// allocator direct reclaim; an absent, shared, locked, or already-swapped

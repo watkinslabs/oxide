@@ -3422,3 +3422,22 @@ storage. Remaining pageout loss is in the frozen-page transaction (reason 6:
 behavior, not a claim of full `gdi32:font` compatibility. Raw reports:
 `/home/nd/oxide/lane-scratch/B4368-swaperr/report.md` and
 `/home/nd/oxide/lane-scratch/B4369-pfmemalloc/report.md`.
+
+## B4370-B4372 pageout transaction breakdown — 2026-12-14
+
+B4370 split the remaining frozen-page failures. Before the VMA lock change,
+the OOM snapshot had 347 VMA-lock rejects and 215 combined VMA-state rejects;
+there were no refcount or leaf mismatches. B4371 changed the reclaim window
+from an exclusive VMA write lock to the existing VMA read lock, matching the
+Linux mapping-read/PTE-lock shape. Pageout success rose from 1,505 to 1,749,
+and VMA-lock rejects fell from 347 to 29; the Wine result remained 111 failed
+checks.
+
+B4372 split VMA state further: 27 layout-lock rejects, 136 page-table-lock
+rejects, and 75 VMA index/backing mismatches. `VM_LOCKED`, anon-family,
+page-table-leaf, and changed-image rejects were zero. The next priority is
+page-table contention and the bounded snapshot-to-transaction VMA race; no
+refcount or zram defect is indicated by this pass. Raw reports:
+`/home/nd/oxide/lane-scratch/B4370-windowdiag/report.md`,
+`/home/nd/oxide/lane-scratch/B4371-vma-read/report.md`, and
+`/home/nd/oxide/lane-scratch/B4372-vma-reasons/report.md`.
