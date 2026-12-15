@@ -56,6 +56,7 @@ fn run_in(mut request: abi::QueryRequest, bytes: &mut [u8], head: usize, space: 
         0 => {
             super::query_trace::refused(&caller, b"backend");
             if caller.kind == abi::QUERY_FONT_FILE_INFO { report_file_info_error(ERROR_INVALID_PARAMETER); }
+            if caller.kind == abi::QUERY_FONT_FILE_DATA { report_file_info_error(ERROR_INVALID_PARAMETER); }
             caller.failure()
         }
         at => match finish(&caller, at, space) {
@@ -68,6 +69,7 @@ fn run_in(mut request: abi::QueryRequest, bytes: &mut [u8], head: usize, space: 
             None => {
                 super::query_trace::refused(&caller, b"finish");
                 if caller.kind == abi::QUERY_FONT_FILE_INFO { report_file_info_error(ERROR_INVALID_PARAMETER); }
+                if caller.kind == abi::QUERY_FONT_FILE_DATA { report_file_info_error(ERROR_INVALID_PARAMETER); }
                 caller.failure()
             }
         },
