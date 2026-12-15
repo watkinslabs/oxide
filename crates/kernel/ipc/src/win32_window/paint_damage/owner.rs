@@ -43,18 +43,25 @@ impl WindowManager {
     pub fn redraw_damage(&mut self, id: WindowId, region: Option<&PaintRegion>, flags: u32, nested: bool) -> Result<(), WindowError> {
         self.get(id).ok_or(WindowError::NoSuchWindow)?;
         let before = self.paint_obligations(id);
-        let cropped = self.visible_paint_rect(id, false).zip(self.visible_paint_rect(id, true));
+        let client = self.visible_paint_rect(id, false);
+        let frame = self.visible_paint_rect(id, true);
         let index = self.dirty.iter().position(|(window, _)| *window == id);
         let mut next = match index { Some(index) => self.dirty[index].1.try_copy()?, None => PaintDamage::default() };
-        match cropped {
-            Some((client, frame)) => next.apply(region, client, frame, flags, nested)?,
+        match (client, frame) {
+            (Some(client), Some(frame)) => next.apply(region, client, frame, flags, nested)?,
+            // A child with an etched-style empty client area still receives a
+            // parent-driven frame paint. Keep that work alive long enough for
+            // its client procedure to send WM_CTLCOLORSTATIC; a direct paint
+            // request remains suppressed when no client area exists.
+            (None, Some(frame)) if nested && flags & RDW_FRAME != 0 => next.apply(region, frame, frame, flags, nested)?,
             // Coverage is cropped to the area the window exposes before any
             // paint state is recorded, so a window that exposes nothing takes
             // no damage and no internal paint; validating everything is the
             // one request decided ahead of that crop.
-            None if flags & RDW_INVALIDATE == 0 && flags & RDW_VALIDATE != 0
+            (None, None) if flags & RDW_INVALIDATE == 0 && flags & RDW_VALIDATE != 0
                 && region.is_none() && flags & RDW_NOFRAME != 0 => next.validate_all(),
-            None => return Ok(()),
+            (Some(_), None) => return Ok(()),
+            (None, _) => return Ok(()),
         }
         if !next.pending() { if let Some(index) = index { self.dirty.remove(index); } }
         else if let Some(index) = index { self.dirty[index].1 = next; }

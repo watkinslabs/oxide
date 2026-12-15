@@ -43,6 +43,17 @@ fn a_zero_sized_child_takes_no_damage_and_is_offered_no_paint() {
 }
 
 #[test]
+fn parent_invalidation_reaches_a_zero_client_child_frame() {
+    let (mut state, _root, child) = tree(rect(2, 2, 8, 8));
+    state.set_client_rect(child, rect(0, 0, 0, 6)).unwrap();
+    let _ = drain(&mut state);
+    let root = state.get(child).unwrap().parent.unwrap();
+    state.invalidate(root, None).unwrap();
+    let painted = drain(&mut state);
+    assert!(painted.contains(&child), "parent invalidation skipped zero-client child: {painted:?}");
+}
+
+#[test]
 fn a_child_outside_its_parent_client_area_takes_no_damage() {
     let (mut state, root, bar) = tree(rect(0, 400, 300, 424));
     state.invalidate(bar, None).unwrap();
