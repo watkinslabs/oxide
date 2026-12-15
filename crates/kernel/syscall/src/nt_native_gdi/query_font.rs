@@ -164,7 +164,10 @@ pub fn accepts(request: &QueryRequest, out: &QueryOutput) -> bool {
         QUERY_UNICODE_RANGES => out.result >= GLYPHSET_HEADER_BYTES && out.result % 4 == 0
             && body == if request.output == 0 { 0 } else { out.result },
         QUERY_GLYPH_OUTLINE => out.result != GDI_ERROR && body <= limit
-            && (request.output == 0 || request.capacity == 0 || body == out.result),
+            && (request.output == 0 || request.capacity == 0 || body == out.result
+                // GGO_METRICS returns its GLYPHMETRICS record through the
+                // auxiliary destination and has no main outline body.
+                || (request.aux != 0 && request.flags & 0x7 == 0 && body == 0)),
         QUERY_KERNING_PAIRS => body % KERNING_PAIR_BYTES == 0
             && (limit == 0 || u64::from(body / KERNING_PAIR_BYTES) == u64::from(out.result).min(request.value)),
         QUERY_TEXT_FACE => body == if request.output == 0 { 0 } else { out.result * 2 },
