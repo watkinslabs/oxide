@@ -4,8 +4,8 @@ Generated from the staged PE catalog on 2026-12-15 with:
 
     cargo test -q -p elf-load nt_ordinals::tests::report_the_staged_numbering -- --ignored --nocapture
 
-The audit decoded 528 service stubs, 264 distinct service numbers, 424 paired
-names, and 49 unpublished names:
+The audit decoded 528 service stubs, 264 distinct service numbers, 432 paired
+names, and 48 unpublished names:
 
     NtAcceptConnectPort
     NtAccessCheckAndAuditAlarm
@@ -49,7 +49,6 @@ names, and 49 unpublished names:
     NtSetDebugFilterState
     NtSetIntervalProfile
     NtSetLdtEntries
-    NtSetVolumeInformationFile
     NtShutdownSystem
     NtTraceControl
     NtTraceEvent
