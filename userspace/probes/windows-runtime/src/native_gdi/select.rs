@@ -32,6 +32,14 @@ struct Key { face: LogicalFace, height: i32, width: i32, weight: i32, italic: u3
 
 static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Realized>>>> = OnceLock::new();
 
+/// Font resources can change which face a logical font selects.  Drop
+/// realizations after an add/remove so a later request observes that list.
+pub(super) fn invalidate_cache() {
+    if let Some(cache) = CACHE.get() {
+        if let Ok(mut cache) = cache.lock() { cache.clear(); }
+    }
+}
+
 /// The realization of one logical font. `None` when no face can be
 /// selected or the face does not realize at the size. # C: O(faces log faces) on first use
 pub(super) fn realize(height: i32, width: i32, weight: i32, italic: u32, face: &LogicalFace) -> Option<Arc<Realized>> {
