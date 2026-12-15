@@ -308,6 +308,8 @@ pub enum NtService {
     NtFlushProcessWriteBuffers = 643,
     /// Wait on a 32-bit handle array using the native multiple-wait contract.
     NtWaitForMultipleObjects32 = 644,
+    /// Set filesystem information on an open file or volume.
+    NtSetVolumeInformationFile = 645,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -561,6 +563,7 @@ pub enum NtFileCall {
     Write { request: UserPtr<NtFileIoRequest> },
     QueryInformation { request: UserPtr<NtFileInformationRequest> },
     QueryVolumeInformation { handle: u32, io_status: UserPtr<u8>, information: UserPtr<u8>, length: u32, information_class: u32 },
+    SetVolumeInformation { handle: u32, io_status: UserPtr<u8>, information: UserPtr<u8>, length: u32, information_class: u32 },
     SetInformation { request: UserPtr<NtFileInformationRequest> },
     QueryDirectory { request: UserPtr<NtFileInformationRequest> },
     Lock { request: UserPtr<NtLockFileRequest> },
@@ -752,6 +755,7 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 642 { return Some(NtCall { service: NtService::NtFlushBuffersFileEx, args }); }
     if service == 643 { return Some(NtCall { service: NtService::NtFlushProcessWriteBuffers, args }); }
     if service == 644 { return Some(NtCall { service: NtService::NtWaitForMultipleObjects32, args }); }
+    if service == 645 { return Some(NtCall { service: NtService::NtSetVolumeInformationFile, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -910,7 +914,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         | NtService::SignalAndWait | NtService::OpenProcessToken | NtService::OpenThreadToken | NtService::QueryToken | NtService::QueryObject | NtService::QuerySecurityObject | NtService::NtQueryPerformanceCounter | NtService::NtQuerySystemInformationEx | NtService::RenameKey | NtService::SetSecurityObject => Err(Errno::Enosys),
         NtService::NtQueryEaFile | NtService::NtSetEaFile => Err(Errno::Enosys),
         NtService::NtMakePermanentObject => Err(Errno::Enosys),
-        NtService::NtQueryValueKey | NtService::NtQueryLicenseValue | NtService::NtQueryVolumeInformationFile | NtService::NtQueueApcThread | NtService::NtQueueApcThreadEx2 | NtService::NtRaiseException | NtService::NtReadFileScatter | NtService::NtReadVirtualMemory | NtService::NtRemoveIoCompletionEx | NtService::NtResetWriteWatch | NtService::NtResumeThread | NtService::NtSaveKey | NtService::NtSetContextThread | NtService::NtSetInformationObject | NtService::NtSetInformationToken | NtService::NtSetInformationVirtualMemory | NtService::NtSetSystemInformation | NtService::NtSetSystemTime | NtService::NtSetValueKey | NtService::NtSuspendThread | NtService::NtTestAlert | NtService::NtContinue | NtService::NtUnloadKey | NtService::NtWriteVirtualMemory | NtService::NtYieldExecution | NtService::NtSetIoCompletionEx => Err(Errno::Enosys),
+        NtService::NtQueryValueKey | NtService::NtQueryLicenseValue | NtService::NtQueryVolumeInformationFile | NtService::NtSetVolumeInformationFile | NtService::NtQueueApcThread | NtService::NtQueueApcThreadEx2 | NtService::NtRaiseException | NtService::NtReadFileScatter | NtService::NtReadVirtualMemory | NtService::NtRemoveIoCompletionEx | NtService::NtResetWriteWatch | NtService::NtResumeThread | NtService::NtSaveKey | NtService::NtSetContextThread | NtService::NtSetInformationObject | NtService::NtSetInformationToken | NtService::NtSetInformationVirtualMemory | NtService::NtSetSystemInformation | NtService::NtSetSystemTime | NtService::NtSetValueKey | NtService::NtSuspendThread | NtService::NtTestAlert | NtService::NtContinue | NtService::NtUnloadKey | NtService::NtWriteVirtualMemory | NtService::NtYieldExecution | NtService::NtSetIoCompletionEx => Err(Errno::Enosys),
         NtService::NtSystemDebugControl => Err(Errno::Enosys),
         NtService::BitBltGdiSurface => Err(Errno::Enosys),
         NtService::NtAccessCheck => Err(Errno::Enosys),
@@ -1023,6 +1027,10 @@ pub fn decode_file(call: NtCall) -> Result<NtFileCall, Errno> {
         NtService::WriteFile => Ok(NtFileCall::Write { request: UserPtr::new(a.a0)? }),
         NtService::QueryInformationFile => Ok(NtFileCall::QueryInformation { request: UserPtr::new(a.a0)? }),
         NtService::NtQueryVolumeInformationFile => Ok(NtFileCall::QueryVolumeInformation {
+            handle: a.a0 as u32, io_status: UserPtr::new(a.a1)?, information: UserPtr::new(a.a2)?,
+            length: a.a3 as u32, information_class: a.a4 as u32,
+        }),
+        NtService::NtSetVolumeInformationFile => Ok(NtFileCall::SetVolumeInformation {
             handle: a.a0 as u32, io_status: UserPtr::new(a.a1)?, information: UserPtr::new(a.a2)?,
             length: a.a3 as u32, information_class: a.a4 as u32,
         }),

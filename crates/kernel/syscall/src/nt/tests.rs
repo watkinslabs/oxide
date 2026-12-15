@@ -131,6 +131,7 @@ fn continue_service_is_in_the_native_nt_namespace() {
         assert_eq!(decode(642, input).unwrap().service, NtService::NtFlushBuffersFileEx);
         assert_eq!(decode(643, input).unwrap().service, NtService::NtFlushProcessWriteBuffers);
         assert_eq!(decode(644, input).unwrap().service, NtService::NtWaitForMultipleObjects32);
+        assert_eq!(decode(645, input).unwrap().service, NtService::NtSetVolumeInformationFile);
         assert_eq!(decode(269, input).unwrap().service, NtService::NtFlushInstructionCache);
         assert_eq!(decode(270, input).unwrap().service, NtService::NtFlushKey);
     assert_eq!(decode(271, input).unwrap().service, NtService::NtFlushVirtualMemory);
@@ -398,6 +399,15 @@ fn continue_service_is_in_the_native_nt_namespace() {
         assert!(matches!(decode_file(call), Ok(NtFileCall::QueryVolumeInformation {
             handle: 0xfeed, length: 96, information_class: 14, ..
         })));
+    }
+
+    #[test]
+    fn set_volume_information_preserves_direct_nt_arguments() {
+        let call = decode(645, SyscallArgs { a0: 7, a1: 0x1000, a2: 0x2000, a3: 32, a4: 2, ..args() }).unwrap();
+        assert_eq!(decode_file(call), Ok(NtFileCall::SetVolumeInformation {
+            handle: 7, io_status: UserPtr::new(0x1000).unwrap(), information: UserPtr::new(0x2000).unwrap(),
+            length: 32, information_class: 2,
+        }));
     }
 
     #[test]
