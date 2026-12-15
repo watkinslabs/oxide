@@ -170,7 +170,10 @@ pub fn accepts(request: &QueryRequest, out: &QueryOutput) -> bool {
         QUERY_TEXT_FACE => body == if request.output == 0 { 0 } else { out.result * 2 },
         QUERY_REALIZATION => out.result == 1 && body == request.capacity,
         QUERY_FONT_FILE_DATA => (out.result == 1 && body == request.capacity) || (out.result == 0 && body == 0),
-        QUERY_FONT_FILE_INFO => out.result <= 1 && body == if out.result == 1 { request.capacity } else { 0 },
+        // The record is variable-sized; a successful answer may use less
+        // than the caller's buffer, while the leading size word reports the
+        // exact allocation required for a retry.
+        QUERY_FONT_FILE_INFO => out.result <= 1 && body <= if out.result == 1 { request.capacity } else { 0 },
         QUERY_MAKE_FONT_DIR => (out.result != 0 && body == FONT_DIR_BYTES) || (out.result == 0 && body == 0),
         QUERY_ADD_FONT_RESOURCE | QUERY_REMOVE_FONT_RESOURCE | QUERY_REMOVE_MEM_FONT => body == 0,
         QUERY_ADD_MEM_FONT => body == 0 && out.result != 0,
