@@ -1,0 +1,61 @@
+# KI-2370 current unpublished x64 ntdll service names
+
+Generated from the staged PE catalog on 2026-12-15 with:
+
+    cargo test -q -p elf-load nt_ordinals::tests::report_the_staged_numbering -- --ignored --nocapture
+
+The audit decoded 528 service stubs, 264 distinct service numbers, 424 paired
+names, and 52 unpublished names:
+
+    NtAcceptConnectPort
+    NtAccessCheckAndAuditAlarm
+    NtAccessCheckByTypeAndAuditAlarm
+    NtAllocateUuids
+    NtAlpcAcceptConnectPort
+    NtAlpcConnectPort
+    NtAlpcDisconnectPort
+    NtAlpcImpersonateClientOfPort
+    NtAlpcSendWaitReceivePort
+    NtApphelpCacheControl
+    NtCloseObjectAuditAlarm
+    NtCommitTransaction
+    NtCompareTokens
+    NtCompleteConnectPort
+    NtConnectPort
+    NtCreateLowBoxToken
+    NtCreatePagingFile
+    NtCreatePort
+    NtCreateProcessEx
+    NtCreateThread
+    NtCreateToken
+    NtCreateTransaction
+    NtDisplayString
+    NtFlushBuffersFileEx
+    NtFlushProcessWriteBuffers
+    NtImpersonateClientOfPort
+    NtInitiatePowerAction
+    NtListenPort
+    NtLoadDriver
+    NtMapUserPhysicalPagesScatter
+    NtQuerySystemEnvironmentValue
+    NtQuerySystemEnvironmentValueEx
+    NtRaiseHardError
+    NtReadRequestData
+    NtRegisterThreadTerminatePort
+    NtReplyPort
+    NtReplyWaitReceivePort
+    NtReplyWaitReceivePortEx
+    NtRequestWaitReplyPort
+    NtRollbackTransaction
+    NtSecureConnectPort
+    NtSetDebugFilterState
+    NtSetIntervalProfile
+    NtSetLdtEntries
+    NtSetVolumeInformationFile
+    NtShutdownSystem
+    NtTraceControl
+    NtTraceEvent
+    NtUnloadDriver
+    NtWaitForMultipleObjects32
+    NtWorkerFactoryWorkerReady
+    NtWriteRequestData
