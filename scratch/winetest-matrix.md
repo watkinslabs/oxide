@@ -3566,3 +3566,42 @@ and `/home/nd/oxide/lane-scratch/B4384-file-reclaim-exclusive/boot/uart.log`.
 
 Raw evidence: `/tmp/B4373-gdb-full.txt` and
 `/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.
+
+## B659-B681 current GDI font matrix — 2026-12-15
+
+This is the latest completed Wine `gdi32:font` comparison after the NT/GDI
+font batches. Wine 11.16, x86_64 PE, one module, 120-second per-unit timeout,
+6 GiB guest memory. The matrix is measured from the raw result logs, not
+extrapolated from hosted tests.
+
+| revision | change | Oxide failures | skips | checks | result |
+|---|---|---:|---:|---:|---|
+| B659 | temporary-font VDMX fixture/path work | 270 | 76 | 112,971 | measured |
+| B663 | realization-cache invalidation | 28 | 76 | 112,971 | measured |
+| B666 | realization-info ABI field order | 26 | 76 | 112,971 | measured |
+| B668 | variable-size font-file-info validation | 22 | 76 | 112,976 | measured |
+| B670 | font-file-info last-error mapping | 20 | 76 | 112,976 | measured |
+| B672 | first empty-glyph fallback | 20 | 76 | 112,976 | measured |
+| B674 | second empty-glyph fallback | 21 | 76 | 112,976 | measured; no improvement |
+| B676 | admit auxiliary-only glyph metrics | 18 | 76 | 112,976 | measured |
+| B678 | Wine 100:1 outline-width cap | 15 | 76 | 111,350 | measured |
+| B680 | numeric fake-bold synthesis experiment | 15 | 76 | 111,350 | measured; no improvement |
+| B681 | revert ineffective fake-bold experiment | pending focused rerun | — | — | code merged |
+
+The accepted post-revert baseline is therefore B678's measured 15 failures,
+76 skips and 111,350 checks; B680 did not change any count and B681 removes
+that ineffective condition. Remaining B678/B680 failures are grouped as:
+
+* Wingdings bold metrics: `font.c:6811`, `6814` (2 checks).
+* Language-conditioned enumeration: `font.c:7353`, `7367`, `7376` (5 checks).
+* Glyph metrics and bounds: `font.c:5852`, `5856`, `5910`, `6260`, `6272`,
+  `6316` (6 checks).
+* Resource/error contracts: `font.c:5134`, `5151`, `5155`, `5216`, `5223`,
+  `5230`, `5237`, `6042`, `6046` (9 checks; some lines are paired checks).
+
+Raw logs: `/home/nd/oxide/lane-scratch/B680-gdi-wingdings-bold-6g`.
+The B680 UART had ext4 mounted successfully, one guest OOM kill and one
+invalid PE fault, with no BADSTACK or kernel panic. The prior GDB diagnosis
+for the 6 GiB pressure is recorded in B4373-B4374 above: concurrent
+`execve` interpreter allocation caused the panic; the fallible/file-backed
+loader follow-ups removed the panic but not the underlying guest OOM.
