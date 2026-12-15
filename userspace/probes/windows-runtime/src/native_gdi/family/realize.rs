@@ -36,8 +36,8 @@ pub(super) fn realization(realized: &Realized, request: &abi::QueryRequest) -> O
     put(&mut data, 12, face.handle as i32);
     if request.capacity == abi::REALIZATION_BYTES {
         put(&mut data, 16, FILE_COUNT);
-        put16(&mut data, 20, realized.simulations);
-        put16(&mut data, 22, 0);
+        put16(&mut data, 20, 0);
+        put16(&mut data, 22, realized.simulations);
     }
     Some((1, data))
 }
