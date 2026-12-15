@@ -51,4 +51,7 @@ fn glyph_metrics_without_a_buffer_admit_the_metrics_record() {
     // With a buffer, the body follows the record.
     let buffered = glyph_metrics_request(0xa000, 64);
     assert!(buffered.accepts(&QueryOutput { result: 64, length: GLYPH_METRICS_BYTES + 64, data: 0x9000, reserved: 0 }));
+    // Metrics still have no main outline body when the caller supplied one;
+    // the result is the API's non-error sentinel, not a body length.
+    assert!(buffered.accepts(&QueryOutput { result: 1, length: GLYPH_METRICS_BYTES, data: 0x9000, reserved: 0 }));
 }
