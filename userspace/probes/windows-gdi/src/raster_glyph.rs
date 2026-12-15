@@ -22,7 +22,7 @@ impl Outline {
         // covered pixels (notably the space at large Tahoma sizes).  Keeping
         // the empty cell at zero makes ABC floating-point queries disagree
         // with the integer path even though both use the same advance.
-        let b = if metrics.width == 0 { 1 } else { (metrics.width as f32 * self.width_scale).ceil() as i32 };
+        let b = if metrics.width == 0 { 1 } else { (metrics.width as f32 * self.width_scale).ceil() as i32 + self.bold() };
         Ok([a, b, self.advance(glyph) - a - b])
     }
 }

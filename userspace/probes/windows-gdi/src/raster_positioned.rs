@@ -24,7 +24,7 @@ impl Outline {
         let mut glyphs = Vec::with_capacity(items.len());
         for (index, units) in items {
             let m = self.font.metrics_indexed(index, self.size);
-            let width = (m.width as f32 * self.width_scale).ceil() as usize;
+            let width = (m.width as f32 * self.width_scale).ceil() as usize + self.bold() as usize;
             let x = pen_x.round() as i64 + (m.xmin as f32 * self.width_scale).round() as i64;
             let y = pen_y + ascent - m.ymin as i64 - m.height as i64;
             if m.width != 0 && m.height != 0 {
@@ -48,7 +48,9 @@ impl Outline {
             let (_, bitmap) = self.font.rasterize_indexed(index, self.size);
             for row in 0..m.height { for col in 0..scaled_width {
                 let source = (((col as f32 + 0.5) / self.width_scale) as usize).min(m.width - 1);
-                let alpha = bitmap[row * m.width + source];
+                let alpha = bitmap[row * m.width + source].max(if self.simulations.bold && col > 0 {
+                    bitmap[row * m.width + (((col.saturating_sub(1) as f32 + 0.5) / self.width_scale) as usize).min(m.width - 1)]
+                } else { 0 });
                 if alpha == 0 { continue; }
                 let dest = &mut pixels[(y - bounds[1] + row as i64) as usize * width + (x - bounds[0] + col as i64) as usize];
                 *dest = paint(*dest, alpha);

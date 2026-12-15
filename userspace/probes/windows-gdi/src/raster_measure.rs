@@ -20,13 +20,15 @@ fn gdi_round(value: f64) -> i64 { (value + 0.5).floor() as i64 }
 pub struct FontMeasurement { pub width: i32, pub height: i32, pub fit: u32, pub cumulative: Vec<i32> }
 
 impl Outline {
+    pub(super) fn bold(&self) -> i32 { i32::from(self.simulations.bold) }
+
     /// One glyph's advance in whole pixels: its advance at the em size
     /// rounded to the pixel grid, then scaled by the logical width and
     /// rounded again. Measurement, character widths, ABC widths and drawing
     /// all advance by this one number. # C: O(1)
     pub(super) fn advance(&self, glyph: u16) -> i32 {
         let base = self.font.metrics_indexed(glyph, self.size).advance_width.round();
-        let advance = (base * self.width_scale).round();
+        let advance = (base * self.width_scale).round() + self.bold() as f32;
         if advance.is_finite() && advance.abs() < i32::MAX as f32 { advance as i32 } else { 0 }
     }
 
