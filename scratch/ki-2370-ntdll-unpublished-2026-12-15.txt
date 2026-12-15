@@ -5,7 +5,7 @@ Generated from the staged PE catalog on 2026-12-15 with:
     cargo test -q -p elf-load nt_ordinals::tests::report_the_staged_numbering -- --ignored --nocapture
 
 The audit decoded 528 service stubs, 264 distinct service numbers, 424 paired
-names, and 50 unpublished names:
+names, and 49 unpublished names:
 
     NtAcceptConnectPort
     NtAccessCheckAndAuditAlarm
@@ -54,6 +54,5 @@ names, and 50 unpublished names:
     NtTraceControl
     NtTraceEvent
     NtUnloadDriver
-    NtWaitForMultipleObjects32
     NtWorkerFactoryWorkerReady
     NtWriteRequestData
