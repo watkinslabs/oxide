@@ -41,7 +41,7 @@ fn vertical_tsb(font: &RasterFont, bytes: &[u8], glyph: u16) -> Option<i32> {
 pub(super) fn vertical_abc(font: &RasterFont, bytes: &[u8], glyph: u16) -> Option<[i32; 3]> {
     let raster = font.glyph_raster(glyph).ok()?;
     let a = vertical_tsb(font, bytes, glyph).unwrap_or(raster.bottom + raster.height as i32);
-    let b = raster.height as i32;
+    let b = raster.width as i32;
     Some([a, b.max(1), raster.advance - a - b.max(1)])
 }
 
@@ -53,7 +53,9 @@ fn metrics(font: &RasterFont, bytes: &[u8], raster: &windows_gdi::GlyphRaster, v
     let bottom = raster.bottom.max(-descent);
     let mut out = vec![0u8; abi::GLYPH_METRICS_BYTES as usize];
     let (width, height, left, top) = if vertical {
-        (raster.width.max(1), raster.height.max(1), vertical_tsb(font, bytes, glyph).unwrap_or(top), raster.left + raster.width as i32 - descent)
+        let abc = font.glyph_abc(glyph).ok();
+        (raster.width.max(1), raster.height.max(1), vertical_tsb(font, bytes, glyph).unwrap_or(top),
+            abc.map(|values| values[0] + values[1] - descent).unwrap_or(raster.left + raster.width as i32 - descent))
     } else { (raster.width.max(1), (top - bottom).max(1) as usize, raster.left, top) };
     put(&mut out, 0, width as i32);
     put(&mut out, 4, height as i32);
