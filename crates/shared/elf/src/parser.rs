@@ -151,6 +151,19 @@ impl<'a> ParsedElf<'a> {
 /// pins invariant 1 (`31§2`); pass `EM_X86_64` or `EM_AARCH64`.
 /// # C: O(phdrs)
 pub fn parse(file: &[u8], arch_machine: u16) -> KResult<ParsedElf<'_>> {
+    parse_with_file_size(file, file.len() as u64, arch_machine)
+}
+
+/// Parse an ELF header/program-header prefix whose backing file is larger than
+/// the bytes retained by the caller.  File-backed loaders need the descriptors
+/// before they map PT_LOAD pages; requiring the entire file here defeats that
+/// demand-paged contract.
+/// # C: O(phdrs)
+pub fn parse_prefix(file: &[u8], file_size: u64, arch_machine: u16) -> KResult<ParsedElf<'_>> {
+    parse_with_file_size(file, file_size, arch_machine)
+}
+
+fn parse_with_file_size(file: &[u8], file_size: u64, arch_machine: u16) -> KResult<ParsedElf<'_>> {
     if file.len() < 64 { return Err(ElfError::Enoexec); }
     if &file[0..4] != EI_MAG { return Err(ElfError::Enoexec); }
     if file[4] != ELFCLASS64 { return Err(ElfError::Enoexec); }
@@ -199,7 +212,7 @@ pub fn parse(file: &[u8], arch_machine: u16) -> KResult<ParsedElf<'_>> {
                     return Err(ElfError::Einval);
                 }
                 if p_filesz > p_memsz { return Err(ElfError::Einval); }
-                if p_offset.checked_add(p_filesz as usize).map_or(true, |e| e > file.len()) {
+                if p_offset.checked_add(p_filesz as usize).map_or(true, |e| e as u64 > file_size) {
                     return Err(ElfError::Einval);
                 }
                 loads.push(LoadSegment {
@@ -231,7 +244,7 @@ pub fn parse(file: &[u8], arch_machine: u16) -> KResult<ParsedElf<'_>> {
                 }
             }
             x if x == PType::Tls as u32 => {
-                if p_filesz > p_memsz || p_offset.checked_add(p_filesz as usize).map_or(true, |e| e > file.len()) {
+                if p_filesz > p_memsz || p_offset.checked_add(p_filesz as usize).map_or(true, |e| e as u64 > file_size) {
                     return Err(ElfError::Einval);
                 }
                 if tls.replace(TlsSegment {
@@ -243,7 +256,7 @@ pub fn parse(file: &[u8], arch_machine: u16) -> KResult<ParsedElf<'_>> {
             }
             x if x == PType::Dynamic as u32 => {
                 let end = p_offset.checked_add(p_filesz as usize).ok_or(ElfError::Einval)?;
-                if end > file.len() || p_filesz == 0 { return Err(ElfError::Einval); }
+                if end as u64 > file_size || p_filesz == 0 { return Err(ElfError::Einval); }
                 dynamic = Some((p_offset as u64, p_filesz));
             }
             _ => {} // Other phdr kinds (Note, Phdr, GnuRelro) are noted by ld.so.

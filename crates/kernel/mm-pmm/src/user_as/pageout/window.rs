@@ -1,10 +1,24 @@
 //! Short, nonblocking page-table transactions bracketing swap I/O.
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+#[cfg(feature = "debug-pmm")]
+use core::sync::atomic::{AtomicU64, Ordering};
 use hal::UserVirtAddr;
 use vmm::{AddressSpace, VmaBacking, VmaFlags};
 
 const PAGE_BYTES: u64 = hal::PAGE_SIZE_BYTES;
+const PT_RECLAIM_TRIES: usize = 16;
+
+#[cfg(feature = "debug-pmm")]
+static WINDOW_REASON: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+#[inline]
+fn reject(index: usize) -> bool {
+    let _ = index;
+    #[cfg(feature = "debug-pmm")]
+    WINDOW_REASON[index].fetch_add(1, Ordering::Relaxed);
+    false
+}
 
 #[cfg(target_os = "oxide-kernel")]
 use super::{hhdm_offset, flush_reclaim_mapping};
@@ -20,6 +34,11 @@ type Walker = hal_aarch64::vmm::PtWalkerArm;
 use hal::pt_walker::PtWalker;
 
 pub(super) struct ReclaimPte { pub mm: Arc<AddressSpace>, pub va: UserVirtAddr }
+
+#[cfg(feature = "debug-pmm")]
+pub(super) fn debug_reasons() -> [u64; 10] {
+    core::array::from_fn(|index| WINDOW_REASON[index].load(Ordering::Relaxed))
+}
 
 /// Release lock guards in reverse acquisition order, including early returns.
 struct Guards<G>(Vec<G>);
@@ -37,27 +56,33 @@ pub(super) fn with_frozen_page(family: &Arc<vmm::AnonVma>, index: u64, pa: u64, 
     let mut tables = Guards(Vec::new());
     let mut leaves = Vec::new();
     if layouts.0.try_reserve_exact(ptes.len()).is_err()
-        || tables.0.try_reserve_exact(ptes.len()).is_err() || leaves.try_reserve_exact(ptes.len()).is_err() { return false; }
+        || tables.0.try_reserve_exact(ptes.len()).is_err() || leaves.try_reserve_exact(ptes.len()).is_err() { return reject(0); }
     for same_mm in ptes.chunk_by(|a, b| a.mm.root_pa() == b.mm.root_pa()) {
         let mm = &same_mm[0].mm;
-        let Some(layout) = mm.try_write_reclaim_vmas() else { return false; };
+        let Some(layout) = mm.try_read_reclaim_vmas() else { return reject(1); };
         layouts.0.push((mm, layout));
     }
     for (mm, _) in &layouts.0 {
-        let Some(pt) = mm.try_reclaim_pt() else { return false; };
+        let mut pt = None;
+        for _ in 0..PT_RECLAIM_TRIES {
+            if let Some(guard) = mm.try_reclaim_pt() { pt = Some(guard); break; }
+            core::hint::spin_loop();
+        }
+        let Some(pt) = pt else { return reject(2); };
         tables.0.push(pt);
     }
     let count = frame_mapcount(pa);
-    if count as usize != ptes.len() || count.checked_add(1) != Some(frame_refcount(pa)) { return false; }
+    if count as usize != ptes.len() || count.checked_add(1) != Some(frame_refcount(pa)) { return reject(3); }
     for pte in ptes {
         let owner = layouts.0.binary_search_by_key(&pte.mm.root_pa(), |(mm, _)| mm.root_pa()).expect("reclaim layout owner");
-        let Some(vma) = layouts.0[owner].1.find_containing(pte.va) else { return false; };
-        if vma.anon_page_index(pte.va) != Some(index) || !matches!(vma.backing, VmaBacking::Anonymous) || vma.flags.contains(VmaFlags::LOCKED)
-            || !vma.anon_vma.as_ref().is_some_and(|av| Arc::ptr_eq(av, family)) { return false; }
+        let Some(vma) = layouts.0[owner].1.find_containing(pte.va) else { return reject(4); };
+        if vma.anon_page_index(pte.va) != Some(index) || !matches!(vma.backing, VmaBacking::Anonymous) { return reject(5); }
+        if vma.flags.contains(VmaFlags::LOCKED) { return reject(6); }
+        if !vma.anon_vma.as_ref().is_some_and(|av| Arc::ptr_eq(av, family)) { return reject(7); }
         // SAFETY: the mapping and page-table guards pin every table in this exact root.
         let Some(raw) = (unsafe { hal::pt_walker::read_leaf_4k_at_root::<Walker>(
-            pte.mm.root_pa(), pte.va.as_u64(), hhdm_offset()) }) else { return false; };
-        if !Walker::is_valid(raw) || raw & Walker::PHYS_MASK != pa { return false; }
+            pte.mm.root_pa(), pte.va.as_u64(), hhdm_offset()) }) else { return reject(8); };
+        if !Walker::is_valid(raw) || raw & Walker::PHYS_MASK != pa { return reject(8); }
         leaves.push((vma, raw));
     }
     for (pte, (_, raw)) in ptes.iter().zip(&leaves) {
@@ -71,6 +96,7 @@ pub(super) fn with_frozen_page(family: &Arc<vmm::AnonVma>, index: u64, pa: u64, 
     // read-only with its invalidation completed, and the refcount excluded extra pins.
     let bytes = unsafe { core::slice::from_raw_parts((hhdm_offset() + pa) as *const u8, PAGE_BYTES as usize) };
     let valid = match entry { None => { image.copy_from_slice(bytes); true }, Some(_) => bytes == image };
+    if entry.is_some() && !valid { reject(9); }
     for (pte, (vma, raw)) in ptes.iter().zip(leaves) {
         if let Some(slot) = entry.filter(|_| valid) {
             // SAFETY: all source PTEs were verified under these same guards.

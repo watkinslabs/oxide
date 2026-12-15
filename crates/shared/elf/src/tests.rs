@@ -171,6 +171,16 @@ fn walks_pt_load_segments() {
 }
 
 #[test]
+fn parses_pt_load_from_a_file_prefix() {
+    let phdrs = [pload(0x1000, 0x1000, 0x2000, 0x2000, PFlags::R.bits() | PFlags::X.bits(), 0x1000)];
+    let mut full = build_elf(ElfType::Dyn, EM_X86_64, 0x1000, &phdrs);
+    full.resize(0x3000, 0);
+    let parsed = parse_prefix(&full[..0x100], full.len() as u64, EM_X86_64).unwrap();
+    assert_eq!(parsed.loads[0].file_sz, 0x1000);
+    assert_eq!(parsed.loads[0].vaddr, 0x2000);
+}
+
+#[test]
 fn retains_one_valid_pt_tls_template() {
     let phdrs = [ptls(0x100, 0x20, 0x40, 0x3000, 0x10)];
     let mut buf = build_elf(ElfType::Dyn, EM_X86_64, 0x1000, &phdrs);

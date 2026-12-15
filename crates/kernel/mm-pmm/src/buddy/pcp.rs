@@ -27,7 +27,7 @@ impl PcpZoneConfig {
         self.batch.store(batch_pages(managed), Ordering::Release);
     }
 
-    pub(super) fn mark(&self, wmark: AllocWmark) -> u64 { match wmark { AllocWmark::Low => self.low.load(Ordering::Acquire), _ => self.min.load(Ordering::Acquire) } }
+    pub(super) fn mark(&self, wmark: AllocWmark) -> u64 { match wmark { AllocWmark::Low => self.low.load(Ordering::Acquire), AllocWmark::NoWatermark => 0, _ => self.min.load(Ordering::Acquire) } }
     pub(super) fn reserve_for(&self, highest: usize) -> u64 { self.reserve[highest.min(NR_ZONES - 1)].load(Ordering::Acquire) }
     pub(super) fn high(&self) -> u64 { high_pages(self.low.load(Ordering::Acquire), self.batch.load(Ordering::Acquire).max(1)) }
 }
@@ -180,7 +180,7 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
             for _ in 0..wanted {
                 let mut area = g.free_area(zone);
                 area[0] = area[0].saturating_add(self.pcp_free[zone].load(Ordering::Acquire));
-                let mark = match wmark { AllocWmark::Low => g.wmark[zone].low, _ => g.wmark[zone].min };
+                let mark = match wmark { AllocWmark::Low => g.wmark[zone].low, AllocWmark::NoWatermark => 0, _ => g.wmark[zone].min };
                 let Some(zone_type) = ZoneType::from_index(zone) else { break; };
                 if !zone_watermark_ok(zone_type, 0, mark, wmark, &g.reserve, highest, &area) { break; }
                 // SAFETY: the watermark admitted a globally free order-0 page.

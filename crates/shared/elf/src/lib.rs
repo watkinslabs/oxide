@@ -16,7 +16,7 @@ extern crate std;
 
 pub mod parser;
 pub use parser::{
-    parse, ElfError, ElfType, KResult as ParseResult, LoadSegment, ParsedElf, PFlags, PType, TlsSegment,
+    parse, parse_prefix, ElfError, ElfType, KResult as ParseResult, LoadSegment, ParsedElf, PFlags, PType, TlsSegment,
     EI_MAG, ELFCLASS64, ELFDATA2LSB, EM_AARCH64, EM_X86_64, EV_CURRENT,
 };
 

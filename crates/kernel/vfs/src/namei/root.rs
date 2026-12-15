@@ -45,7 +45,12 @@ pub fn read_abs_flags(path: &str, flags: LookupFlags) -> KResult<alloc::vec::Vec
     let inode = resolved.inode();
     if inode.file_type() != crate::types::FileType::Regular { return Err(VfsError::Einval); }
     let size = usize::try_from(inode.size()).map_err(|_| VfsError::Einval)?;
-    let mut bytes = alloc::vec![0u8; size];
+    // An exec can arrive here while the guest is under reclaim pressure.  A
+    // fallible file read must report ENOMEM to exec, not invoke the global
+    // allocation-error panic path and take the whole guest down.
+    let mut bytes = alloc::vec::Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| VfsError::Enomem)?;
+    bytes.resize(size, 0);
     let mut done = 0usize;
     while done < size {
         match inode.i_fop().read(&inode, done as u64, &mut bytes[done..])? {

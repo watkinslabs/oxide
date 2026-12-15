@@ -3401,3 +3401,116 @@ completes at 12 GiB. The measured Windows processes account for roughly 1.78
 GiB RSS before the kill; the remaining cause is still a guest allocation,
 reclaim, or accounting defect, not a test-harness concurrency artifact. Raw
 reports are under `/home/nd/oxide/lane-scratch/B4362-font-rss*`.
+
+## B4368/B4369 PMM reclaim-reserve diagnosis and fix — 2026-12-14
+
+The PMM OOM snapshot split anon pageout failures by transaction stage and
+classified swap-write errors. B4368 reproduced the 6 GiB failure with
+`swaperr_nomem=347`, while all other swap error classes were zero. The
+reference allocator grants PF_MEMALLOC reclaim-owned backend allocations
+reserve access without allowing recursive reclaim. B4369 implements that
+contract for allocations while `ReclaimContext` is active.
+
+| run | change | result | PMM OOM snapshot |
+|---|---|---|---|
+| B4368-swaperr | diagnostic only | 111 failures; shutdown teardown hung | pageout success 915; swap `NoMem` 347 |
+| B4369-pfmemalloc | reclaim reserve watermark | 111 failures; shutdown teardown hung | pageout success 1,696; all swap errors 0 |
+
+The OOM is no longer caused by zram being unable to allocate compressed-page
+storage. Remaining pageout loss is in the frozen-page transaction (reason 6:
+352, reason 9: 194 in B4369); the remaining 111 Wine failures are still GDI
+behavior, not a claim of full `gdi32:font` compatibility. Raw reports:
+`/home/nd/oxide/lane-scratch/B4368-swaperr/report.md` and
+`/home/nd/oxide/lane-scratch/B4369-pfmemalloc/report.md`.
+
+## B4370-B4372 pageout transaction breakdown — 2026-12-14
+
+B4370 split the remaining frozen-page failures. Before the VMA lock change,
+the OOM snapshot had 347 VMA-lock rejects and 215 combined VMA-state rejects;
+there were no refcount or leaf mismatches. B4371 changed the reclaim window
+from an exclusive VMA write lock to the existing VMA read lock, matching the
+Linux mapping-read/PTE-lock shape. Pageout success rose from 1,505 to 1,749,
+and VMA-lock rejects fell from 347 to 29; the Wine result remained 111 failed
+checks.
+
+B4372 split VMA state further: 27 layout-lock rejects, 136 page-table-lock
+rejects, and 75 VMA index/backing mismatches. `VM_LOCKED`, anon-family,
+page-table-leaf, and changed-image rejects were zero. The next priority is
+page-table contention and the bounded snapshot-to-transaction VMA race; no
+refcount or zram defect is indicated by this pass. Raw reports:
+`/home/nd/oxide/lane-scratch/B4370-windowdiag/report.md`,
+`/home/nd/oxide/lane-scratch/B4371-vma-read/report.md`, and
+`/home/nd/oxide/lane-scratch/B4372-vma-reasons/report.md`.
+
+## B4373-B4374 reclaim/OOM follow-up — 2026-12-14
+
+B4373 used the QEMU GDB stub to capture the 6 GiB failure. Two concurrent
+`execve` CPUs were in `vfs::namei::root::read_abs_flags` allocating the whole
+dynamic-linker file with an infallible `vec![0; size]`; both entered the global
+allocation-error panic while another CPU was in reclaim/TLB shootdown. B4374
+made that buffer reservation fallible, so the same pressure returns `ENOMEM`
+to exec instead of panicking the guest.
+
+| Lane | Change | Result | PMM evidence |
+|---|---|---|---|
+| B4373-gdb | diagnostic GDB capture | guest kernel fault/panic | two exec allocation-error panics; reclaim active |
+| B4374-vfs-enomem | fallible interpreter-file allocation | 117 failures, 111271 checks; no kernel panic | OOM kill at 37.4s; pageout success 2870; swap errors 0 |
+
+## B4377 file-backed ELF interpreter follow-up — 2026-12-14
+
+B4377 replaced the retained whole-interpreter copy with a bounded ELF prefix
+and a file-backed PT_LOAD mapping. The loader now reads only the small bytes
+needed for segment padding and preserves `.eh_frame` metadata without retaining
+the full dynamic linker image. The focused 6 GiB run completed without the
+B4373 allocation panic, but still reached physical OOM.
+
+| Run | Change | Result | OOM/reclaim evidence |
+|---|---|---|---|
+| B4377-elf-filebacked | bounded interpreter prefix + file-backed PT_LOAD | `gdi32:font` fail; 111 failed checks, 111271 checks; no kernel panic | OOM kill at 33.5s; pageout success 1481; swap errors 0; `WINDOWS-PE-FAULT` after kill |
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4377-elf-filebacked/report.md` and
+`/home/nd/oxide/lane-scratch/B4377-elf-filebacked/run/boot/uart.log`.
+
+## B4379-B4381 reclaim follow-up — 2026-12-15
+
+B4379 and B4380 tested draining four and 32 anonymous pages synchronously per
+allocation miss. Both caused the focused unit to time out before executing any
+checks, so those burst changes were reverted. B4381 retains the one-page
+direct-reclaim contract and adds a bounded nonblocking retry around the
+per-address-space page-table lock.
+
+| Run | Change | Result | OOM/reclaim evidence |
+|---|---|---|---|
+| B4379-reclaim-cluster | 32-page synchronous anonymous burst | reverted; `gdi32:font` timeout, 0 checks | no OOM snapshot before timeout |
+| B4380-reclaim-burst | 4-page synchronous anonymous burst | reverted; `gdi32:font` timeout, 0 checks | no OOM snapshot before timeout |
+| B4381-ptretry | 16 bounded page-table lock retries; one-page direct reclaim retained | `gdi32:font` fail; 117 failed checks, 111271 checks; no kernel panic | OOM kill at 38.2s; pageout success 3127; swap errors 0; window reasons `0,78,514,0,0,366,0,0,0,0` |
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4381-ptretry/report.md` and
+`/home/nd/oxide/lane-scratch/B4381-ptretry/run/boot/uart.log`.
+
+## B4382 mapped file reclaim candidate — reverted — 2026-12-15
+
+B4382 attempted to reuse the truncate file-rmap teardown path to evict clean
+mapped file pages before removing their cache entry. The guest entered a
+deadlock at 243.5s: many writers waited on the ext4 invalidate rw-semaphore,
+whose recorded owner TID no longer existed. The candidate was reverted before
+any compatibility result was accepted; it is not part of the current branch.
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4382-file-reclaim/run/boot/uart.log`.
+
+## B4383-B4384 mapped reclaim follow-up — invalid — 2026-12-15
+
+B4383 changed the shrinker to acquire the ext4 mapping read lock before the
+page lock, then allowed mapped-page PTE teardown. It never produced a unit
+result: the desktop bridge retired at 51.1s after `gdi32:font` had only
+written five progress checks. B4384 changed that admission to the exclusive
+mapping lock to block concurrent file faults during teardown. It likewise
+retired the desktop bridge at 49.9s, left `gdi32:font` at five checks, and
+produced no summary or OOM snapshot. Neither run is a compatibility result;
+both mapped-reclaim commits were reverted in `341d0d206a`.
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4383-file-reclaim-order/boot/uart.log`
+and `/home/nd/oxide/lane-scratch/B4384-file-reclaim-exclusive/boot/uart.log`.
+
+Raw evidence: `/tmp/B4373-gdb-full.txt` and
+`/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.

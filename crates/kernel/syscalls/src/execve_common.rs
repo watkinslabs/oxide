@@ -214,7 +214,7 @@ pub(crate) fn read_user_exec_path(path_ptr: u64) -> Result<alloc::vec::Vec<u8>, 
 /// `None` for the resolved path means "no inode behind this image", which the
 /// credential transition reads as no setuid bits, no file caps and no
 /// `mnt_may_suid`.
-/// # C: O(components) + O(size/PAGE)
+/// # C: O(components) + O(prefix/PAGE)
 pub(crate) fn open_exec_image(path: &[u8])
     -> Result<(alloc::vec::Vec<u8>, Option<vfs::VfsPath>), i64>
 {
@@ -384,9 +384,22 @@ pub(crate) fn image_file(vp: &vfs::VfsPath) -> Result<vfs::FileRef, i64> {
 /// inode and therefore yields no file.
 /// # C: O(components) + O(size/PAGE)
 pub(crate) fn open_interp(path: &[u8]) -> Option<elf_load::InterpImage> {
-    let (blob, vp) = crate::pathresolve::open_exec(path).ok()?;
+    const ELF_INTERP_PREFIX_BYTES: usize = 64 * 1024;
+    let vp = crate::pathresolve::open_exec_path(path).ok()?;
     let dev = vp.inode().fsid();
-    Some(elf_load::InterpImage { blob, file: Some(image_backing(&vp).ok()?), dev })
+    let file = image_backing(&vp).ok()?;
+    let size = usize::try_from(file.size_hint()).ok()?;
+    let len = size.min(ELF_INTERP_PREFIX_BYTES);
+    let mut blob = alloc::vec::Vec::new();
+    blob.try_reserve_exact(len).ok()?;
+    blob.resize(len, 0);
+    let mut done = 0usize;
+    while done < len {
+        let n = file.read_at(done as u64, &mut blob[done..]).ok()?;
+        if n == 0 { return None; }
+        done += n;
+    }
+    Some(elf_load::InterpImage { blob, file: Some(file), dev })
 }
 
 /// Aggregate payload ceiling enforced by this argument-vector reader.

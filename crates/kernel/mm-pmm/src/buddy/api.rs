@@ -67,7 +67,8 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
     /// # Lk: pageset for a local order-0 hit; Buddy for refill or larger blocks
     pub fn alloc_gfp(&self, order: Order, gfp: u32) -> KResult<Pfn> {
         let (hi, mt) = self.alloc_gfp_prepare(order, gfp)?;
-        let mut r = self.alloc_inner_zoned(order, hi, AllocWmark::Low, mt);
+        let first_wmark = if crate::oom_entry::reclaim_has_reserve() { AllocWmark::NoWatermark } else { AllocWmark::Low };
+        let mut r = self.alloc_inner_zoned(order, hi, first_wmark, mt);
         // Exhaustion is not the answer until reclaim and the out-of-memory
         // selector have both been given their turn: any allocation that
         // cannot be satisfied enters the slowpath, not only a user fault.
@@ -172,11 +173,69 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
         match crate::oom_entry::run_slowpath(order.0, allowed,
             || self.alloc_inner_zoned(order, hi, wmark, mt).ok(),
             crate::oom_entry::reclaim_once,
-            crate::oom_entry::invoke_oom)
+            || {
+                #[cfg(feature = "debug-pmm")]
+                self.log_oom_snapshot();
+                crate::oom_entry::invoke_oom()
+            })
         {
             Some(pfn) => Ok(pfn),
             None => Err(Error::NoMem),
         }
+    }
+
+    /// Emit one ownership snapshot immediately before global OOM selection.
+    /// This is diagnostic-only: the PMM counters are authoritative for the
+    /// physical domain, while the LRU and page-table counters identify the
+    /// reclaimable and permanently pinned portions of that domain.
+    #[cfg(feature = "debug-pmm")]
+    fn log_oom_snapshot(&self) {
+        let p = self.snapshot();
+        let pt = crate::setup::page_table_snapshot();
+        let pc = crate::setup::percpu_snapshot();
+        let lru = crate::setup::reclaim_snapshot().unwrap_or_default();
+        klog::write_raw(b"[PMM-OOM] managed="); klog::write_dec_u64(p.managed_pages);
+        klog::write_raw(b" free="); klog::write_dec_u64(p.free_pages);
+        klog::write_raw(b" allocated="); klog::write_dec_u64(p.allocated_pages);
+        klog::write_raw(b" reserved="); klog::write_dec_u64(p.reserved_pages);
+        klog::write_raw(b" alloc_pages="); klog::write_dec_u64(p.alloc_event_pages);
+        klog::write_raw(b" free_pages="); klog::write_dec_u64(p.free_event_pages);
+        klog::write_raw(b" pt_frames="); klog::write_dec_u64(pt.frames);
+        klog::write_raw(b" percpu_pages="); klog::write_dec_u64(pc.pages);
+        klog::write_raw(b" lru_ia="); klog::write_dec_u64(lru.inactive_anon);
+        klog::write_raw(b" lru_aa="); klog::write_dec_u64(lru.active_anon);
+        klog::write_raw(b" lru_if="); klog::write_dec_u64(lru.inactive_file);
+        klog::write_raw(b" lru_af="); klog::write_dec_u64(lru.active_file);
+        klog::write_raw(b" lru_u="); klog::write_dec_u64(lru.unevictable);
+        klog::write_raw(b" lru_iso="); klog::write_dec_u64(lru.isolated);
+        klog::write_raw(b" scanned="); klog::write_dec_u64(lru.scanned);
+        klog::write_raw(b" stolen="); klog::write_dec_u64(lru.stolen);
+        let po = crate::user_as::pageout::debug_pageout_snapshot();
+        klog::write_raw(b" noswap="); klog::write_dec_u64(po[0]);
+        klog::write_raw(b" noiso="); klog::write_dec_u64(po[1]);
+        klog::write_raw(b" locked="); klog::write_dec_u64(po[2]);
+        klog::write_raw(b" nomap="); klog::write_dec_u64(po[3]);
+        klog::write_raw(b" success="); klog::write_dec_u64(po[4]);
+        let rs = crate::user_as::pageout::debug_pageout_reasons();
+        klog::write_raw(b" reasons=");
+        for (index, value) in rs.into_iter().enumerate() {
+            if index != 0 { klog::write_raw(b","); }
+            klog::write_dec_u64(value);
+        }
+        let se = crate::user_as::pageout::debug_pageout_swap_errors();
+        klog::write_raw(b" swaperr_busy="); klog::write_dec_u64(se[0]);
+        klog::write_raw(b" swaperr_inval="); klog::write_dec_u64(se[1]);
+        klog::write_raw(b" swaperr_io="); klog::write_dec_u64(se[2]);
+        klog::write_raw(b" swaperr_nomem="); klog::write_dec_u64(se[3]);
+        klog::write_raw(b" swaperr_nospace="); klog::write_dec_u64(se[4]);
+        klog::write_raw(b" swaperr_noarea="); klog::write_dec_u64(se[5]);
+        let wr = crate::user_as::pageout::debug_window_reasons();
+        klog::write_raw(b" winreason=");
+        for (index, value) in wr.into_iter().enumerate() {
+            if index != 0 { klog::write_raw(b","); }
+            klog::write_dec_u64(value);
+        }
+        klog::write_raw(b"\n");
     }
 
     /// Walk the fallback order from the highest permitted zone downward and
@@ -206,7 +265,7 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
                     pos += 1;
                     if zi > hi { continue; }
                     let Some(zone) = ZoneType::from_index(zi) else { continue };
-                    let mark = match wmark { AllocWmark::Low => g.wmark[zi].low, _ => g.wmark[zi].min };
+                    let mark = match wmark { AllocWmark::Low => g.wmark[zi].low, AllocWmark::NoWatermark => 0, _ => g.wmark[zi].min };
                     let mut area = g.free_area(zi);
                     if o == 0 {
                         area[0] = area[0].saturating_add(self.pcp_free[zi].load(Ordering::Acquire));
