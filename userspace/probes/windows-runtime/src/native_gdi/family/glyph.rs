@@ -70,6 +70,9 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
     let glyph = if format & GGO_GLYPH_INDEX != 0 { u16::try_from(request.first).ok()? }
         else { font.glyph_for(request.first) };
     let format = format & !GGO_GLYPH_INDEX;
+    // A caller-supplied glyph index is an index into this face, not an
+    // arbitrary value that can fall through to the .notdef metric fallback.
+    if request.flags & GGO_GLYPH_INDEX != 0 && glyph >= font.glyph_count() { return None; }
     let raster = match font.glyph_raster(glyph) {
         Ok(raster) => raster,
         Err(_) if format == GGO_METRICS => {
