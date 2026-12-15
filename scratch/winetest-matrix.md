@@ -3401,3 +3401,24 @@ completes at 12 GiB. The measured Windows processes account for roughly 1.78
 GiB RSS before the kill; the remaining cause is still a guest allocation,
 reclaim, or accounting defect, not a test-harness concurrency artifact. Raw
 reports are under `/home/nd/oxide/lane-scratch/B4362-font-rss*`.
+
+## B4368/B4369 PMM reclaim-reserve diagnosis and fix — 2026-12-14
+
+The PMM OOM snapshot split anon pageout failures by transaction stage and
+classified swap-write errors. B4368 reproduced the 6 GiB failure with
+`swaperr_nomem=347`, while all other swap error classes were zero. The
+reference allocator grants PF_MEMALLOC reclaim-owned backend allocations
+reserve access without allowing recursive reclaim. B4369 implements that
+contract for allocations while `ReclaimContext` is active.
+
+| run | change | result | PMM OOM snapshot |
+|---|---|---|---|
+| B4368-swaperr | diagnostic only | 111 failures; shutdown teardown hung | pageout success 915; swap `NoMem` 347 |
+| B4369-pfmemalloc | reclaim reserve watermark | 111 failures; shutdown teardown hung | pageout success 1,696; all swap errors 0 |
+
+The OOM is no longer caused by zram being unable to allocate compressed-page
+storage. Remaining pageout loss is in the frozen-page transaction (reason 6:
+352, reason 9: 194 in B4369); the remaining 111 Wine failures are still GDI
+behavior, not a claim of full `gdi32:font` compatibility. Raw reports:
+`/home/nd/oxide/lane-scratch/B4368-swaperr/report.md` and
+`/home/nd/oxide/lane-scratch/B4369-pfmemalloc/report.md`.

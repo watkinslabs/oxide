@@ -89,6 +89,15 @@ impl RetryState {
 /// memory is still running. # C: O(1)
 pub const fn slowpath_allowed(in_atomic: bool, in_reclaim: bool) -> bool { !in_atomic && !in_reclaim }
 
+/// Reclaim-owned backend allocations may consume the PF_MEMALLOC reserve,
+/// but must not recursively enter reclaim. # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn reclaim_has_reserve() -> bool { crate::user_as::pageout::in_reclaim() }
+
+/// Hosted fixtures have no reclaim task or emergency reserve. # C: O(1)
+#[cfg(not(target_os = "oxide-kernel"))]
+pub(crate) const fn reclaim_has_reserve() -> bool { false }
+
 /// May an allocation of `order` ask for a victim? # C: O(1)
 pub const fn may_invoke_oom(order: u8) -> bool { order <= PAGE_ALLOC_COSTLY_ORDER }
 

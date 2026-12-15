@@ -11,6 +11,8 @@ use crate::ORDERS;
 /// reserve the calling context may dip into.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum AllocWmark {
+    /// A reclaim-owned allocation carrying Linux's PF_MEMALLOC reserve.
+    NoWatermark,
     /// First attempt: leave the low watermark intact.
     Low,
     /// Retry after the first attempt found nothing: the min watermark is the
@@ -47,6 +49,7 @@ pub fn free_pages(area: &ZoneFreeArea) -> u64 {
 
 fn effective_min(mark: u64, wmark: AllocWmark) -> u64 {
     match wmark {
+        AllocWmark::NoWatermark => 0,
         AllocWmark::Low | AllocWmark::Min => mark,
         // Asking for the reserve buys half of it.
         AllocWmark::MinReserve => mark - mark / 2,
@@ -61,6 +64,7 @@ fn effective_min(mark: u64, wmark: AllocWmark) -> u64 {
 /// includes pages held outside the mergeable buddy free areas.
 /// # C: O(1)
 pub fn zone_watermark_ok_pages(mark: u64, wmark: AllocWmark, reserve: u64, free: u64) -> bool {
+    if wmark == AllocWmark::NoWatermark { return free > 0; }
     free > effective_min(mark, wmark).saturating_add(reserve)
 }
 

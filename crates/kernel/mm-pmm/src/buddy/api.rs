@@ -67,7 +67,8 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
     /// # Lk: pageset for a local order-0 hit; Buddy for refill or larger blocks
     pub fn alloc_gfp(&self, order: Order, gfp: u32) -> KResult<Pfn> {
         let (hi, mt) = self.alloc_gfp_prepare(order, gfp)?;
-        let mut r = self.alloc_inner_zoned(order, hi, AllocWmark::Low, mt);
+        let first_wmark = if crate::oom_entry::reclaim_has_reserve() { AllocWmark::NoWatermark } else { AllocWmark::Low };
+        let mut r = self.alloc_inner_zoned(order, hi, first_wmark, mt);
         // Exhaustion is not the answer until reclaim and the out-of-memory
         // selector have both been given their turn: any allocation that
         // cannot be satisfied enters the slowpath, not only a user fault.
@@ -221,6 +222,13 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
             if index != 0 { klog::write_raw(b","); }
             klog::write_dec_u64(value);
         }
+        let se = crate::user_as::pageout::debug_pageout_swap_errors();
+        klog::write_raw(b" swaperr_busy="); klog::write_dec_u64(se[0]);
+        klog::write_raw(b" swaperr_inval="); klog::write_dec_u64(se[1]);
+        klog::write_raw(b" swaperr_io="); klog::write_dec_u64(se[2]);
+        klog::write_raw(b" swaperr_nomem="); klog::write_dec_u64(se[3]);
+        klog::write_raw(b" swaperr_nospace="); klog::write_dec_u64(se[4]);
+        klog::write_raw(b" swaperr_noarea="); klog::write_dec_u64(se[5]);
         klog::write_raw(b"\n");
     }
 
@@ -251,7 +259,7 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {    /// Allocate one buddy block of 
                     pos += 1;
                     if zi > hi { continue; }
                     let Some(zone) = ZoneType::from_index(zi) else { continue };
-                    let mark = match wmark { AllocWmark::Low => g.wmark[zi].low, _ => g.wmark[zi].min };
+                    let mark = match wmark { AllocWmark::Low => g.wmark[zi].low, AllocWmark::NoWatermark => 0, _ => g.wmark[zi].min };
                     let mut area = g.free_area(zi);
                     if o == 0 {
                         area[0] = area[0].saturating_add(self.pcp_free[zi].load(Ordering::Acquire));

@@ -20,6 +20,12 @@ fn ok(zone: ZoneType, order: u8, mark: u64, w: AllocWmark, r: &LowmemReserve, hi
 }
 
 #[test]
+fn reclaim_reserve_ignores_watermarks_but_needs_a_page() {
+    assert!(zone_watermark_ok_pages(100, AllocWmark::NoWatermark, 10_000, 1));
+    assert!(!zone_watermark_ok_pages(100, AllocWmark::NoWatermark, 0, 0));
+}
+
+#[test]
 fn free_pages_must_strictly_exceed_the_mark() {
     let a = area(&[(0, 100)]);
     assert!(ok(ZoneType::Dma, 0, 99, AllocWmark::Low, &NO_RESERVE, 2, &a));

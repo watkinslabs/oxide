@@ -21,10 +21,26 @@ static PAGEOUT_NO_MAPPING: AtomicU64 = AtomicU64::new(0);
 static PAGEOUT_SUCCESS_PAGES: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "debug-pmm")]
 static PAGEOUT_REASON: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+#[cfg(feature = "debug-pmm")]
+static PAGEOUT_SWAP_ERROR: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 #[cfg(feature = "debug-pmm")]
 #[inline]
 fn pageout_reason(index: usize) { PAGEOUT_REASON[index].fetch_add(1, Ordering::Relaxed); }
+
+#[cfg(feature = "debug-pmm")]
+#[inline]
+fn pageout_swap_error(error: &crate::swap::SwapError) {
+    let index = match error {
+        crate::swap::SwapError::Busy => 0,
+        crate::swap::SwapError::Inval => 1,
+        crate::swap::SwapError::Io => 2,
+        crate::swap::SwapError::NoMem => 3,
+        crate::swap::SwapError::NoSpace => 4,
+        crate::swap::SwapError::NoSuchArea => 5,
+    };
+    PAGEOUT_SWAP_ERROR[index].fetch_add(1, Ordering::Relaxed);
+}
 
 mod window;
 use window::{with_frozen_page, ReclaimPte};
@@ -156,6 +172,11 @@ pub(crate) fn debug_pageout_reasons() -> [u64; 10] {
     core::array::from_fn(|index| PAGEOUT_REASON[index].load(Ordering::Relaxed))
 }
 
+#[cfg(feature = "debug-pmm")]
+pub(crate) fn debug_pageout_swap_errors() -> [u64; 6] {
+    core::array::from_fn(|index| PAGEOUT_SWAP_ERROR[index].load(Ordering::Relaxed))
+}
+
 /// Apply Linux `MADV_PAGEOUT` to the anonymous resident pages in one VMA
 /// range. Each candidate enters the exact same rmap-verified transaction as
 /// allocator direct reclaim; an absent, shared, locked, or already-swapped
@@ -237,9 +258,13 @@ fn reclaim_locked_anon_page(pa: u64) -> usize {
     }
     let (entry, mut image) = match crate::swap::store_owned_page(image, memcg) {
         Ok(entry) => entry,
-        Err(_) => {
+        Err(error) => {
+            let _ = &error;
             #[cfg(feature = "debug-pmm")]
-            pageout_reason(8);
+            {
+                pageout_reason(8);
+                pageout_swap_error(&error);
+            }
             cgroup::uncharge_swap(memcg, PAGE_BYTES);
             return 0;
         }
