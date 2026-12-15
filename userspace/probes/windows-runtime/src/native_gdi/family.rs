@@ -25,11 +25,15 @@ pub(super) fn execute(realized: &Realized, request: &abi::QueryRequest, input: &
         abi::QUERY_WIDTH_INFO => widths::width_info(font, bytes),
         abi::QUERY_KERNING_PAIRS => widths::kerning(font, bytes, request),
         abi::QUERY_UNICODE_RANGES => ranges::execute(font, request),
-        abi::QUERY_GLYPH_OUTLINE => glyph::execute(font, bytes, request, input),
+        abi::QUERY_GLYPH_OUTLINE => glyph::execute(font, bytes, request, input, realized.face.vertical),
         abi::QUERY_TEXT_FACE => realize::text_face(&realized.name, request),
         abi::QUERY_REALIZATION => realize::realization(realized, request),
         _ => resource::execute(request, input),
     }
+}
+
+pub(super) fn vertical_abc(font: &windows_gdi::RasterFont, bytes: &[u8], glyph: u16) -> Option<[i32; 3]> {
+    glyph::vertical_abc(font, bytes, glyph)
 }
 
 /// Rounded scaling in the reference's integer proportion form. # C: O(1)

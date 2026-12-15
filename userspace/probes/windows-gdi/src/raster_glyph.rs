@@ -10,6 +10,7 @@ impl Outline {
             else { char::from_u32(default as u32).map(|c| self.font.lookup_glyph_index(c)).unwrap_or(0) };
         text.iter().map(|unit| {
             let glyph = char::from_u32(*unit as u32).map(|c| self.font.lookup_glyph_index(c)).unwrap_or(0);
+            let glyph = if self.vertical { self.sfnt.as_deref().map_or(glyph, |sfnt| sfnt.vertical_glyph(glyph)) } else { glyph };
             if glyph == 0 { default } else { glyph }
         }).collect()
     }
@@ -22,7 +23,7 @@ impl Outline {
         // covered pixels (notably the space at large Tahoma sizes).  Keeping
         // the empty cell at zero makes ABC floating-point queries disagree
         // with the integer path even though both use the same advance.
-        let b = if metrics.width == 0 { 1 } else { (metrics.width as f32 * self.width_scale).ceil() as i32 };
+        let b = if metrics.width == 0 { 1 } else { (metrics.width as f32 * self.width_scale).ceil() as i32 + self.bold() };
         Ok([a, b, self.advance(glyph) - a - b])
     }
 }

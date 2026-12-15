@@ -72,6 +72,7 @@ fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
             };
             RasterFont::from_outline_height(&face.outline()?, key.height).ok()?
                 .with_simulations(Simulations { bold: fake_bold, italic: fake_italic })
+                .with_vertical(face.vertical)
                 .with_logical_width(width).ok()?.with_identity(identity)
         }
         Some(bitmap) => {

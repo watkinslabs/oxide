@@ -42,7 +42,7 @@ pub(crate) struct Sfnt {
     pub hhea_ascender: i64, pub hhea_descender: i64, pub line_gap: i64,
     pub avg_width: i64, pub x_min: i64, pub x_max: i64, pub weight: i64,
     pub first_char: u16, pub last_char: u16, pub symbol: bool, pub italic: bool,
-    vdmx: Option<Vec<u8>>,
+    vdmx: Option<Vec<u8>>, vertical_substitutions: Vec<(u16, u16)>,
 }
 
 /// One realized size: its em size and, when the `VDMX` table names the
@@ -73,6 +73,62 @@ fn has_symbol_cmap(cmap: &[u8]) -> bool {
     (0..count).any(|i| u16_at(cmap, 4 + i * 8) == Some(CMAP_WINDOWS) && u16_at(cmap, 6 + i * 8) == Some(CMAP_SYMBOL))
 }
 
+fn coverage(table: &[u8]) -> Option<Vec<u16>> {
+    match u16_at(table, 0)? {
+        1 => { let count = usize::from(u16_at(table, 2)?); (0..count).map(|i| u16_at(table, 4 + i * 2)).collect() }
+        2 => {
+            let count = usize::from(u16_at(table, 2)?);
+            let mut glyphs = Vec::new();
+            for i in 0..count {
+                let at = 4 + i * 6;
+                let start = u16_at(table, at)?;
+                let end = u16_at(table, at + 2)?;
+                glyphs.extend(start..=end);
+            }
+            Some(glyphs)
+        }
+        _ => None,
+    }
+}
+
+/// Read Wine's vertical single-substitution feature (`vrt2`, then `vert`).
+/// # C: O(GSUB feature and lookup records)
+fn vertical_substitutions(bytes: &[u8], index: u32) -> Vec<(u16, u16)> {
+    let Some(gsub) = table(bytes, index, b"GSUB") else { return Vec::new(); };
+    let (feature_list, lookup_list) = (usize::from(u16_at(gsub, 6).unwrap_or(0)), usize::from(u16_at(gsub, 8).unwrap_or(0)));
+    let feature_count = usize::from(u16_at(gsub, feature_list).unwrap_or(0));
+    let mut feature = None;
+    for wanted in [b"vrt2", b"vert"] {
+        for i in 0..feature_count {
+            let at = feature_list + 2 + i * 6;
+            if gsub.get(at..at + 4) == Some(wanted) { feature = Some(feature_list + usize::from(u16_at(gsub, at + 4).unwrap_or(0))); break; }
+        }
+        if feature.is_some() { break; }
+    }
+    let Some(feature) = feature else { return Vec::new(); };
+    let lookup_count = usize::from(u16_at(gsub, lookup_list).unwrap_or(0));
+    let count = usize::from(u16_at(gsub, feature + 2).unwrap_or(0));
+    let mut result = Vec::new();
+    for i in 0..count {
+        let lookup_index = usize::from(u16_at(gsub, feature + 4 + i * 2).unwrap_or(0));
+        if lookup_index >= lookup_count { continue; }
+        let lookup = lookup_list + usize::from(u16_at(gsub, lookup_list + 2 + lookup_index * 2).unwrap_or(0));
+        if u16_at(gsub, lookup) != Some(1) { continue; }
+        let sub_count = usize::from(u16_at(gsub, lookup + 4).unwrap_or(0));
+        for j in 0..sub_count {
+            let sub = lookup + usize::from(u16_at(gsub, lookup + 6 + j * 2).unwrap_or(0));
+            let format = u16_at(gsub, sub).unwrap_or(0);
+            let Some(glyphs) = coverage(gsub.get(sub + usize::from(u16_at(gsub, sub + 2).unwrap_or(0))..).unwrap_or(&[])) else { continue; };
+            match format {
+                1 => { let delta = i32::from(u16_at(gsub, sub + 4).unwrap_or(0) as i16); for glyph in glyphs { result.push((glyph, glyph.wrapping_add(delta as u16))); } }
+                2 => { let count = glyphs.len().min(usize::from(u16_at(gsub, sub + 4).unwrap_or(0))); for (glyph, replacement) in glyphs.into_iter().zip((0..count).map(|k| u16_at(gsub, sub + 6 + k * 2).unwrap_or(0))) { result.push((glyph, replacement)); } }
+                _ => {}
+            }
+        }
+    }
+    result
+}
+
 impl Sfnt {
     /// Read the metric tables of face `index`. # C: O(tables + cmap encodings)
     pub(crate) fn parse(bytes: &[u8], index: u32) -> Option<Self> {
@@ -91,8 +147,12 @@ impl Sfnt {
             x_min: i16_at(head, HEAD_X_MIN)?, x_max: i16_at(head, HEAD_X_MAX)?, weight: i64::from(u16_at(os2, OS2_WEIGHT)?),
             first_char: u16_at(os2, OS2_FIRST_CHAR)?, last_char: u16_at(os2, OS2_LAST_CHAR)?,
             symbol: table(bytes, index, b"cmap").is_some_and(has_symbol_cmap), italic,
-            vdmx: table(bytes, index, b"VDMX").map(<[u8]>::to_vec),
+            vdmx: table(bytes, index, b"VDMX").map(<[u8]>::to_vec), vertical_substitutions: vertical_substitutions(bytes, index),
         })
+    }
+
+    pub(crate) fn vertical_glyph(&self, glyph: u16) -> u16 {
+        self.vertical_substitutions.iter().find(|(from, _)| *from == glyph).map_or(glyph, |(_, to)| *to)
     }
 
     /// Ascent and descent the cell is built from: the Windows metrics, or

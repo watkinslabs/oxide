@@ -67,6 +67,10 @@ impl RasterFont {
         match &self.kind { Kind::Outline(o) => o.glyph_for(code), Kind::Bitmap(b) => b.glyph_for(code) }
     }
 
+    pub fn vertical_glyph(&self, glyph: u16) -> u16 {
+        match &self.kind { Kind::Outline(o) if o.vertical => o.sfnt.as_deref().map_or(glyph, |sfnt| sfnt.vertical_glyph(glyph)), _ => glyph }
+    }
+
     /// Number of glyph identifiers the face defines. # C: O(1)
     pub fn glyph_count(&self) -> u16 {
         match &self.kind { Kind::Outline(o) => o.glyph_count(), Kind::Bitmap(b) => b.glyph_count() }

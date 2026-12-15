@@ -38,12 +38,15 @@ impl Outline {
         if glyph >= self.font.glyph_count() { return Err(RasterError::InvalidFont); }
         let (metrics, source) = self.font.rasterize_indexed(glyph, self.size);
         if source.len() != metrics.width * metrics.height { return Err(RasterError::InvalidFont); }
-        let width = (metrics.width as f32 * self.width_scale).ceil() as usize;
+        let width = (metrics.width as f32 * self.width_scale).ceil() as usize + self.bold() as usize;
         let mut coverage = vec![0u8; width * metrics.height];
         if metrics.width != 0 {
             for row in 0..metrics.height { for col in 0..width {
                 let column = (((col as f32 + 0.5) / self.width_scale) as usize).min(metrics.width - 1);
-                coverage[row * width + col] = source[row * metrics.width + column];
+                let value = source[row * metrics.width + column];
+                coverage[row * width + col] = if self.simulations.bold && col > 0 {
+                    value.max(coverage[row * width + col - 1])
+                } else { value };
             } }
         }
         Ok(GlyphRaster { left: (metrics.xmin as f32 * self.width_scale).round() as i32, bottom: metrics.ymin, width,
