@@ -3567,7 +3567,7 @@ and `/home/nd/oxide/lane-scratch/B4384-file-reclaim-exclusive/boot/uart.log`.
 Raw evidence: `/tmp/B4373-gdb-full.txt` and
 `/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.
 
-## B659-B4383 current GDI font matrix — 2026-12-15
+## B659-B4388 current GDI font matrix — 2026-12-15
 
 This is the latest completed Wine `gdi32:font` comparison after the NT/GDI
 font batches. Wine 11.16, x86_64 PE, one module, 120-second per-unit timeout,
@@ -3591,20 +3591,22 @@ extrapolated from hosted tests.
 | B4370 | optional file-info outputs; invalid `AddFontMemResourceEx` error | 17 | 77 | 111,395 | measured; file-info and AddFontMem errors removed, file-data error remained |
 | B4371 | map file-data backend/finish refusals | 17 | 77 | 111,395 | measured; no improvement |
 | B4372/B4383 | map accepted zero-result file-data errors | 13 | 77 | 111,393 | measured; 2 file-data errors removed |
+| B4373/B4388 | localized font family aliases | 8 | 77 | 111,393 | measured; 5 language-conditioned enumeration failures removed |
 
 The accepted post-revert baseline was B678's measured 15 failures, 76 skips
 and 111,350 checks; B680 did not change any count and B681 removes that
 ineffective condition. B4368's focused rerun measured 13 failures with the
 same skips and checks; the mismatched-resource failures at `font.c:6042` and
 `6046` are gone. B4383 is the fresh focused run after the merged B4370 and
-B4372 fixes; it measured 13 failures, 77 skips and 111,393 checks. The
+B4372 fixes; it measured 13 failures, 77 skips and 111,393 checks. B4388 is
+the fresh focused run after the localized family-alias fix; it measured 8
+failures, 77 skips and 111,393 checks. The
 file-info, memory-resource, and file-data error checks are gone. Remaining
 failures are grouped as:
 
-* Wingdings bold metrics: `font.c:6811`, `6814` (2 checks).
-* Language-conditioned enumeration: `font.c:7353`, `7367`, `7376` (5 checks).
 * Glyph metrics and bounds: `font.c:5852`, `5856`, `5910`, `6260`, `6272`,
   `6316` (6 checks).
+* Wingdings bold metrics: `font.c:6811`, `6814` (2 checks).
 * Resource/error contracts: closed by B4370/B4372 (`font.c:5134`, `5151`,
   `5155`, `5175`, `5187`, `5216`, `5223`, `5230`, `5237`).
 
@@ -3615,6 +3617,8 @@ The B4382 pre-fix diagnostic run is at
 `/home/nd/oxide/lane-scratch/B4382-gdi-font-file-data-matrix/report.md`.
 The merged B4383 result is at
 `/home/nd/oxide/lane-scratch/B4383-gdi-font-file-data-result-matrix/report.md`.
+The merged B4388 result is at
+`/home/nd/oxide/lane-scratch/B4388-gdi-language-family-aliases-final/report.md`.
 The prior B680 logs remain at `/home/nd/oxide/lane-scratch/B680-gdi-wingdings-bold-6g`.
 The B680 UART had ext4 mounted successfully, one guest OOM kill and one
 invalid PE fault, with no BADSTACK or kernel panic. The prior GDB diagnosis
