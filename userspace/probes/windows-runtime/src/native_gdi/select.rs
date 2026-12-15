@@ -58,10 +58,7 @@ pub(super) fn realize(height: i32, width: i32, weight: i32, italic: u32, face: &
 fn build(choice: matching::Choice, key: &Key) -> Option<Realized> {
     let face = choice.face;
     let (underline, strike_out) = (key.face.underline != 0, key.face.strike_out != 0);
-    // The requested weight wins over a misleading style bit on a regular
-    // face; Wine synthesizes bold whenever the face's numeric weight is below
-    // the bold threshold and no real bold face was selected.
-    let fake_bold = key.weight > BOLD_THRESHOLD && face.meta.weight < BOLD_THRESHOLD;
+    let fake_bold = key.weight > BOLD_THRESHOLD && !face.meta.bold() && face.meta.weight < BOLD_THRESHOLD;
     let fake_italic = key.italic != 0 && !face.meta.italic();
     let font = match &face.meta.bitmap {
         None => {
