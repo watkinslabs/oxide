@@ -3401,3 +3401,9 @@ completes at 12 GiB. The measured Windows processes account for roughly 1.78
 GiB RSS before the kill; the remaining cause is still a guest allocation,
 reclaim, or accounting defect, not a test-harness concurrency artifact. Raw
 reports are under `/home/nd/oxide/lane-scratch/B4362-font-rss*`.
+
+## B4364 focused gdi32 font OOM under GDB — 2026-12-14
+
+The 6 GiB, one-worker `gdi32:font` run was repeated with the QEMU GDB stub. GDB stopped in the live OOM path: `pmm::buddy::api::Pmm::alloc_gfp` → `alloc_slowpath` → `pmm::oom_entry::invoke_oom` → `sched::oom::kill::kill_process`. At the kill breakpoint, PMM zone-free counters were `[412, 4812, 1720, 0]`, totaling 6,944 pages (about 27 MiB), against roughly 1.486 million managed pages. UART identified the selected victim as PID 1438. This confirms real guest physical exhaustion; raising test RAM is not a fix.
+
+The same run recorded `gdi32_test` at 929,268 kB RSS (`RssAnon` 851,432 kB) and `conhost` at 853,104 kB RSS (`RssAnon` 778,116 kB). The focused unit executed 111,271 checks and ended with the known 111 ordinary font failures; no additional harness crash or timeout occurred. KI-2368 remains open: the next code work must identify the unaccounted kernel/guest allocation or reclaim failure consuming the remaining memory.
