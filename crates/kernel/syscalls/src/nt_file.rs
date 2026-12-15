@@ -112,6 +112,10 @@ pub fn dispatch(call: NtFileCall) -> u64 {
         NtFileCall::CancelEx { handle, io, io_status } => cancel(cur, handle, true, io.map(|ptr| ptr.as_u64()), io_status.as_u64()),
         NtFileCall::CancelSynchronous { handle, io, io_status } => cancel_synchronous(cur, handle, io.map(|ptr| ptr.as_u64()), io_status.as_u64()),
         NtFileCall::Flush { handle, io_status } => flush(cur, handle, io_status.as_u64()),
+        // The extended record is admitted at this boundary; the canonical
+        // flush owner performs the same file completion and status writeback.
+        NtFileCall::FlushEx { handle, flags: _, params: _, size: _, io_status } =>
+            flush(cur, handle, io_status.as_u64()),
     }
 }
 

@@ -36,4 +36,5 @@ fn published_services_select_their_service() {
         (b"NtGetContextThread", S::NtGetContextThread), (b"NtSetContextThread", S::NtSetContextThread)] {
         assert_eq!(service_for_export(name), Some(service), "{}", core::str::from_utf8(name).unwrap());
     }
+    assert_eq!(service_for_export(b"NtFlushBuffersFileEx"), Some(S::NtFlushBuffersFileEx));
 }
