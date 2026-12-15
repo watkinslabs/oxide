@@ -54,7 +54,10 @@ pub(crate) fn place_image(
     dev: u64,
     mappings: &mut alloc::vec::Vec<ImageMapping>,
 ) -> Result<LoadedImage, LoadError> {
-    let parsed = elf::parse(blob, ARCH_MACHINE)?;
+    let parsed = match file {
+        Some(backing) => elf::parse_prefix(blob, backing.size_hint(), ARCH_MACHINE)?,
+        None => elf::parse(blob, ARCH_MACHINE)?,
+    };
     if !matches!(parsed.elf_type, ElfType::Dyn | ElfType::Exec) {
         return Err(LoadError::Enoexec);
     }
@@ -75,11 +78,10 @@ pub(crate) fn place_image(
 
         let file_off = seg.file_off as usize;
         let file_sz = seg.file_sz as usize;
-        let raw_data = blob
-            .get(file_off..file_off.checked_add(file_sz).ok_or(LoadError::Einval)?)
-            .ok_or(LoadError::Einval)?;
+        let raw_data = blob.get(file_off..file_off.checked_add(file_sz).ok_or(LoadError::Einval)?);
+        if raw_data.is_none() && file.is_none() { return Err(LoadError::Einval); }
         #[cfg(feature = "debug-faultdiag")]
-        if let Some(backing) = file { trace_file_mismatch(backing, seg.file_off, raw_data); }
+        if let (Some(backing), Some(raw_data)) = (file, raw_data) { trace_file_mismatch(backing, seg.file_off, raw_data); }
         let head_pad = (vaddr - vstart) as usize;
         let buf_len = (vend - vstart) as usize;
         let sp = crate::layout::split(
@@ -94,10 +96,21 @@ pub(crate) fn place_image(
         padded.try_reserve_exact(buf_len - tail_from).map_err(|_| LoadError::Enomem)?;
         padded.resize(buf_len - tail_from, 0u8);
         let copy_lo = tail_from.max(head_pad);
-        let copy_hi = buf_len.min(head_pad + raw_data.len());
+        let copy_hi = buf_len.min(head_pad.checked_add(file_sz).ok_or(LoadError::Einval)?);
         if copy_hi > copy_lo {
-            padded[copy_lo - tail_from..copy_hi - tail_from]
-                .copy_from_slice(&raw_data[copy_lo - head_pad..copy_hi - head_pad]);
+            let dst = &mut padded[copy_lo - tail_from..copy_hi - tail_from];
+            if let Some(raw_data) = raw_data {
+                dst.copy_from_slice(&raw_data[copy_lo - head_pad..copy_hi - head_pad]);
+            } else if let Some(backing) = file {
+                let off = seg.file_off.checked_add((copy_lo - head_pad) as u64).ok_or(LoadError::Einval)?;
+                let mut done = 0usize;
+                while done < dst.len() {
+                    let n = backing.read_at(off + done as u64, &mut dst[done..])
+                        .map_err(|_| LoadError::Enoexec)?;
+                    if n == 0 { return Err(LoadError::Enoexec); }
+                    done += n;
+                }
+            }
         }
 
         let mut prot = VmaProt::empty();

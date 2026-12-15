@@ -44,6 +44,7 @@ use hal::UserVirtAddr;
 use vmm::{AddressSpace, VmaProt};
 
 mod brk;
+mod file_meta;
 pub mod format;
 mod layout;
 mod load;
@@ -349,8 +350,16 @@ pub fn load_image_reporting(
             };
         interp_base  = interp.load_base;
         interp_entry = interp.entry.as_u64();
-        let interp_parsed = parse(&interp_blob, ARCH_MACHINE)?;
-        if let Some(module) = runtime_eh_frame(&interp_blob, &interp_parsed, interp.load_base)? {
+        let interp_parsed = match interp_file.as_ref() {
+            Some(file) => elf::parse_prefix(&interp_blob, file.size_hint(), ARCH_MACHINE)?,
+            None => parse(&interp_blob, ARCH_MACHINE)?,
+        };
+        let module = match interp_file.as_ref() {
+            Some(file) if (interp_blob.len() as u64) < file.size_hint() =>
+                file_meta::runtime_eh_frame(file, &interp_parsed, interp.load_base),
+            _ => runtime_eh_frame(&interp_blob, &interp_parsed, interp.load_base)?,
+        };
+        if let Some(module) = module {
             elf_runtime_modules.push(module);
         }
     }

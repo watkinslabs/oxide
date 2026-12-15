@@ -18,11 +18,20 @@ use super::lookup::resolve_path_raw;
 ///   * `ENOMEM` / `EIO` — the image could not be held or read ([`read_exec_inode`])
 /// # C: O(components) + O(size/PAGE)
 pub fn open_exec(path: &[u8]) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), i64> {
+    let vp = open_exec_path(path)?;
+    let blob = read_exec_inode(vp.inode()).map_err(|e| -(e.as_i32() as i64))?;
+    Ok((blob, vp))
+}
+
+/// Resolve and permission-check an executable without reading its whole file.
+/// ELF loaders use the returned path to construct the canonical file backing
+/// and retain only the header prefix needed before demand paging begins.
+/// # C: O(components) + O(ngroups)
+pub fn open_exec_path(path: &[u8]) -> Result<vfs::VfsPath, i64> {
     let s = vfs::path_from_bytes(path);
     let vp = resolve_path_raw(&s, false).map_err(crate::namei_common::errno_from_vfs)?;
     exec_permission(&vp)?;
-    let blob = read_exec_inode(vp.inode()).map_err(|e| -(e.as_i32() as i64))?;
-    Ok((blob, vp))
+    Ok(vp)
 }
 
 /// `do_open_execat` under `cred` rather than the caller's: a binfmt_misc `F`
