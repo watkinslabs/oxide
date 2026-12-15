@@ -90,6 +90,10 @@ fn font_file_info_reports_the_needed_size_before_it_reports_the_record() {
     assert_eq!(String::from_utf16(&path).unwrap(), FONT);
     // The record is terminated inside the size the caller was told to allocate.
     assert_eq!(needed as usize, 24 + path.len() * 2);
+    let no_aux = abi::QueryRequest { aux: 0, capacity: needed, ..short_call };
+    let (result, data) = run(&no_aux, &[]).unwrap();
+    assert_eq!((result, data.len()), (1, needed as usize));
+    assert_eq!(u64::from_le_bytes(data[8..16].try_into().unwrap()), face.bytes.len() as u64);
 }
 
 #[test]

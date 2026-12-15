@@ -102,12 +102,13 @@ fn file_info(request: &abi::QueryRequest) -> Option<(u32, Vec<u8>)> {
     let face = registry::face(request.first)?;
     let units: Vec<u16> = face.path.iter().copied().take_while(|unit| *unit != 0).collect();
     let required = u32::try_from(FILE_INFO_FIXED + units.len() * 2).ok()?;
-    let mut data = u64::from(required).to_le_bytes().to_vec();
-    if required > request.capacity { return Some((0, data)); }
+    let prefix = (request.aux != 0).then(|| u64::from(required).to_le_bytes().to_vec()).unwrap_or_default();
+    if required > request.capacity { return Some((0, prefix)); }
     let mut info = vec![0u8; required as usize];
     info[..8].copy_from_slice(&face.writetime.to_le_bytes());
     info[8..16].copy_from_slice(&(face.bytes.len() as u64).to_le_bytes());
     for (index, unit) in units.iter().enumerate() { put16(&mut info, 16 + index * 2, *unit); }
+    let mut data = prefix;
     data.extend_from_slice(&info);
     Some((1, data))
 }
