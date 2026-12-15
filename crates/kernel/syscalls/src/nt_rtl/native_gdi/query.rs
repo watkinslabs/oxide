@@ -64,6 +64,9 @@ fn run_in(mut request: abi::QueryRequest, bytes: &mut [u8], head: usize, space: 
                 if caller.kind == abi::QUERY_FONT_FILE_INFO && result == 0 {
                     report_file_info_error(ERROR_INSUFFICIENT_BUFFER);
                 }
+                if caller.kind == abi::QUERY_FONT_FILE_DATA && result == 0 {
+                    report_file_info_error(ERROR_INVALID_PARAMETER);
+                }
                 result
             }
             None => {
