@@ -129,6 +129,7 @@ fn continue_service_is_in_the_native_nt_namespace() {
         assert_eq!(decode(267, input).unwrap().service, NtService::NtFilterToken);
         assert_eq!(decode(268, input).unwrap().service, NtService::NtFlushBuffersFile);
         assert_eq!(decode(642, input).unwrap().service, NtService::NtFlushBuffersFileEx);
+        assert_eq!(decode(643, input).unwrap().service, NtService::NtFlushProcessWriteBuffers);
         assert_eq!(decode(269, input).unwrap().service, NtService::NtFlushInstructionCache);
         assert_eq!(decode(270, input).unwrap().service, NtService::NtFlushKey);
     assert_eq!(decode(271, input).unwrap().service, NtService::NtFlushVirtualMemory);
