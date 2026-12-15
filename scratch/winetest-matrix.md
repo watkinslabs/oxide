@@ -3342,3 +3342,16 @@ The ArcTo path-join fix in commit `252adf00e` was verified against the exact
 Wine `gdi32:path` unit: Oxide and stock Wine both passed all 2,152 checks with
 zero failures. The local IPC path suite also passed 42/42 tests. Raw report:
 `/home/nd/oxide/lane-scratch/B4359-gdi-path-join/report.md`.
+
+## B4358 focused user32 static verification — 2026-12-14
+
+| unit | before B4358 | after B4358 | baseline | checks after |
+|---|---:|---:|---:|---:|
+| user32:static | 22 failed | 2 failed | 0 failed | 511 / 514 |
+
+Builtin FNID claiming now reserves only the builtin class's declared private
+prefix, leaving wrapper-class extra bytes application-visible. This removes
+all 20 `static.c` window-extra failures; the remaining two are the isolated
+`SS_ETCHEDHORZ`/`SS_ETCHEDVERT` `WM_CTLCOLORSTATIC` update cases tracked as
+KI-2400. Hosted FNID coverage passed 7/7. Raw report:
+`/home/nd/oxide/lane-scratch/B4358-user32-static/report.md`.

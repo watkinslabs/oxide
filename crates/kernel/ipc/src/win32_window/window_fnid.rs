@@ -52,11 +52,20 @@ impl WindowManager {
     /// given: naming the same one again changes nothing, and naming a
     /// different one is refused. # C: O(N_windows)
     pub fn set_window_fnid(&mut self, id: WindowId, fnid: u16) -> Result<(), WindowError> {
+        let extra_size = self.windows.iter().find(|(window, _)| *window == id).map_or(0, |(_, owned)| owned.extra.len());
+        self.set_window_fnid_with_private(id, fnid, private_size(fnid, extra_size))
+    }
+
+    /// Give one window its builtin identity while reserving only the builtin
+    /// class's declared private prefix. A window may be subclassed by a
+    /// wrapper class with additional application extra bytes; those bytes
+    /// remain visible after the builtin procedure claims the FNID.
+    /// # C: O(N_windows)
+    pub fn set_window_fnid_with_private(&mut self, id: WindowId, fnid: u16, private: usize) -> Result<(), WindowError> {
         let (_, record) = self.windows.iter_mut().find(|(window, _)| *window == id).ok_or(WindowError::NoSuchWindow)?;
         if record.fnid != 0 && record.fnid != fnid { return Err(WindowError::InvalidParent); }
         record.fnid = fnid;
-        let reserved = private_size(fnid, record.extra.len());
-        record.extra.set_private_size(reserved);
+        record.extra.set_private_size(private);
         Ok(())
     }
 }

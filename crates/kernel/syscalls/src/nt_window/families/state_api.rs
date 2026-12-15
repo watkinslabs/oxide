@@ -228,6 +228,6 @@ pub(crate) fn set_window_fnid_for_current(hwnd: u64, fnid: u16) -> bool {
     access::with_state_mut(|state| {
         if state.window_fnid(window) == Some(fnid) { return true; }
         if state.find_class(&name, 0).is_none() { return false; }
-        state.set_window_fnid(window, fnid).is_ok()
+        state.set_window_fnid_with_private(window, fnid, builtin.extra.max(0) as usize).is_ok()
     }).unwrap_or(false)
 }
