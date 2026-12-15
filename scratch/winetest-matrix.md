@@ -3471,5 +3471,22 @@ B4373 allocation panic, but still reached physical OOM.
 Raw evidence: `/home/nd/oxide/lane-scratch/B4377-elf-filebacked/report.md` and
 `/home/nd/oxide/lane-scratch/B4377-elf-filebacked/run/boot/uart.log`.
 
+## B4379-B4381 reclaim follow-up — 2026-12-15
+
+B4379 and B4380 tested draining four and 32 anonymous pages synchronously per
+allocation miss. Both caused the focused unit to time out before executing any
+checks, so those burst changes were reverted. B4381 retains the one-page
+direct-reclaim contract and adds a bounded nonblocking retry around the
+per-address-space page-table lock.
+
+| Run | Change | Result | OOM/reclaim evidence |
+|---|---|---|---|
+| B4379-reclaim-cluster | 32-page synchronous anonymous burst | reverted; `gdi32:font` timeout, 0 checks | no OOM snapshot before timeout |
+| B4380-reclaim-burst | 4-page synchronous anonymous burst | reverted; `gdi32:font` timeout, 0 checks | no OOM snapshot before timeout |
+| B4381-ptretry | 16 bounded page-table lock retries; one-page direct reclaim retained | `gdi32:font` fail; 117 failed checks, 111271 checks; no kernel panic | OOM kill at 38.2s; pageout success 3127; swap errors 0; window reasons `0,78,514,0,0,366,0,0,0,0` |
+
+Raw evidence: `/home/nd/oxide/lane-scratch/B4381-ptretry/report.md` and
+`/home/nd/oxide/lane-scratch/B4381-ptretry/run/boot/uart.log`.
+
 Raw evidence: `/tmp/B4373-gdb-full.txt` and
 `/home/nd/oxide/lane-scratch/B4374-vfs-enomem/report.md`.
