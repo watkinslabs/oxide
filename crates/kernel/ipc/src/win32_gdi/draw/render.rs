@@ -219,7 +219,12 @@ impl GdiManager {
         if join {
             let current = self.text_state(dc)?.attributes.current_position;
             let current = attr.lp_to_dp(Point { x: current.0, y: current.1 });
-            if self.path_position(dc)? != (crate::win32_gdi::region::scan::Point { x: current.x, y: current.y }) {
+            let position = self.path_position(dc)?;
+            // The raster arc and the cubic path use the same geometry but can
+            // round their shared endpoint one pixel differently.  Treat that
+            // quantization as the same cursor; otherwise ArcTo records a
+            // spurious new figure instead of joining the existing one.
+            if (position.x - current.x).abs() > 1 || (position.y - current.y).abs() > 1 {
                 self.path_record_move_to(dc, current.x, current.y)?;
             }
         }

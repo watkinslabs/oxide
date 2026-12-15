@@ -28,6 +28,28 @@ fn arc_to_records_the_current_position_when_the_path_cursor_differs() {
 }
 
 #[test]
+fn consecutive_arcs_join_without_a_rounding_move() {
+    use crate::win32_gdi::{AD_CLOCKWISE, ARC, ARC_TO, PT_BEZIERTO, PT_CLOSEFIGURE, PT_LINETO};
+    use crate::win32_gdi::xform::Point as XPoint;
+    let mut g = GdiManager::new();
+    let dc = g.create_dc(600, 400).unwrap();
+    g.begin_path(dc).unwrap();
+    g.set_arc_direction(dc, AD_CLOCKWISE).unwrap();
+    g.arc_internal(dc, ARC, Rect { left: 200, top: 200, right: 400, bottom: 300 },
+        XPoint { x: 200, y: 200 }, XPoint { x: 400, y: 300 }).unwrap();
+    g.set_arc_direction(dc, crate::win32_gdi::AD_COUNTERCLOCKWISE).unwrap();
+    g.arc_internal(dc, ARC_TO, Rect { left: 210, top: 210, right: 390, bottom: 290 },
+        XPoint { x: 390, y: 290 }, XPoint { x: 210, y: 210 }).unwrap();
+    g.close_figure(dc).unwrap();
+    g.end_path(dc).unwrap();
+    let (points, flags) = g.path_points(dc).unwrap();
+    assert_eq!(points.len(), 21);
+    assert_eq!(flags[11], PT_LINETO);
+    assert!(flags[12..20].iter().all(|flag| *flag == PT_BEZIERTO));
+    assert_eq!(flags[20], PT_BEZIERTO | PT_CLOSEFIGURE);
+}
+
+#[test]
 fn filling_paints_the_interior_with_the_selected_brush_and_consumes_the_path() {
     let (mut g, dc) = setup();
     let brush = g.create_solid_brush(0x0000_ff00).unwrap();
