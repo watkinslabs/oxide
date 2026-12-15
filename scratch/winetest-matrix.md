@@ -3587,19 +3587,23 @@ extrapolated from hosted tests.
 | B678 | Wine 100:1 outline-width cap | 15 | 76 | 111,350 | measured |
 | B680 | numeric fake-bold synthesis experiment | 15 | 76 | 111,350 | measured; no improvement |
 | B681 | revert ineffective fake-bold experiment | pending focused rerun | — | — | code merged |
+| B4368 | match `RemoveFontResourceEx` private/public flags | 13 | 76 | 111,350 | measured; 2 resource failures removed |
 
-The accepted post-revert baseline is therefore B678's measured 15 failures,
-76 skips and 111,350 checks; B680 did not change any count and B681 removes
-that ineffective condition. Remaining B678/B680 failures are grouped as:
+The accepted post-revert baseline was B678's measured 15 failures, 76 skips
+and 111,350 checks; B680 did not change any count and B681 removes that
+ineffective condition. B4368's focused rerun measured 13 failures with the
+same skips and checks; the mismatched-resource failures at `font.c:6042` and
+`6046` are gone. Remaining B4368 failures are grouped as:
 
 * Wingdings bold metrics: `font.c:6811`, `6814` (2 checks).
 * Language-conditioned enumeration: `font.c:7353`, `7367`, `7376` (5 checks).
 * Glyph metrics and bounds: `font.c:5852`, `5856`, `5910`, `6260`, `6272`,
   `6316` (6 checks).
 * Resource/error contracts: `font.c:5134`, `5151`, `5155`, `5216`, `5223`,
-  `5230`, `5237`, `6042`, `6046` (9 checks; some lines are paired checks).
+  `5230`, `5237` (7 checks; some lines are paired checks).
 
-Raw logs: `/home/nd/oxide/lane-scratch/B680-gdi-wingdings-bold-6g`.
+Raw logs: `/home/nd/oxide/lane-scratch/B4368-gdi-font-resource-flags-6g`.
+The prior B680 logs remain at `/home/nd/oxide/lane-scratch/B680-gdi-wingdings-bold-6g`.
 The B680 UART had ext4 mounted successfully, one guest OOM kill and one
 invalid PE fault, with no BADSTACK or kernel panic. The prior GDB diagnosis
 for the 6 GiB pressure is recorded in B4373-B4374 above: concurrent
