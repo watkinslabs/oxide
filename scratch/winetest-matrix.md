@@ -3649,3 +3649,21 @@ The remaining three excess checks are Wine's `NtSetLdtEntries` path, which is
 not an Oxide NT service on native x86-64. The run completed with no crash,
 timeout, OOM, or powerdown failure. Raw evidence:
 `/home/nd/oxide/lane-scratch/B4401-ntdll-wow64-record-layout/report.md`.
+
+## B4402 focused kernel32 locale NLS contracts — 2026-12-15
+
+This focused unit closes the largest measured excess from the B4355 full pass.
+The fix uses Wine's normalization IDs (`NormalizationKC=5` and
+`NormalizationKD=6`), returns the expected invalid-section statuses, leaves
+the optional `NtInitializeNlsFiles` size sentinel untouched, and marks NLS
+mappings as unmap-able NT section views.
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks | excess |
+|---|---:|---:|---:|---:|
+| kernel32:locale | 0/0 | 0/0 | 2,306,996 / 2,306,996 | 0 |
+
+The final rerun passed the unit on both Oxide and stock Wine with no crash,
+timeout, OOM, or powerdown failure. The initial focused run exposed 2,732
+folding failures; the intermediate contract run reduced that to 12, and the
+final run removed all 12. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4402-kernel32-locale-normalization-ids-r4/report.md`.

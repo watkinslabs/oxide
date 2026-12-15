@@ -10,6 +10,19 @@
 pub const SYSTEM_LCID: u32 = 0x0409;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 
+/// Resolve the NLS normalization enum used by Wine's `NtGetNlsSectionPtr`.
+/// The compatibility forms are 5 and 6; 3 and 4 are not normalization IDs.
+pub fn normalization_file(id: u32) -> Option<&'static str> {
+    Some(match id {
+        1 => "normnfc",
+        2 => "normnfd",
+        5 => "normnfkc",
+        6 => "normnfkd",
+        13 => "normidna",
+        _ => return None,
+    })
+}
+
 /// Admit the three out-parameters, reporting where the extent goes. The
 /// mapping address and the locale are always written, so neither may be null;
 /// the extent is written only where the caller asked for it.
@@ -44,5 +57,15 @@ mod tests {
     #[test]
     fn the_system_locale_is_the_one_the_runtime_reads_back() {
         assert_eq!(SYSTEM_LCID, 0x0409);
+    }
+
+    #[test]
+    fn normalization_ids_match_the_windows_norm_form_enum() {
+        assert_eq!(normalization_file(1), Some("normnfc"));
+        assert_eq!(normalization_file(2), Some("normnfd"));
+        assert_eq!(normalization_file(5), Some("normnfkc"));
+        assert_eq!(normalization_file(6), Some("normnfkd"));
+        assert_eq!(normalization_file(3), None);
+        assert_eq!(normalization_file(4), None);
     }
 }

@@ -7,7 +7,9 @@ use syscall::nt::{NtCall, NtThreadCall};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
+const STATUS_INVALID_PARAMETER_1: u64 = 0xc000_00ef;
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
+const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const NLS_SORTKEYS: u32 = 9;
@@ -85,13 +87,16 @@ fn write_u16(address: u64, value: u16) -> u64 {
 /// this differ only in whether the caller must supply somewhere to store the
 /// mapped extent; the mapping itself is the same.
 fn get_locale_mapping(call: NtCall) -> u64 {
-    let size = match crate::nt_nls_policy::admit_arguments(call.args.a0, call.args.a1, call.args.a2) {
+    let _size = match crate::nt_nls_policy::admit_arguments(call.args.a0, call.args.a1, call.args.a2) {
         Ok(size) => size,
         Err(status) => return status,
     };
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let status = map_named(cur, "locale".into(), call.args.a0, size);
+    // NtInitializeNlsFiles reports the mapped address and LCID only. Its
+    // third argument is accepted for ABI compatibility but is not written;
+    // the PE-side test deliberately keeps its sentinel unchanged.
+    let status = map_named(cur, "locale".into(), call.args.a0, None);
     if status != STATUS_SUCCESS { return status; }
     if uaccess::put_user_u32(call.args.a1, crate::nt_nls_policy::SYSTEM_LCID).is_err() { return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
@@ -108,13 +113,15 @@ fn get_section(call: NtCall) -> u64 {
     let _ = unknown;
     let name = match section {
         NLS_SORTKEYS if id == 0 => "sortdefault",
+        NLS_SORTKEYS => return STATUS_INVALID_PARAMETER_1,
         NLS_CASEMAP if id == 0 => "l_intl",
+        NLS_CASEMAP => return STATUS_UNSUCCESSFUL,
         NLS_CODEPAGE => return map_named(cur, format!("c_{id:03}"), pointer.as_u64(), Some(size.as_u64())),
-        NLS_NORMALIZE => match id {
-            1 => "normnfc", 2 => "normnfd", 3 => "normnfkc", 4 => "normnfkd", 13 => "normidna",
-            _ => return STATUS_OBJECT_NAME_NOT_FOUND,
+        NLS_NORMALIZE => match crate::nt_nls_policy::normalization_file(id) {
+            Some(name) => name,
+            None => return STATUS_OBJECT_NAME_NOT_FOUND,
         },
-        _ => return STATUS_OBJECT_NAME_NOT_FOUND,
+        _ => return STATUS_INVALID_PARAMETER_1,
     };
     map_named(cur, name.into(), pointer.as_u64(), Some(size.as_u64()))
 }
@@ -157,11 +164,17 @@ fn map_named(cur: &sched::Task, name: alloc::string::String, pointer: u64, size:
         Ok(backing) => backing,
         Err(e) => return crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e)),
     };
-    let address = match mm.mmap(None, mapped as usize, vmm::VmaProt::READ, vmm::VmaFlags::PRIVATE,
+    let address = match mm.mmap(None, mapped as usize, vmm::VmaProt::READ,
+        vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_SECTION_VIEW,
         vmm::VmaBacking::File { backing, off: 0 }, false) {
         Ok(address) => address.as_u64(),
         Err(_) => return STATUS_NO_MEMORY,
     };
+    let Some(address_va) = hal::UserVirtAddr::new(address) else { return STATUS_NO_MEMORY; };
+    if !mm.set_mapping_origin(address_va, vmm::NtProtect::NONE) {
+        let _ = elf_load::nt_unmap::unmap_range(&mm, address_va, mapped as usize);
+        return STATUS_NO_MEMORY;
+    }
     let extent_written = match size {
         Some(size) => uaccess::put_user_u64(size, file_size).is_ok(),
         None => true,
