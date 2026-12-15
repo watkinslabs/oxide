@@ -51,8 +51,10 @@ impl vmm::FileCacheOwner for Ext4FrameStore {
         // Filesystem mutation takes invalidate_lock before it takes a page
         // lock.  Reclaim must use the same order before it asks the file-rmap
         // layer to tear down mapped PTEs; taking the page lock first creates a
-        // page-lock -> mmap-lock inversion against truncate/writeback.
-        let _invalidate = unsafe { self.invalidate_lock.read() };
+        // page-lock -> mmap-lock inversion against truncate/writeback.  This
+        // is exclusive: a concurrent read fault could otherwise refault the
+        // just-unmapped page between the PTE teardown and cache removal.
+        let _invalidate = unsafe { self.invalidate_lock.write() };
         if !pmm::setup::try_lock_page(pa) { return false; }
         let result = self.reclaim_clean_page_locked(pa, idx);
         let _ = pmm::setup::unlock_page(pa);
