@@ -67,6 +67,21 @@ fn taking_a_control_identity_closes_the_extra_area_to_the_application() {
 }
 
 #[test]
+fn a_builtin_identity_keeps_wrapper_extra_bytes_public() {
+    use crate::win32_window::LongPtrError;
+    let mut state = WindowManager::new();
+    let atom = state.register_class_with_extra(&[b'S' as u16], 0, 20).unwrap();
+    let window = state.create_class_atom(1, None, atom).unwrap();
+    // Static owns its declared 16-byte prefix; a subclass wrapper's final
+    // DWORD remains application-owned after the builtin claims its FNID.
+    state.set_window_fnid_with_private(window, make_fnid(14), 16).unwrap();
+    assert_eq!(state.get_window_long(window, 16, 4), Ok(0));
+    assert_eq!(state.set_window_long(window, 16, 4, 0xfeed), Ok(0));
+    assert_eq!(state.get_window_long(window, 16, 4), Ok(0xfeed));
+    assert_eq!(state.get_window_long(window, 12, 4), Err(LongPtrError::InvalidIndex));
+}
+
+#[test]
 fn a_dialog_identity_leaves_the_extra_area_open_to_the_application() {
     let mut state = WindowManager::new();
     let atom = state.register_class_with_extra(&[b'D' as u16], 0, 30).unwrap();
