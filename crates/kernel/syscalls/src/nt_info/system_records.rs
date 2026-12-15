@@ -10,7 +10,9 @@ pub const ARCHITECTURE_ARM: u16 = 5;
 pub const ARCHITECTURE_AMD64: u16 = 9;
 pub const ARCHITECTURE_ARM64: u16 = 12;
 pub const MACHINE_AMD64: u16 = 0x8664;
+pub const MACHINE_I386: u16 = 0x014c;
 pub const MACHINE_ARM64: u16 = 0xaa64;
+pub const MACHINE_ARMNT: u16 = 0x01c4;
 /// Lowest user address and allocation granularity of every NT process.
 pub const ALLOCATION_GRANULARITY: u64 = 0x1_0000;
 pub const LOWEST_USER_ADDRESS: u64 = 0x1_0000;
@@ -286,18 +288,29 @@ pub const fn ex_fits(needed: u32, length: u32) -> Result<(), u64> {
     if length < needed { Err(BUFFER_TOO_SMALL) } else { Ok(()) }
 }
 
-/// `SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION` for a kernel
-/// running only its native machine, terminated by an empty record. The
-/// process bit is set when `process_machine` is that machine. # C: O(1)
-pub fn architectures(native: u16, process_machine: u16) -> [u8; 8] {
+/// `SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION`, including the
+/// 32-bit guest machine supported by a 64-bit kernel, terminated by an empty
+/// record. The process bit is set when `process_machine` names that machine.
+/// # C: O(architectures)
+pub fn architectures(native: u16, process_machine: u16) -> Vec<u8> {
     const USER_MODE: u32 = 1 << 16;
     const KERNEL_MODE: u32 = 1 << 17;
     const NATIVE: u32 = 1 << 18;
     const PROCESS: u32 = 1 << 19;
-    let mut word = native as u32 | USER_MODE | KERNEL_MODE | NATIVE;
-    if process_machine == native { word |= PROCESS; }
-    let mut out = [0u8; 8];
-    put(&mut out, 0, &word.to_le_bytes());
+    let guest = if native == MACHINE_AMD64 { MACHINE_I386 }
+        else if native == MACHINE_ARM64 { MACHINE_ARMNT }
+        else { 0 };
+    let mut out = Vec::new();
+    for machine in [native, guest] {
+        if machine == 0 { continue; }
+        let mut word = machine as u32 | USER_MODE;
+        if machine == native { word |= KERNEL_MODE | NATIVE; }
+        if machine == process_machine { word |= PROCESS; }
+        if machine != native && (machine == MACHINE_I386 || machine == MACHINE_ARMNT) { word |= 1 << 20; }
+        out.extend_from_slice(&word.to_le_bytes());
+        out.extend_from_slice(&[0u8; 4]);
+    }
+    out.extend_from_slice(&[0u8; 8]);
     out
 }
 
