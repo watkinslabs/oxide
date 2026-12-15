@@ -54,15 +54,6 @@ fn scan_clean_pages(target: usize) -> usize {
 
 impl vmm::FileCacheOwner for Ext4FrameStore {
     fn reclaim_clean_page(&self, pa: u64, idx: u64) -> bool {
-        if self.dirty.lock().contains_key(&idx) || self.writeback.lock().contains_key(&idx) { return false; }
-        if pmm::setup::frame_mapcount(pa) != 0 {
-            // Clean file pages may be reclaimed while mapped: remove the
-            // verified PTE aliases first, preserving this canonical cache
-            // frame for a later refault. Dirty/writeback pages were rejected
-            // above, so no modified shared mapping is discarded here.
-            let Some(rmap) = self.rmap.lock().upgrade() else { return false; };
-            rmap.unmap_truncate_range(idx, idx.saturating_add(1));
-        }
         if pmm::setup::frame_mapcount(pa) != 0 { return false; }
         let mut pages = self.pages.lock();
         if pages.get(&idx).map(|page| page.pa) != Some(pa)
