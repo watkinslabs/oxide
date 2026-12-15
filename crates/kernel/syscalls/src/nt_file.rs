@@ -102,6 +102,8 @@ pub fn dispatch(call: NtFileCall) -> u64 {
         NtFileCall::QueryInformation { request } => query_information(cur, request.as_u64()),
         NtFileCall::QueryVolumeInformation { handle, io_status, information, length, information_class } =>
             crate::nt_file_volume::query(cur, handle, io_status.as_u64(), information.as_u64(), length, information_class),
+        NtFileCall::SetVolumeInformation { handle, io_status, information, length, information_class } =>
+            crate::nt_file_volume::set(cur, handle, io_status.as_u64(), information.as_u64(), length, information_class),
         NtFileCall::SetInformation { request } => set_information(cur, request.as_u64()),
         NtFileCall::QueryDirectory { request } => query_directory(cur, request.as_u64()),
         // The two lock services are claimed by the native Windows-convention
@@ -137,6 +139,7 @@ pub fn dispatch_native(call: NtCall) -> Option<u64> {
         NtService::WriteFile => Some(native_io(call, true)),
         NtService::QueryInformationFile => Some(native_query_information(call)),
         NtService::NtQueryVolumeInformationFile => Some(native_query_volume_information(call)),
+        NtService::NtSetVolumeInformationFile => Some(native_set_volume_information(call)),
         NtService::SetInformationFile => Some(native_set_information(call)),
         NtService::QueryDirectoryFile => Some(native_query_directory(call)),
         NtService::NtQueryEaFile => Some(native_query_ea(call)),
@@ -503,6 +506,14 @@ fn native_query_volume_information(call: NtCall) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let Some(request) = crate::nt_file_sig::file_information(native_args(call)) else { return STATUS_INVALID_PARAMETER; };
     crate::nt_file_volume::query(cur, request.file, request.io_status, request.buffer,
+        request.length, request.class)
+}
+
+fn native_set_volume_information(call: NtCall) -> u64 {
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    let Some(request) = crate::nt_file_sig::file_information(native_args(call)) else { return STATUS_INVALID_PARAMETER; };
+    crate::nt_file_volume::set(cur, request.file, request.io_status, request.buffer,
         request.length, request.class)
 }
 

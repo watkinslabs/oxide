@@ -4,6 +4,7 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
+use alloc::{string::String, vec, vec::Vec};
 use crate::nt_file_volume_abi::{attribute_information, encode, fs_type_of_magic, volume_information, FileDevice,
     FILE_FS_ATTRIBUTE_INFORMATION, FILE_FS_VOLUME_INFORMATION};
 use crate::nt_mount_mgr::MOUNTMGR_FS_TYPE_NTFS;
@@ -15,6 +16,11 @@ const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
+const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
+const FILE_FS_LABEL_INFORMATION: u32 = 2;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+const EXT4_LABEL_BYTES: usize = 16;
 
 /// Answer filesystem-information queries for the file behind `handle`.
 /// # C: O(1), O(depth × lookup + drives × lookup) for volume and attribute
@@ -83,6 +89,47 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     if uaccess::copy_to_user(information, &payload).is_err() { return STATUS_ACCESS_VIOLATION; }
     if finish(io_status, STATUS_SUCCESS, payload.len() as u64) != STATUS_SUCCESS { return STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
+}
+
+/// Set the filesystem label through the filesystem backend that owns the open
+/// file. The NT buffer is UTF-16; the backend validates and persists the UTF-8
+/// label under its normal mount-write and capability rules. # C: O(label length)
+pub fn set(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
+    if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
+    if class != FILE_FS_LABEL_INFORMATION { return finish(io_status, STATUS_NOT_SUPPORTED, 0); }
+    if length < 4 { return finish(io_status, STATUS_BUFFER_TOO_SMALL, 0); }
+    let label_bytes = match uaccess::get_user_u32(information) {
+        Ok(value) => value as usize,
+        Err(_) => return STATUS_ACCESS_VIOLATION,
+    };
+    if label_bytes & 1 != 0 || label_bytes > length as usize - 4 { return finish(io_status, STATUS_INVALID_PARAMETER, 0); }
+    let mut raw = vec![0u8; label_bytes];
+    if label_bytes != 0 && uaccess::copy_from_user(&mut raw, information.saturating_add(4)).is_err() {
+        return STATUS_ACCESS_VIOLATION;
+    }
+    let units: Vec<u16> = raw.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let Ok(label) = String::from_utf16(&units) else { return finish(io_status, STATUS_INVALID_PARAMETER, 0); };
+    if label.as_bytes().len() > EXT4_LABEL_BYTES { return finish(io_status, STATUS_INVALID_PARAMETER, 0); }
+    let table = cur.thread_group.nt_handles();
+    let native = sched::nt_object::NtHandle::from_raw(handle);
+    let object = match table.get_checked(native, None, FILE_WRITE_ATTRIBUTES) {
+        Ok(object) => object,
+        Err(error) => return u64::from(error.status()),
+    };
+    let Some(file) = object.file() else { return finish(io_status, STATUS_OBJECT_TYPE_MISMATCH, 0); };
+    let Some(mount) = file.vfsmount() else { return finish(io_status, STATUS_INVALID_HANDLE, 0); };
+    if vfs::mount::mnt_want_write(&mount).is_err() { return finish(io_status, STATUS_ACCESS_DENIED, 0); }
+    let mut payload = [0u8; EXT4_LABEL_BYTES];
+    payload[..label.as_bytes().len()].copy_from_slice(label.as_bytes());
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    let result = file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::SetFsLabelPrepare(cur.has_cap(sched::cap::SYS_ADMIN)))
+        .and_then(|_| file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::SetFsLabel(payload)));
+    vfs::mount::mnt_drop_write(&mount);
+    match result {
+        Ok(_) => finish(io_status, STATUS_SUCCESS, 0),
+        Err(error) => finish(io_status, crate::nt_file_policy::status_from_errno(-(error as i64)), 0),
+    }
 }
 
 fn finish(io_status: u64, status: u64, information: u64) -> u64 {
