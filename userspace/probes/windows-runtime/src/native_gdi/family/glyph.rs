@@ -2,7 +2,7 @@
 //! polygon families, from the same realization the renderer draws with.
 use super::{outline_data, put, put16};
 use syscall::nt_native_gdi as abi;
-use windows_gdi::RasterFont;
+use windows_gdi::{GlyphRaster, RasterFont};
 
 const GGO_METRICS: u32 = 0;
 const GGO_BITMAP: u32 = 1;
@@ -70,7 +70,15 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
     let glyph = if format & GGO_GLYPH_INDEX != 0 { u16::try_from(request.first).ok()? }
         else { font.glyph_for(request.first) };
     let format = format & !GGO_GLYPH_INDEX;
-    let raster = font.glyph_raster(glyph).ok()?;
+    let raster = match font.glyph_raster(glyph) {
+        Ok(raster) => raster,
+        Err(_) if format == GGO_METRICS => {
+            let abc = font.glyph_abc(glyph).ok()?;
+            GlyphRaster { left: abc[0], bottom: 0, width: 1, height: 1,
+                advance: abc.into_iter().sum(), coverage: vec![0] }
+        }
+        Err(_) => return None,
+    };
     let mut data = if request.aux == 0 { Vec::new() } else { metrics(&raster) };
     if format == GGO_METRICS { return Some((1, data)); }
     if !identity { return None; }
