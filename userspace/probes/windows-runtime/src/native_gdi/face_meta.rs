@@ -3,7 +3,7 @@
 //! size, read from an outline file's tables or a bitmap record's header.
 use std::sync::Arc;
 use super::native::font_height::{table, word};
-use super::registry::face_name;
+use super::registry::{english_secondary_face_name, face_name};
 use windows_gdi::fnt::{BitmapFace, FntHeader};
 
 pub(super) const NTM_ITALIC: u32 = 0x0000_0001;
@@ -64,6 +64,7 @@ pub(super) struct BitmapSize { pub height: i32, pub internal_leading: i32, pub y
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FaceMeta {
     pub family: Vec<u16>, pub style: Vec<u16>, pub full: Vec<u16>,
+    pub family_secondary: Option<Vec<u16>>,
     pub ntm_flags: u32, pub weight: i32, pub scalable: bool, pub size: BitmapSize,
     /// `FONTSIGNATURE`: four Unicode ranges then two code page masks.
     pub fs: [u32; 6],
@@ -105,7 +106,8 @@ pub(super) fn outline(bytes: &[u8]) -> Option<FaceMeta> {
     if ntm_flags == 0 { ntm_flags = NTM_REGULAR; }
     if table(bytes, b"CFF ").is_some() { ntm_flags |= NTM_PS_OPENTYPE; }
     let weight = match os2 { Some(os2) => i32::from(word(os2, OS2_WEIGHT)?), None => if bold { FW_BOLD } else { FW_NORMAL } };
-    Some(FaceMeta { family, style, full, ntm_flags, weight, scalable: true, size: BitmapSize::default(),
+    let family_secondary = english_secondary_face_name(bytes, NAME_FAMILY);
+    Some(FaceMeta { family, style, full, family_secondary, ntm_flags, weight, scalable: true, size: BitmapSize::default(),
         fs: signature(bytes, os2), version: u32_be(head, 4)?, pitch_and_family: outline_pitch(bytes, ntm_flags), bitmap: None })
 }
 
@@ -189,7 +191,7 @@ pub(super) fn bitmap(fnt: &[u8]) -> Option<FaceMeta> {
     fs[4] = charset_signature(header.charset);
     let size = BitmapSize { height: i32::from(header.pixel_height), internal_leading: i32::from(header.internal_leading),
         y_ppem: i32::from(header.pixel_height) };
-    Some(FaceMeta { family, style, full, ntm_flags, weight, scalable: false, size, fs, version: 0,
+    Some(FaceMeta { family, style, full, family_secondary: None, ntm_flags, weight, scalable: false, size, fs, version: 0,
         pitch_and_family: header.pitch_and_family, bitmap: Some(face) })
 }
 

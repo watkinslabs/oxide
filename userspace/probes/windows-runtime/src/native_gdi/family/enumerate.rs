@@ -124,7 +124,8 @@ fn record(face: &Face, charset: &charset::EnumCharset, oem: bool, family_overrid
 /// A face matches by its family name or its full name. # C: O(name)
 fn matches(face: &Face, name: &[u16]) -> bool {
     let equal = |value: &[u16]| name_cmp(value, name, FACE_COMPARE_UNITS).is_eq();
-    face.names().is_some_and(|names| equal(&names[0]) || equal(&names[1]))
+    face.names().is_some_and(|names| equal(&names[0]) || equal(&names[1])
+        || face.meta.family_secondary.as_ref().is_some_and(|alias| equal(alias)))
 }
 
 /// Enumerate faces, writing whole records only while the caller's buffer holds
