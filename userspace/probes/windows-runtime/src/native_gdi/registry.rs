@@ -37,18 +37,33 @@ fn test_dirs() -> Vec<std::path::PathBuf> { vec![std::path::PathBuf::from("/usr/
 #[cfg(all(not(test), not(target_arch = "x86_64")))]
 fn test_dirs() -> Vec<std::path::PathBuf> { super::font_init::Folders::installed().system }
 
-/// Read a UTF-16 name-table string, preferring the English entry. # C: O(name table)
-pub(super) fn face_name(bytes: &[u8], id: u16) -> Option<Vec<u16>> {
+fn name_records(bytes: &[u8], id: u16) -> Option<Vec<(u16, Vec<u16>)>> {
     let table = table(bytes, b"name")?;
     let count = word(table, 2)? as usize;
     let start = word(table, 4)? as usize;
     let entries = table.get(6..6usize.checked_add(count.checked_mul(12)?)?)?;
-    let entry = entries.chunks_exact(12).filter(|e| word(e, 0) == Some(3) && word(e, 6) == Some(id))
-        .max_by_key(|e| usize::from(word(e, 4) == Some(0x409)))?;
-    let offset = start.checked_add(word(entry, 10)? as usize)?;
-    let data = table.get(offset..offset.checked_add(word(entry, 8)? as usize)?)?;
-    if data.len() % 2 != 0 { return None; }
-    Some(data.chunks_exact(2).map(|unit| u16::from_be_bytes([unit[0], unit[1]])).collect())
+    let mut records = Vec::new();
+    for entry in entries.chunks_exact(12).filter(|e| word(e, 0) == Some(3) && word(e, 6) == Some(id)) {
+        let offset = start.checked_add(word(entry, 10)? as usize)?;
+        let data = table.get(offset..offset.checked_add(word(entry, 8)? as usize)?)?;
+        if data.len() % 2 != 0 { continue; }
+        records.push((word(entry, 4)?, data.chunks_exact(2).map(|unit| u16::from_be_bytes([unit[0], unit[1]])).collect()));
+    }
+    (!records.is_empty()).then_some(records)
+}
+
+/// Read a UTF-16 name-table string, preferring the English entry. # C: O(name table)
+pub(super) fn face_name(bytes: &[u8], id: u16) -> Option<Vec<u16>> {
+    name_records(bytes, id)?.into_iter().max_by_key(|(language, _)| match *language { 0x409 => 2, 0 => 1, _ => 0 }).map(|(_, name)| name)
+}
+
+/// A family alias is secondary only when the file has an explicit English family record. # C: O(name table)
+pub(super) fn english_secondary_face_name(bytes: &[u8], id: u16) -> Option<Vec<u16>> {
+    let records = name_records(bytes, id)?;
+    records.iter().any(|(language, _)| *language == 0x409).then(|| {
+        records.into_iter().filter(|(language, _)| *language != 0x409 && *language != 0)
+            .min_by_key(|(language, _)| *language).map(|(_, name)| name)
+    })?
 }
 
 /// Add a font resource file; the faces added, 0 when it holds none. A file
