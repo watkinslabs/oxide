@@ -53,7 +53,7 @@ fn metrics(font: &RasterFont, bytes: &[u8], raster: &windows_gdi::GlyphRaster, v
     let bottom = raster.bottom.max(-descent);
     let mut out = vec![0u8; abi::GLYPH_METRICS_BYTES as usize];
     let (width, height, left, top) = if vertical {
-        (raster.height.max(1), raster.width.max(1), vertical_tsb(font, bytes, glyph).unwrap_or(top), raster.left + raster.width as i32 - descent)
+        (raster.width.max(1), raster.height.max(1), vertical_tsb(font, bytes, glyph).unwrap_or(top), raster.left + raster.width as i32 - descent)
     } else { (raster.width.max(1), (top - bottom).max(1) as usize, raster.left, top) };
     put(&mut out, 0, width as i32);
     put(&mut out, 4, height as i32);
@@ -98,7 +98,7 @@ pub(super) fn execute(font: &RasterFont, bytes: &[u8], request: &abi::QueryReque
     let format = request.flags & !GGO_UNHINTED;
     let glyph_index = format & GGO_GLYPH_INDEX != 0;
     let glyph = if glyph_index { u16::try_from(request.first).ok()? }
-        else { font.vertical_glyph(font.glyph_for(request.first)) };
+        else { font.glyph_for(request.first) };
     let format = format & !GGO_GLYPH_INDEX;
     // A caller-supplied glyph index is an index into this face, not an
     // arbitrary value that can fall through to the .notdef metric fallback.
