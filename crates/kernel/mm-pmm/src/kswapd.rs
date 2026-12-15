@@ -25,7 +25,18 @@ const HIBERNATE_AGING_PASSES: usize = 3;
 /// blocks this one. # C: O(shrinker scan + one LRU transaction)
 pub(crate) fn direct_reclaim_once() -> bool {
     let Some(context) = ReclaimContext::enter() else { return false; };
-    shrink_node(SWAP_CLUSTER_MAX, crate::shrinker::shrinker_scan, || reclaim_one_anon_page_in(&context))
+    if crate::shrinker::shrinker_scan(SWAP_CLUSTER_MAX) != 0 { return true; }
+    // A direct-reclaim pass is a cluster operation.  The old single-attempt
+    // closure reclaimed at most one anonymous page per allocation miss, so a
+    // page-lock or page-table collision discarded the whole opportunity and
+    // forced the allocator straight back through the slow path.  Keep the
+    // Linux-shaped bounded cluster, but let the LRU advance past refused
+    // candidates; each pageout transaction still drops all guards before I/O.
+    let mut progress = false;
+    for _ in 0..SWAP_CLUSTER_MAX {
+        if reclaim_one_anon_page_in(&context) { progress = true; }
+    }
+    progress
 }
 
 /// Reclaim up to `target` physical pages before hibernation snapshots buddy
