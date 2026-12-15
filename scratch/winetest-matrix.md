@@ -3631,3 +3631,21 @@ timeout, or OOM. The prior GDB diagnosis
 for the 6 GiB pressure is recorded in B4373-B4374 above: concurrent
 `execve` interpreter allocation caused the panic; the fallible/file-backed
 loader follow-ups removed the panic but not the underlying guest OOM.
+## B4401 focused NT WOW64 architecture contracts — 2026-12-15
+
+This is a focused unit result, not a replacement for the last complete
+233-unit pass (B4355). The architecture query now emits the native AMD64
+record, the supported I386 WoW64 record, and the four-byte terminating record
+with the native bitfield layout. The native x86-64 descriptor-table query also
+returns `STATUS_UNSUCCESSFUL` rather than the generic unimplemented status.
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks | excess |
+|---|---:|---:|---:|---:|
+| ntdll:wow64 | 7/0 | 4/1 | 1,083 / 1,085 | 3 |
+
+The previous B4375 run had 15 Oxide failures because the architecture records
+were incorrectly emitted as eight bytes; B4401 removes those eight failures.
+The remaining three excess checks are Wine's `NtSetLdtEntries` path, which is
+not an Oxide NT service on native x86-64. The run completed with no crash,
+timeout, OOM, or powerdown failure. Raw evidence:
+`/home/nd/oxide/lane-scratch/B4401-ntdll-wow64-record-layout/report.md`.
