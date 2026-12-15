@@ -1,3 +1,15 @@
+## B646 GDI empty-outline ABC width — 2026-12-15
+
+| unit | oxide failed/skipped | baseline failed/skipped | checks |
+|---|---:|---:|---:|
+| gdi32:font | 109/119 | 0/107 | 111,271 / 116,640 |
+
+Focused post-#8445 Wine 11.16 run. The empty-outline ABC fix removed 8
+failures (117→109). The next failure was `font.c:1087`, RTL advanced
+`GetCharABCWidthsI`; #8446 fixes that transform-owner admission path and is
+merged, but its differential re-run is still pending. Raw evidence:
+`/home/nd/oxide/lane-scratch/B646-gdi-abc-empty-glyph`.
+
 ## B4251 NT case-insensitive hardlink replacement — 2026-12-13
 
 | unit | oxide failed/skipped | baseline failed/skipped | checks |
