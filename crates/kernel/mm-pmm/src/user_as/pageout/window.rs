@@ -7,6 +7,7 @@ use hal::UserVirtAddr;
 use vmm::{AddressSpace, VmaBacking, VmaFlags};
 
 const PAGE_BYTES: u64 = hal::PAGE_SIZE_BYTES;
+const PT_RECLAIM_TRIES: usize = 16;
 
 #[cfg(feature = "debug-pmm")]
 static WINDOW_REASON: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
@@ -62,7 +63,12 @@ pub(super) fn with_frozen_page(family: &Arc<vmm::AnonVma>, index: u64, pa: u64, 
         layouts.0.push((mm, layout));
     }
     for (mm, _) in &layouts.0 {
-        let Some(pt) = mm.try_reclaim_pt() else { return reject(2); };
+        let mut pt = None;
+        for _ in 0..PT_RECLAIM_TRIES {
+            if let Some(guard) = mm.try_reclaim_pt() { pt = Some(guard); break; }
+            core::hint::spin_loop();
+        }
+        let Some(pt) = pt else { return reject(2); };
         tables.0.push(pt);
     }
     let count = frame_mapcount(pa);
