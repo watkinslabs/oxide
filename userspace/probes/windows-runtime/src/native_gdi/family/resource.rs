@@ -29,7 +29,7 @@ pub(super) fn execute(request: &abi::QueryRequest, input: &[u16]) -> Option<(u32
         abi::QUERY_FONT_FILE_INFO => file_info(request),
         abi::QUERY_MAKE_FONT_DIR => font_dir(request, input),
         abi::QUERY_ADD_FONT_RESOURCE => Some((add(input, request.flags)?, Vec::new())),
-        abi::QUERY_REMOVE_FONT_RESOURCE => Some((u32::from(remove(input)), Vec::new())),
+        abi::QUERY_REMOVE_FONT_RESOURCE => Some((u32::from(remove(input, request.flags)), Vec::new())),
         abi::QUERY_ADD_MEM_FONT => memory(request),
         abi::QUERY_REMOVE_MEM_FONT => Some((u32::from(registry::uninstall_memory(request.value as u32)), Vec::new())),
         _ => None,
@@ -70,14 +70,13 @@ fn style(bytes: &[u8]) -> Option<(i32, bool)> {
 
 /// Add every face of a font file, bitmap faces included; the faces added. # C: O(file faces)
 fn add(input: &[u16], flags: u32) -> Option<u32> {
-    let _ = flags & FR_PRIVATE;
     let path = resolve(input)?;
-    let added = registry::install_file(std::path::Path::new(&path));
+    let added = registry::install_file(std::path::Path::new(&path), flags & FR_PRIVATE);
     (added != 0).then_some(added)
 }
 
-fn remove(input: &[u16]) -> bool {
-    resolve(input).is_some_and(|path| registry::uninstall_path(&path))
+fn remove(input: &[u16], flags: u32) -> bool {
+    resolve(input).is_some_and(|path| registry::uninstall_path(&path, flags & FR_PRIVATE))
 }
 
 /// Install a face from caller memory; the caller's own address space holds

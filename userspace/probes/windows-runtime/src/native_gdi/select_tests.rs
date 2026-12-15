@@ -12,7 +12,7 @@ fn a_realization_reports_the_styles_its_face_lacks_and_one_cache_number() {
     for file in ["LiberationMono-Regular.ttf", "LiberationMono-BoldItalic.ttf"] {
         let bytes = std::fs::read(format!("{dir}/{file}")).unwrap();
         let metas = super::super::face_meta::parse(&bytes, false);
-        list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &file.encode_utf16().collect::<Vec<_>>(), 0, 0);
+        list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &file.encode_utf16().collect::<Vec<_>>(), 0, 0, 0);
     }
     let faces = list.faces();
     let key = Key { face: LogicalFace::NONE, height: -13, width: 0, weight: 700, italic: 1 };
@@ -30,7 +30,7 @@ fn an_outline_width_over_one_hundred_cell_heights_is_ignored() {
     let bytes = std::fs::read(format!("{dir}/LiberationMono-Regular.ttf")).unwrap();
     let metas = super::super::face_meta::parse(&bytes, false);
     let mut list = FontList::new();
-    list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &"Liberation Mono".encode_utf16().collect::<Vec<_>>(), 0, 0);
+    list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &"Liberation Mono".encode_utf16().collect::<Vec<_>>(), 0, 0, 0);
     let face = list.faces().into_iter().next().unwrap();
     let choice = matching::Choice { face: face.clone(), name: face.family.clone(), charset: 0, codepage: 1252 };
     let normal = build(choice.clone(), &Key { face: LogicalFace::NONE, height: -16, width: 16, weight: 400, italic: 0 }).unwrap();

@@ -4,7 +4,7 @@ use super::super::test_fonts::{fnt, sfnt, Outline};
 
 pub(in crate::native_gdi) fn add(list: &mut FontList, bytes: Vec<u8>, path: &str) -> u32 {
     let metas = face_meta::parse(&bytes, true);
-    list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &path.encode_utf16().collect::<Vec<_>>(), 0, 0)
+    list.add(metas, Arc::new(FaceBytes::Owned(bytes)), &path.encode_utf16().collect::<Vec<_>>(), 0, 0, 0)
 }
 
 fn utf16(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
@@ -32,9 +32,9 @@ fn an_equal_face_from_the_same_file_takes_a_reference_and_removal_drops_it() {
     let other_size = fnt("System", 20, 16, 4, 700, 0, 32, &[9]);
     add(&mut list, other_size, "/fonts/big.fon");
     assert_eq!(list.family_faces(&utf16("system")).len(), 2, "a bitmap face of another size is another face");
-    assert!(list.remove_path(&utf16("/fonts/vgasys.fon")));
+    assert!(list.remove_path(&utf16("/fonts/vgasys.fon"), 0));
     assert_eq!(list.faces().len(), 2, "one reference remains");
-    assert!(list.remove_path(&utf16("/fonts/vgasys.fon")));
+    assert!(list.remove_path(&utf16("/fonts/vgasys.fon"), 0));
     assert_eq!(list.faces().len(), 1);
 }
 

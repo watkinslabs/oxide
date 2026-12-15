@@ -73,12 +73,12 @@ fn modified(path: &Path) -> u64 {
 }
 
 /// Add the faces of one file; the count added. Bitmap faces only when allowed. # C: O(file faces)
-pub(super) fn add_file(list: &mut FontList, path: &Path, allow_bitmap: bool) -> u32 {
+pub(super) fn add_file(list: &mut FontList, path: &Path, allow_bitmap: bool, resource_flags: u32) -> u32 {
     let Some(bytes) = FaceBytes::map(path) else { return 0; };
     let metas = super::face_meta::parse(&bytes, allow_bitmap);
     if metas.is_empty() { return 0; }
     let units: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
-    list.add(metas, Arc::new(bytes), &units, modified(path), 0)
+    list.add(metas, Arc::new(bytes), &units, modified(path), 0, resource_flags)
 }
 
 /// A bare file name in the Windows font folder, then in the runtime's. # C: O(folder entries)
@@ -90,7 +90,7 @@ pub(super) fn system_file_paths(folders: &Folders, name: &str) -> Vec<PathBuf> {
 /// A bare file name: the Windows font folder's copy, else the runtime's. # C: O(file faces)
 pub(super) fn add_system_file(list: &mut FontList, folders: &Folders, name: &str, allow_bitmap: bool) -> u32 {
     for path in system_file_paths(folders, name) {
-        let added = add_file(list, &path, allow_bitmap);
+        let added = add_file(list, &path, allow_bitmap, 0);
         if added != 0 { return added; }
     }
     0
@@ -109,7 +109,7 @@ fn add_directory(list: &mut FontList, dir: &Path, depth: usize) {
     paths.sort();
     for path in paths {
         if path.is_dir() { if depth < MAX_DIRECTORY_DEPTH { add_directory(list, &path, depth + 1); } }
-        else { add_file(list, &path, false); }
+        else { add_file(list, &path, false, 0); }
     }
 }
 
@@ -143,7 +143,7 @@ fn registry_fonts<R: FontRegistry>(list: &mut FontList, registry: &mut R, folder
         if list.faces().iter().any(|face| face.meta.scalable && super::font_list::name_eq(&face.full_name(), &wanted)) { continue; }
         let file = utf16_string(&data);
         if let Some(path) = file.strip_prefix(r"\??\").or(Some(file.as_str())).filter(|f| f.starts_with('/')) {
-            add_file(list, Path::new(path), true);
+            add_file(list, Path::new(path), true, 0);
         } else if file.to_ascii_lowercase().ends_with(".fon") {
             add_system_file(list, folders, &file, true);
         }

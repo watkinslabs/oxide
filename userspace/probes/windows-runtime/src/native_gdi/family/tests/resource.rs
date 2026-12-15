@@ -128,6 +128,8 @@ fn a_font_resource_is_added_once_per_call_and_removed_on_the_last_release() {
     let before = registry::faces().len();
     assert_eq!(run(&add, &path), Some((1, Vec::new())));
     assert_eq!(registry::faces().len(), before, "an installed file takes another reference");
+    let mismatched = abi::QueryRequest { kind: abi::QUERY_REMOVE_FONT_RESOURCE, flags: 0x10, ..add };
+    assert_eq!(run(&mismatched, &path), Some((0, Vec::new())));
     let remove = abi::QueryRequest { ..add };
     let remove = abi::QueryRequest { kind: abi::QUERY_REMOVE_FONT_RESOURCE, ..remove };
     assert_eq!(run(&remove, &path), Some((1, Vec::new())));
