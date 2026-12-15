@@ -77,9 +77,16 @@ fn scroll_window(hwnd: u64, dx: i32, dy: i32, rect: u64, clip: u64, update_rgn: 
     if dc == 0 { return ipc::win32_gdi::CLIP_ERROR as u64; }
     let plan = plan(clip_area, Some(area), Some(clip_area), dx, dy);
     let moved = is_empty(plan.source) || crate::nt_gdi::scroll_surface_for_current(dc, plan.source, dx, dy).is_ok();
+    let mapped_region = if moved && flags & SW_NODCCACHE != 0 {
+        update_region(plan).ok().and_then(|logical| {
+            let handle = u32::try_from(dc).ok()?;
+            crate::nt_gdi::dc_state::with_dc_page(handle, |state| state.device_region(handle, &logical)).ok()
+        })
+    } else { None };
     let _ = u32::try_from(dc).map(crate::nt_gdi::release_dc_lease_for_current);
     if !moved { return ipc::win32_gdi::CLIP_ERROR as u64; }
     let Ok(mut region) = update_region(plan) else { return ipc::win32_gdi::CLIP_ERROR as u64; };
+    if let Some(mapped) = mapped_region { region = mapped; }
     if overshoots(area, dx, dy) {
         if let Ok(extra) = PaintRegion::from_rect(intersect(offset(area, dx, dy), clip_area)) { let _ = region.union(&extra); }
     }

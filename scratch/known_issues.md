@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1087** — 1069 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 1087** — 1068 `OPEN`, 19 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1530,4 +1530,4 @@ representation, including every subauthority.
 | KI-2385 | OPEN | MISSING | med | Advanced text output cannot transform glyph outlines for a rotated, sheared or unequal-axis world transform | B4146 mapped the page and axis-aligned text placement in KI-2004. DcAttr::font_space rejects nonzero m12/m21 or unequal m11/m22 under GM_ADVANCED. map_text_run propagates that refusal for runs with glyphs. See KI-0515 for the outline backend. Verify glyph orientation, advances, clipping and current position in a native PE test. | win32u |
 | KI-2389 | OPEN | COVERAGE | low | USER32 cursoricon child process executed one fewer check than stock Wine in B4147 boot 2 | B4147 vm2 logs/user32/cursoricon.log reports 8 child checks versus 9 on stock Wine, both 3 todos and 0 failures. Parent summaries match at 5225 checks each. Identify which conditional assertion differs and whether it depends on timing before drawing a behavior conclusion. | win32u |
 | KI-2395 | OPEN | DEFECT | med | DescribePixelFormat cannot enumerate formats on a compatible DC | B4154 vm2 reduced gdi32:dc from 14 to two ordinary failures (dc.c 729 and 744) and two todo successes. GDI32 delegates to wglDescribePixelFormat. Resolve with the WGL drawable driver under KI-1478, then verify count and descriptor. | win32u |
-| KI-2398 | OPEN | DEFECT | med | Private DC paint clipping is stale after resize or offset ScrollWindow | B4154 vm3 user32:dce 2 failures in 212 checks, down from 23. dce.c 482 retains 50x50 instead of new 200x200 client during BeginPaint. Line 603 returns (-5,5)-(20,30) after viewport origin (30,20) and ScrollWindow. Compare the ScrollWindowEx device-coordinate case. | win32u |
+| KI-2398 | IN-PROGRESS B4361-dce-scroll-nodccache | DEFECT | med | [CLAIMED B4361-dce-scroll-nodccache 2026-12-14] Private DC paint clipping is stale after resize or offset ScrollWindow | B4154 vm3 user32:dce 2 failures in 212 checks, down from 23. dce.c 482 retains 50x50 instead of new 200x200 client during BeginPaint. Line 603 returns (-5,5)-(20,30) after viewport origin (30,20) and ScrollWindow. Compare the ScrollWindowEx device-coordinate case. | win32u |

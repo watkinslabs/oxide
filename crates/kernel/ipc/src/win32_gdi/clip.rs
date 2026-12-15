@@ -2,6 +2,7 @@
 //! The effective clip is the intersection of every present region, so a query
 //! never reads one of them in isolation.
 use super::{DeviceContext, GdiError, GdiManager, Rect};
+use alloc::vec::Vec;
 use super::region::{bands, RGN_AND, RGN_DIFF};
 use crate::win32_window::{PaintRegion, WindowRect};
 
@@ -31,6 +32,18 @@ impl GdiManager {
         let shift = i32::from(attr.page.layout & super::LAYOUT_RTL != 0);
         Ok(ordered(Rect { left: left.checked_add(shift).ok_or(GdiError::InvalidDimensions)?, top,
             right: right.checked_add(shift).ok_or(GdiError::InvalidDimensions)?, bottom }))
+    }
+
+    /// Convert a logical update region to device coordinates using the
+    /// calling DC's current page transform. # C: O(region rectangles)
+    pub fn device_region(&self, dc: u32, region: &PaintRegion) -> Result<PaintRegion, GdiError> {
+        let mut rects = Vec::new();
+        rects.try_reserve_exact(region.rects().len()).map_err(|_| GdiError::HandleLimit)?;
+        for rect in region.rects() {
+            let mapped = self.device_clip_rect(dc, Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })?;
+            rects.push(WindowRect { left: mapped.left, top: mapped.top, right: mapped.right, bottom: mapped.bottom });
+        }
+        PaintRegion::from_rects(&rects).map_err(|_| GdiError::InvalidDimensions)
     }
 
     /// Return the device clip in the caller's current logical coordinates.
