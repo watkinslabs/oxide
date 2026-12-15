@@ -3355,3 +3355,17 @@ all 20 `static.c` window-extra failures; the remaining two are the isolated
 `SS_ETCHEDHORZ`/`SS_ETCHEDVERT` `WM_CTLCOLORSTATIC` update cases tracked as
 KI-2400. Hosted FNID coverage passed 7/7. Raw report:
 `/home/nd/oxide/lane-scratch/B4358-user32-static/report.md`.
+
+## B4359 focused user32 static follow-up — 2026-12-14
+
+| unit | before B4359 | after B4359 | baseline | checks after |
+|---|---:|---:|---:|---:|
+| user32:static | 2 failed | 0 failed | 0 failed | 514 / 514 |
+
+Parent invalidation now preserves frame-only paint work for a visible child
+whose client rectangle is empty. This matches Wine's etched-static behavior:
+the child still receives WM_PAINT and sends WM_CTLCOLORSTATIC even though its
+client area has no drawable pixels. Direct invalidation of an empty child
+continues to produce no paint. Hosted paint-damage coverage passed 33/33.
+Raw report:
+`/home/nd/oxide/lane-scratch/B4359-user32-static-etched/report.md`.
